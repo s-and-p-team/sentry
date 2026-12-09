@@ -45,6 +45,7 @@ __all__ = [
     "SINGLE_LABEL_HOST",
     "UNKNOWN_HOST",
     "Catalogue",
+    "check_source",
     "Entry",
     "EntryRefused",
     "Resolved",
@@ -114,7 +115,10 @@ class Entry:
         }
 
 
-def _check_source(source: str) -> str:
+def check_source(source: str) -> str:
+    """*source* if it is a source's name (lower-case letters, digits, ``.``, ``_``,
+    ``-``), else :class:`EntryRefused`. The operator is a name too; a store refuses it
+    itself."""
     if not isinstance(source, str) or not _SOURCE_NAME.fullmatch(source):
         raise EntryRefused(f"source {source!r} is not a name of lower-case letters, digits, '.', '_' or '-'")
     return source
@@ -125,7 +129,7 @@ def validate_entry(raw: Any, *, source: str) -> Entry:
 
     A written entry (any source but the operator) may not be trusted nor internal: it is
     refused rather than changed."""
-    _check_source(source)
+    check_source(source)
     if not isinstance(raw, dict):
         raise EntryRefused("an entry is an object")
     extra = set(raw) - _ENTRY_FIELDS - {"source"}
