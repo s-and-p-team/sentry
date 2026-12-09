@@ -53,7 +53,7 @@ import uuid
 from typing import Any, Protocol
 
 from sentry import carries as _carries
-from sentry.audit import AuditSender, arguments_json, utf8
+from sentry.audit import AuditSender, serialise_arguments, utf8
 from sentry.classification import Detector, Verdict, classify, detector_model_version, is_projectable
 from sentry.data_rules import destinations
 from sentry.data_rules.opa import OpaClient, OpaError
@@ -526,7 +526,18 @@ def decide(
     try:
         # The arguments are serialised once: the payload hash, the audit span and, where
         # it is the same text, the classification read this one text.
-        text = call["arguments_text"] = arguments_json(arguments)
+        text, not_serialisable = serialise_arguments(arguments)
+        call["arguments_text"] = text
+        if not_serialisable is not None:
+            # Refused, and recorded: the span carries the flagged text, with the denied
+            # response, as for any refused call.
+            log.warning("decide: the arguments are not serialisable as JSON (%s)", not_serialisable)
+            return _with_audit(
+                _undecided(interaction_id, f"the arguments are not serialisable as JSON ({not_serialisable})"),
+                audit,
+                people=everyone,
+                **call,
+            )
         payload_hash = _text_hash(text)
         if not _well_formed(text):
             # Refused as before, and now recorded: the span carries the text with U+FFFD

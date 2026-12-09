@@ -388,3 +388,66 @@ def test_a_lone_surrogate_in_any_fact_loses_no_span():
         arguments_text='{"a": "\ud800"}',
     )
     assert "�".encode() in span
+
+
+# --- arguments JSON cannot serialise are refused, and recorded (review round 5) -------------
+
+
+def _cycle():
+    arguments: dict = {"body": "Reach me at bob@example.com"}
+    arguments["self"] = arguments
+    return arguments
+
+
+@pytest.mark.parametrize(
+    ("arguments", "error"),
+    [({1: "a", "b": "bob@example.com"}, "TypeError"), (_cycle(), "ValueError")],
+    ids=["mixed key types", "a cycle"],
+)
+def test_arguments_json_cannot_serialise_are_refused_and_their_span_is_sent(arguments, error):
+    """arguments_json raised (sort_keys over int and str keys; a circular reference), so
+    neither the decision's text nor the span could be made, and the refused call was never
+    recorded. The span now carries a safe repr flagged as not serialisable, with the
+    denied response."""
+    import json
+
+    from sentry.audit import NOT_SERIALISABLE, arguments_json
+
+    post = Recorder()
+    audit = _sender(post)
+    decision = _decide(FakeOpa(BLOCKS), arguments=arguments, audit=audit, tool="add_issue_comment")
+    assert decision.outcome == UNDECIDED and "not serialisable" in decision.reason and error in decision.reason
+    assert decision.audit is not None and audit.flush(5)
+    request, response = _otlp.spans(post.exports[0])
+    assert response["attributes"]["lineage.outcome"] == "denied"
+    assert response["parent"] == request["span_id"]
+    value = request["attributes"]["input.value"]
+    assert value == arguments_json(arguments)
+    flagged = json.loads(value)
+    assert flagged[NOT_SERIALISABLE] == error
+    assert "bob@example.com" in flagged["repr"]
+
+
+def test_arguments_json_never_raises():
+    from sentry.audit import NOT_SERIALISABLE, arguments_json, serialise_arguments
+
+    deep: list = []
+    node = deep
+    for _ in range(5000):
+        node.append([])
+        node = node[0]
+
+    class Hostile:
+        def __repr__(self):
+            raise RuntimeError("no repr")
+
+        def __str__(self):
+            raise RuntimeError("no str")
+
+    twice: dict = {}
+    twice["a"] = twice["b"] = twice
+    for arguments in ({1: "a", "b": 2}, _cycle(), deep, {"x": Hostile()}, twice, [twice] * 1000):
+        text = arguments_json(arguments)
+        assert NOT_SERIALISABLE in text and len(text) < 70_000
+        assert serialise_arguments(arguments)[1] is not None
+    assert serialise_arguments({"a": 1}) == ('{"a": 1}', None)

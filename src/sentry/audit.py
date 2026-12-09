@@ -42,16 +42,25 @@ __all__ = [
     "DEFAULT_TIMEOUT_SECONDS",
     "MCP_PATH",
     "SPAN_KIND_CLIENT",
+    "NOT_SERIALISABLE",
     "AuditSender",
     "arguments_json",
     "denied_response_span",
     "export_request",
     "principal_attributes",
     "request_span",
+    "serialise_arguments",
     "utf8",
 ]
 
 log = logging.getLogger(__name__)
+
+#: The key of the text that stands for arguments JSON cannot serialise
+#: (:func:`serialise_arguments`): its value names the error, beside a ``repr`` of them.
+NOT_SERIALISABLE = "sentry.not_serialisable"
+#: The longest repr of such arguments, in characters, and the deepest it goes.
+_REPR_MAX_CHARS = 65_536
+_REPR_MAX_DEPTH = 32
 
 #: The request's ``input.value`` is cut at this many bytes (dg's ``DG_MAX_PAYLOAD_BYTES``).
 DEFAULT_MAX_PAYLOAD_BYTES = 4096
@@ -173,8 +182,92 @@ def arguments_json(arguments: Any) -> str:
     the empty object ``{}``, as a ``tools/call`` without ``arguments`` has. The decision
     hashes this text (:func:`sentry.decide.decide`'s payload hash) and the request span
     carries it as ``input.value``, so the two always agree and odd arguments never lose
-    their span."""
-    return json.dumps({} if arguments is None else arguments, sort_keys=True, ensure_ascii=False, default=str)
+    their span. Never raises: arguments JSON cannot serialise are
+    :func:`serialise_arguments`'s flagged text."""
+    return serialise_arguments(arguments)[0]
+
+
+def serialise_arguments(arguments: Any) -> tuple[str, str | None]:
+    """:func:`arguments_json`'s text, and ``None``; or, for arguments JSON cannot serialise
+    (keys of mixed types to sort, a cycle, nesting too deep, a value whose ``str`` raises),
+    a JSON object flagging them, ``{NOT_SERIALISABLE: <the error's type>, "repr": <a safe
+    repr>}``, and the error's type. The repr is bounded (``_REPR_MAX_CHARS``, depth
+    ``_REPR_MAX_DEPTH``), shows a cycle as ``<cycle>``, and never raises. Never raises."""
+    try:
+        return (
+            json.dumps({} if arguments is None else arguments, sort_keys=True, ensure_ascii=False, default=str),
+            None,
+        )
+    except Exception as exc:  # noqa: BLE001 - any failure, also a str() that raises, is flagged
+        error = type(exc).__name__
+    flagged = {NOT_SERIALISABLE: error, "repr": _safe_repr(arguments)}
+    return json.dumps(flagged, ensure_ascii=False), error
+
+
+def _safe_repr(value: Any) -> str:
+    """A repr of *value* that never raises nor runs away: containers walked with each one
+    on the current path at most once (a cycle is ``<cycle>``), at most ``_REPR_MAX_DEPTH``
+    deep (deeper is ``...``), cut at ``_REPR_MAX_CHARS``; a leaf whose ``repr`` raises is
+    its type's name."""
+    out: list[str] = []
+    size = 0
+
+    def emit(part: str) -> None:
+        nonlocal size
+        out.append(part)
+        size += len(part)
+
+    def leaf(item: Any) -> str:
+        try:
+            text = repr(item)
+        except Exception:  # noqa: BLE001 - a repr that raises is its type's name
+            text = f"<{type(item).__name__}>"
+        return text[:_REPR_MAX_CHARS]
+
+    def walk(item: Any, depth: int, path: set[int]) -> None:
+        if size > _REPR_MAX_CHARS:
+            return
+        if not isinstance(item, (dict, list, tuple, set, frozenset)):
+            emit(leaf(item))
+            return
+        if id(item) in path:
+            emit("<cycle>")
+            return
+        if depth >= _REPR_MAX_DEPTH:
+            emit("...")
+            return
+        path.add(id(item))
+        try:
+            if isinstance(item, dict):
+                emit("{")
+                for i, (key, child) in enumerate(list(item.items())):
+                    if size > _REPR_MAX_CHARS:
+                        break
+                    emit(", " if i else "")
+                    walk(key, depth + 1, path)
+                    emit(": ")
+                    walk(child, depth + 1, path)
+                emit("}")
+            else:
+                opening, closing = (
+                    ("[", "]") if isinstance(item, list) else ("(", ")") if isinstance(item, tuple) else ("{", "}")
+                )
+                emit(opening)
+                for i, child in enumerate(list(item)):
+                    if size > _REPR_MAX_CHARS:
+                        break
+                    emit(", " if i else "")
+                    walk(child, depth + 1, path)
+                emit(closing)
+        finally:
+            path.discard(id(item))
+
+    try:
+        walk(value, 0, set())
+    except Exception:  # noqa: BLE001 - a container that cannot be iterated: its type's name
+        return f"<{type(value).__name__}>"
+    text = "".join(out)
+    return text if len(text) <= _REPR_MAX_CHARS else text[:_REPR_MAX_CHARS] + "…"
 
 
 def request_span(
