@@ -1,0 +1,547 @@
+"""Real-OPA tests for the compiled Rego (dg issue #173), moved from dg.
+
+Every test here PUTs a compiled policy into a real, containerized OPA (the
+``opa_url`` session server, through ``conftest.py``'s per-test ``opa`` fixture,
+which deletes the policy afterwards) and POSTs to the actual decision path,
+proving what the structural tests (``test_rego.py``) and the Python oracle
+(``test_combining.py``) cannot on their own:
+
+1. The emitted Rego is syntactically valid: OPA's compiler accepts the PUT.
+2. It evaluates to the values the Python oracle (:func:`combining.combine`)
+   would produce for the same firing set: OPA remains the single decision
+   authority, so this is the test that the two never diverge.
+3. The response parses as dg's OPA client parses it (``_opa.Opa.decide``,
+   field for field dg's ``OpaDecision``).
+4. The raw ``policy_decision`` value OPA returns validates against dg's
+   ``opa_output.schema.json``, so a violation like an unexpected
+   ``rule_id``/``rule_name`` key (which a parser would silently ignore) is
+   caught here.
+
+The engine's input (dg's ``build_opa_input``) is frozen in
+``fixtures/engine_inputs.json`` until it moves to sentry (see ``_opa.py``).
+dg's Postgres-backed test (``test_changed_finding_types_refresh_the_engine_decision``,
+which drives dg's engine through ``configured_db``) stays in dg.
+
+Deselected by default; run with ``-m opa`` (podman or docker must be up).
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from jsonschema import Draft202012Validator
+from referencing import Registry, Resource
+
+from sentry import vocabulary
+from sentry.data_rules import catalog
+from sentry.data_rules.rego import FALLBACK_RULE_ID, compile_policy
+from tests.data_rules._opa import DECISION_PATH, Opa, engine_input
+
+pytestmark = pytest.mark.opa
+
+# dg's ``schema/opa_output.schema.json``, copied as a test fixture: the shape of the
+# decision OPA returns is the OPA client's contract (a later slice), not the compiler's.
+_OPA_OUTPUT_SCHEMA = Path(__file__).parent / "fixtures" / "opa_output.schema.json"
+
+_DECISION = {
+    "risk_level": "high",
+    "enforcement_type": "block",
+    "allowed_actions": [],
+    "explanation": "test",
+    "confidence": 0.9,
+}
+
+
+def _load_json(path: Path) -> dict:
+    with path.open(encoding="utf-8") as f:
+        return json.load(f)
+
+
+def _opa_output_validator() -> Draft202012Validator:
+    policy_schema = vocabulary.schema()
+    opa_output_schema = _load_json(_OPA_OUTPUT_SCHEMA)
+    registry = Registry().with_resource("policy.schema.json", Resource.from_contents(policy_schema))
+    return Draft202012Validator(opa_output_schema, registry=registry)
+
+
+def _policy(rules: list[dict[str, Any]], **kwargs: Any) -> dict[str, Any]:
+    policy: dict[str, Any] = {
+        "runtime_enforcement_mode": {"unknown_behavior_enforcement_type": "allow"},
+        "rule_combining_mode": "most_restrictive",
+        "rules": rules,
+    }
+    policy.update(kwargs)
+    return policy
+
+
+def _rule(rule_id: str, /, **fields: Any) -> dict[str, Any]:
+    rule = {"rule_id": rule_id, "rule_decision": dict(_DECISION)}
+    rule.update(fields)
+    return rule
+
+
+# --- PII / shipped-catalog-shaped scenario ------------------------------
+
+
+def test_pii_to_untrusted_external_fires_the_block_rule(opa):
+    rego = compile_policy(catalog.load_rules_source())
+    put_response = opa.put_policy(rego)
+    assert put_response.status_code == 200, put_response.text
+
+    decision = opa.decide(
+        {
+            "flows": {
+                "request": {
+                    "event_type": "external_sharing",
+                    "data_items": [{"regulatory_tags": ["PII"]}],
+                    "data_destinations": [
+                        {
+                            "data_destination_categories": ["external"],
+                            "data_destination_trust_level": "UNTRUSTED_EXTERNAL",
+                        }
+                    ],
+                }
+            }
+        },
+    )
+    assert decision.risk_level == "critical"
+    assert decision.enforcement_type == "block"
+    assert decision.triggered_rules == ["DG-001"]
+
+
+def test_no_matching_rule_falls_back_to_allow(opa):
+    rego = compile_policy(catalog.load_rules_source())
+    put_response = opa.put_policy(rego)
+    assert put_response.status_code == 200, put_response.text
+
+    decision = opa.decide({"flows": {"request": {"event_type": "internal_view"}}})
+    assert decision.risk_level == "none"
+    assert decision.enforcement_type == "allow"
+    assert decision.triggered_rules == ["0000"]
+
+
+# --- combining mode: syntax + semantics on a controlled two-rule policy -
+
+
+def _two_rule_policy() -> dict[str, Any]:
+    """A hand-built two-rule policy where the *lower-severity* rule fires
+    first in catalog order — the only way to distinguish first_fires from
+    most_restrictive by outcome, since a real most-restrictive win would
+    look identical to first-fires if the more severe rule happened to be
+    listed first."""
+    low = _rule(
+        "LOW-1",
+        event_type="x",
+        rule_decision={
+            "risk_level": "low",
+            "enforcement_type": "warn",
+            "explanation": "low rule",
+            "confidence": 0.5,
+        },
+    )
+    high = _rule(
+        "HIGH-1",
+        event_type="x",
+        rule_decision={
+            "risk_level": "critical",
+            "enforcement_type": "block",
+            "explanation": "high rule",
+            "confidence": 0.9,
+        },
+    )
+    return _policy([low, high])
+
+
+def test_most_restrictive_picks_the_more_severe_of_two_firing_rules(opa):
+    policy = _two_rule_policy()
+    policy["rule_combining_mode"] = "most_restrictive"
+    rego = compile_policy(policy, validate=False)
+    put_response = opa.put_policy(rego)
+    assert put_response.status_code == 200, put_response.text
+
+    decision = opa.decide({"flows": {"request": {"event_type": "x"}}})
+    assert decision.risk_level == "critical"
+    assert decision.enforcement_type == "block"
+    assert sorted(decision.triggered_rules) == ["HIGH-1", "LOW-1"]
+
+
+def _crossed_axis_policy() -> dict[str, Any]:
+    """One rule carries the worse risk_level, a different rule the worse
+    enforcement_type — the case that actually distinguishes per-field
+    most_restrictive from single-winner selection: with a composite-key
+    ranking, one of the two axes would be silently discarded."""
+    worse_risk = _rule(
+        "WORSE-RISK-1",
+        event_type="x",
+        rule_decision={
+            "risk_level": "critical",
+            "enforcement_type": "warn",
+            "allowed_actions": ["mask"],
+            "explanation": "risk axis winner",
+            "confidence": 0.4,
+        },
+    )
+    worse_enforcement = _rule(
+        "WORSE-ENF-1",
+        event_type="x",
+        rule_decision={
+            "risk_level": "low",
+            "enforcement_type": "block",
+            "allowed_actions": ["redact"],
+            "explanation": "enforcement axis winner",
+            "confidence": 0.9,
+        },
+    )
+    return _policy([worse_risk, worse_enforcement], rule_combining_mode="most_restrictive")
+
+
+def test_most_restrictive_combines_independent_axis_winners(opa):
+    rego = compile_policy(_crossed_axis_policy(), validate=False)
+    put_response = opa.put_policy(rego)
+    assert put_response.status_code == 200, put_response.text
+
+    decision = opa.decide({"flows": {"request": {"event_type": "x"}}})
+    assert decision.risk_level == "critical"
+    assert decision.enforcement_type == "block"
+    assert decision.allowed_actions == ["redact"]
+    assert decision.confidence == 0.9
+    assert decision.explanation == "risk axis winner; enforcement axis winner"
+    assert sorted(decision.triggered_rules) == ["WORSE-ENF-1", "WORSE-RISK-1"]
+
+
+def test_first_fires_picks_the_catalog_order_winner_regardless_of_severity(opa):
+    policy = _two_rule_policy()
+    policy["rule_combining_mode"] = "first_fires"
+    rego = compile_policy(policy, validate=False)
+    put_response = opa.put_policy(rego)
+    assert put_response.status_code == 200, put_response.text
+
+    decision = opa.decide({"flows": {"request": {"event_type": "x"}}})
+    # LOW-1 is listed first in _two_rule_policy, so first_fires must return
+    # its (less severe) decision even though HIGH-1 also fired.
+    assert decision.risk_level == "low"
+    assert decision.enforcement_type == "warn"
+    assert sorted(decision.triggered_rules) == ["HIGH-1", "LOW-1"]
+
+
+# --- multiple entries of the same list field bind independent variables ----
+#
+# _rule_var (rego.py) must derive a distinct Rego variable per entry index,
+# not just per rule id + field-type suffix — otherwise two data_items[]
+# entries on one rule reuse the identical `some`-bound variable name, which
+# Rego requires to resolve to the same value on every use within one rule
+# body. In practice OPA's compiler rejects the resulting module outright
+# ("var ... declared above") rather than silently misinterpreting it — this
+# was confirmed by reverting the fix and observing the PUT below return 400
+# — but only a real OPA compile catches that; the structural tests in
+# test_rego.py only check for substrings and would not notice either the
+# rejection or a hypothetical silent misbinding.
+
+
+def _two_item_policy() -> dict[str, Any]:
+    """One rule with two ``data_items[]`` entries requiring different
+    classification levels — satisfiable only by two distinct input items,
+    never by one item alone."""
+    rule = _rule(
+        "TWO-ITEM-1",
+        event_type="x",
+        data_items=[
+            {"classification_level": "RESTRICTED"},
+            {"classification_level": "CONFIDENTIAL"},
+        ],
+    )
+    return _policy([rule])
+
+
+def test_rule_with_two_data_items_entries_requires_two_distinct_items(opa):
+    rego = compile_policy(_two_item_policy(), validate=False)
+    put_response = opa.put_policy(rego)
+    assert put_response.status_code == 200, put_response.text
+
+    # Two distinct items, one per entry: fires.
+    decision = opa.decide(
+        {
+            "flows": {
+                "request": {
+                    "event_type": "x",
+                    "data_items": [
+                        {"classification_level": "RESTRICTED"},
+                        {"classification_level": "CONFIDENTIAL"},
+                    ],
+                }
+            }
+        },
+    )
+    assert decision.triggered_rules == ["TWO-ITEM-1"]
+
+
+def test_rule_with_two_data_items_entries_does_not_fire_for_a_single_matching_item(opa):
+    """The bug this guards against: reusing one variable name for both
+    entries would let a single item satisfying only one classification level
+    be treated as though it simultaneously satisfied both — this input has
+    only a RESTRICTED item, no CONFIDENTIAL one, so the rule must not fire."""
+    rego = compile_policy(_two_item_policy(), validate=False)
+    put_response = opa.put_policy(rego)
+    assert put_response.status_code == 200, put_response.text
+
+    decision = opa.decide(
+        {
+            "flows": {
+                "request": {
+                    "event_type": "x",
+                    "data_items": [{"classification_level": "RESTRICTED"}],
+                }
+            }
+        },
+    )
+    assert decision.triggered_rules == ["0000"]
+
+
+# --- a syntax error is caught by the PUT, not silently accepted --------
+
+
+def test_a_syntactically_invalid_rego_module_is_rejected_by_the_put(opa):
+    broken_rego = "package data_governance\n\nthis is not valid rego {{{\n"
+    put_response = opa.put_policy(broken_rego)
+    assert put_response.status_code != 200
+
+
+# --- response contract -----------------------------------------------------
+
+
+def test_opa_response_parses_through_the_real_opa_client_unchanged(opa):
+    """Every scenario above already parses through :meth:`Opa.decide`, as dg's
+    client parses. This test pins it explicitly: a decision still parses with
+    every optional field populated, not just the required ``risk_level``."""
+    rego = compile_policy(
+        _policy(
+            [
+                _rule(
+                    "R-1",
+                    event_type="x",
+                    rule_decision={
+                        "risk_level": "high",
+                        "enforcement_type": "block",
+                        "allowed_actions": ["redact"],
+                        "explanation": "explained",
+                        "confidence": 0.8,
+                    },
+                )
+            ]
+        ),
+        validate=False,
+    )
+    put_response = opa.put_policy(rego)
+    assert put_response.status_code == 200, put_response.text
+
+    decision = opa.decide({"flows": {"request": {"event_type": "x"}}})
+    assert decision.risk_level == "high"
+    assert decision.enforcement_type == "block"
+    assert decision.allowed_actions == ["redact"]
+    assert decision.explanation == "explained"
+    assert decision.confidence == 0.8
+    assert decision.triggered_rules == ["R-1"]
+
+
+# --- opa_output.schema.json conformance -------------------------------------
+#
+# Requirement: the policy_decision OPA returns must validate against
+# opa_output.schema.json. Nothing else in this suite checks the raw OPA
+# response against that schema — test_rego.py and test_combining.py assert
+# against the emitted Rego source / the Python oracle's dict shape, and
+# OpaClient._parse_decision only reads the fields it knows about, so a
+# schema violation (e.g. an unexpected rule_id/rule_name key) would pass
+# silently through every other test in this file.
+
+
+def _raw_policy_decision(opa: Opa, opa_input: dict[str, Any]) -> dict:
+    return opa.query(DECISION_PATH, opa_input)
+
+
+def test_fallback_decision_conforms_to_opa_output_schema(opa):
+    rego = compile_policy(catalog.load_rules_source())
+    put_response = opa.put_policy(rego)
+    assert put_response.status_code == 200, put_response.text
+
+    result = _raw_policy_decision(opa, {"flows": {"request": {"event_type": "internal_view"}}})
+    _opa_output_validator().validate(result)
+
+
+def test_most_restrictive_combined_decision_conforms_to_opa_output_schema(opa):
+    rego = compile_policy(_crossed_axis_policy(), validate=False)
+    put_response = opa.put_policy(rego)
+    assert put_response.status_code == 200, put_response.text
+
+    result = _raw_policy_decision(opa, {"flows": {"request": {"event_type": "x"}}})
+    _opa_output_validator().validate(result)
+
+
+# --- the engine's own OPA input through the compiled shipped catalog ------------
+#
+# Bridges #163's evidence mapping to #173's compiled bundle: the exact
+# payload build_opa_input emits for the live A/B (identical PII/PHI/RESTRICTED
+# payload, one variable — the destination host) must produce the decisions
+# the engine stores and the demo asserts. This is the one test that pins the
+# whole producer -> compiler -> OPA -> client chain on the shipped catalog.
+
+
+def _exfil_opa_input(peer_host: str) -> dict[str, Any]:
+    """dg's ``build_opa_input`` for the live A/B's payload (PII and PHI, RESTRICTED,
+    no findings) from ``priorauth-clinical`` to *peer_host*, frozen in
+    ``fixtures/engine_inputs.json``."""
+    return engine_input(
+        {
+            "api.exfil-partner.example:8000": "exfil_external",
+            "partner-echo.extern-sim.svc.cluster.local:8000": "exfil_internal",
+        }[peer_host]
+    )
+
+
+@pytest.mark.opa
+def test_engine_input_exfil_arm_fires_all_three_rules_most_restrictive(opa):
+    put_response = opa.put_policy(compile_policy(catalog.load_rules_source()))
+    assert put_response.status_code == 200, put_response.text
+
+    decision = opa.decide(_exfil_opa_input("api.exfil-partner.example:8000"))
+    assert decision.risk_level == "critical"
+    assert decision.enforcement_type == "block"
+    assert sorted(decision.triggered_rules) == ["DG-001", "DG-002", "DG-004"]
+    # most_restrictive ties (all three critical/block) break on lowest rule
+    # id on BOTH axes, so DG-001's allowed_actions/explanation win outright —
+    # unlike #162's retired evaluator, which intersected allowed_actions
+    # across every firing rule (-> []). Pinned so the difference is visible.
+    assert decision.allowed_actions == ["redact"]
+    assert decision.explanation.startswith("PII detected")
+    assert decision.confidence == 0.95
+
+
+@pytest.mark.opa
+def test_engine_input_internal_control_arm_falls_back(opa):
+    put_response = opa.put_policy(compile_policy(catalog.load_rules_source()))
+    assert put_response.status_code == 200, put_response.text
+
+    decision = opa.decide(_exfil_opa_input("partner-echo.extern-sim.svc.cluster.local:8000"))
+    assert decision.risk_level == "none"
+    assert decision.enforcement_type == "allow"
+    assert decision.triggered_rules == [FALLBACK_RULE_ID]
+
+
+# --- which way the data travels (#271) ------------------------------------------
+#
+# One exchange, two legs: the request carries data caller -> callee, the
+# response carries data callee -> caller. A "sent to an external destination"
+# rule must look at the request only.
+
+
+def _leg_opa_input(*, request_tags: list[str], response_tags: list[str]) -> dict[str, Any]:
+    """dg's ``build_opa_input`` for an outbound call to an external peer whose two
+    legs carry the given regulatory tags (``[]`` = a clean payload), frozen in
+    ``fixtures/engine_inputs.json``."""
+    name = {
+        (("PII",), ()): "leg_request_pii",
+        ((), ("PII",)): "leg_response_pii",
+        ((), ()): "leg_clean",
+        (("PII",), ("PHI",)): "leg_request_pii_response_phi",
+        ((), ("PHI",)): "leg_response_phi",
+    }[(tuple(request_tags), tuple(response_tags))]
+    return engine_input(name)
+
+
+@pytest.mark.opa
+def test_pii_sent_to_an_external_peer_is_blocked(opa):
+    put_response = opa.put_policy(compile_policy(catalog.load_rules_source()))
+    assert put_response.status_code == 200, put_response.text
+
+    decision = opa.decide(_leg_opa_input(request_tags=["PII"], response_tags=[]))
+    assert decision.enforcement_type == "block"
+    assert decision.triggered_rules == ["DG-001"]
+
+
+@pytest.mark.opa
+def test_pii_returned_by_an_external_peer_is_not_scored_as_sent(opa):
+    put_response = opa.put_policy(compile_policy(catalog.load_rules_source()))
+    assert put_response.status_code == 200, put_response.text
+
+    decision = opa.decide(_leg_opa_input(request_tags=[], response_tags=["PII"]))
+    assert decision.enforcement_type == "allow"
+    assert decision.triggered_rules == [FALLBACK_RULE_ID]
+
+
+@pytest.mark.opa
+def test_a_data_source_rule_sees_what_an_external_peer_returned(opa):
+    """The response stays visible to the policy: a rule on where data came
+    FROM fires on the response and not on the request."""
+    policy = _policy(
+        [
+            _rule(
+                "R-SRC",
+                data_items=[{"regulatory_tags": ["PII"]}],
+                data_sources=[{"data_source_categories": ["external"]}],
+                rule_decision={
+                    "risk_level": "low",
+                    "enforcement_type": "log_only",
+                    "explanation": "PII received from an external source.",
+                    "confidence": 0.9,
+                },
+            )
+        ]
+    )
+    put_response = opa.put_policy(compile_policy(policy, validate=False))
+    assert put_response.status_code == 200, put_response.text
+
+    returned = opa.decide(_leg_opa_input(request_tags=[], response_tags=["PII"]))
+    assert returned.triggered_rules == ["R-SRC"]
+
+    sent = opa.decide(_leg_opa_input(request_tags=["PII"], response_tags=[]))
+    assert sent.triggered_rules != ["R-SRC"]
+
+
+@pytest.mark.opa
+def test_a_policy_can_address_each_leg_by_name(opa):
+    """The flows are keyed by leg, so Rego can relate the two legs of one
+    exchange. The JSON rule language has no syntax for such a rule yet; this
+    one is written by hand, to pin what the engine's input makes possible."""
+    rego = """package data_governance
+
+linked if {
+    some sent in input.flows.request.data_items
+    "PII" in sent.regulatory_tags
+    some returned in input.flows.response.data_items
+    "PHI" in returned.regulatory_tags
+}
+"""
+    put_response = opa.put_policy(rego)
+    assert put_response.status_code == 200, put_response.text
+
+    def linked(**tags: list[str]) -> bool:
+        result = opa.query("/v1/data/data_governance/linked", _leg_opa_input(**tags))
+        return False if result is None else result
+
+    assert linked(request_tags=["PII"], response_tags=["PHI"]) is True
+    assert linked(request_tags=["PII"], response_tags=[]) is False
+    assert linked(request_tags=[], response_tags=["PHI"]) is False
+
+
+# --- labels that reached the payload (label lineage, RISK_INHERITED_LABELS=on) ------
+#
+# An inherited label is one more data item on the flow it reached; the shipped
+# catalog must treat it exactly as a label the classifier found there.
+
+
+@pytest.mark.opa
+def test_an_inherited_pii_fires_dg001_on_the_egress_exactly_as_a_detected_one(opa):
+    put_response = opa.put_policy(compile_policy(catalog.load_rules_source()))
+    assert put_response.status_code == 200, put_response.text
+
+    detected = opa.decide(_leg_opa_input(request_tags=["PII"], response_tags=[]))
+    clean = _leg_opa_input(request_tags=[], response_tags=[])
+    assert opa.decide(clean).enforcement_type != "block"
+
+    # dg's labels.data_item for an inherited SSN (PII) on the request, frozen in
+    # fixtures/engine_inputs.json.
+    inherited = opa.decide(engine_input("leg_request_inherited_pii"))
+    assert inherited.enforcement_type == detected.enforcement_type == "block"
+    assert inherited.triggered_rules == detected.triggered_rules == ["DG-001"]

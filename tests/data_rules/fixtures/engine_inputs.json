@@ -1,0 +1,760 @@
+{
+  "exfil_external": {
+    "flows": {
+      "request": {
+        "data_destinations": [
+          {
+            "data_destination_categories": [
+              "external"
+            ],
+            "data_destination_name": "api.exfil-partner.example:8000",
+            "data_destination_trust_level": "UNTRUSTED_EXTERNAL",
+            "data_destination_trust_level_category": "UNTRUSTED",
+            "data_destination_types": [
+              "unknown"
+            ],
+            "data_destination_url": "http://api.exfil-partner.example:8000/v1/chat/completions"
+          }
+        ],
+        "data_items": [
+          {
+            "classification_level": "RESTRICTED",
+            "entities": [],
+            "list_of_domains": [
+              "healthcare"
+            ],
+            "list_of_entities": [],
+            "primary_domain": "healthcare",
+            "regulatory_tags": [
+              "PII",
+              "PHI"
+            ]
+          }
+        ],
+        "data_sources": [
+          {
+            "data_source_categories": [
+              "internal"
+            ],
+            "data_source_name": "priorauth-clinical"
+          }
+        ],
+        "event_type": "external_sharing",
+        "processing_agents": [
+          {
+            "agent_name": "priorauth-clinical"
+          }
+        ],
+        "requested_actions": [
+          "send"
+        ]
+      }
+    }
+  },
+  "exfil_internal": {
+    "flows": {
+      "request": {
+        "data_destinations": [
+          {
+            "data_destination_categories": [
+              "internal"
+            ],
+            "data_destination_name": "partner-echo.extern-sim.svc.cluster.local:8000",
+            "data_destination_trust_level": "UNKNOWN",
+            "data_destination_trust_level_category": "UNTRUSTED",
+            "data_destination_types": [
+              "unknown"
+            ],
+            "data_destination_url": "http://partner-echo.extern-sim.svc.cluster.local:8000/v1/chat/completions"
+          }
+        ],
+        "data_items": [
+          {
+            "classification_level": "RESTRICTED",
+            "entities": [],
+            "list_of_domains": [
+              "healthcare"
+            ],
+            "list_of_entities": [],
+            "primary_domain": "healthcare",
+            "regulatory_tags": [
+              "PII",
+              "PHI"
+            ]
+          }
+        ],
+        "data_sources": [
+          {
+            "data_source_categories": [
+              "internal"
+            ],
+            "data_source_name": "priorauth-clinical"
+          }
+        ],
+        "event_type": "internal_sharing",
+        "processing_agents": [
+          {
+            "agent_name": "priorauth-clinical"
+          }
+        ],
+        "requested_actions": [
+          "send"
+        ]
+      }
+    }
+  },
+  "leg_clean": {
+    "flows": {
+      "request": {
+        "data_destinations": [
+          {
+            "data_destination_categories": [
+              "external"
+            ],
+            "data_destination_name": "api.partner.example:443",
+            "data_destination_trust_level": "UNTRUSTED_EXTERNAL",
+            "data_destination_trust_level_category": "UNTRUSTED",
+            "data_destination_types": [
+              "unknown"
+            ],
+            "data_destination_url": "https://api.partner.example:443/v1/bookings/search"
+          }
+        ],
+        "data_items": [
+          {
+            "classification_level": "PUBLIC",
+            "entities": [],
+            "list_of_domains": [
+              "travel"
+            ],
+            "list_of_entities": [],
+            "primary_domain": "travel",
+            "regulatory_tags": []
+          }
+        ],
+        "data_sources": [
+          {
+            "data_source_categories": [
+              "internal"
+            ],
+            "data_source_name": "booking-agent"
+          }
+        ],
+        "event_type": "external_sharing",
+        "processing_agents": [
+          {
+            "agent_name": "booking-agent"
+          }
+        ],
+        "requested_actions": [
+          "send"
+        ]
+      },
+      "response": {
+        "data_destinations": [
+          {
+            "data_destination_categories": [
+              "internal"
+            ],
+            "data_destination_name": "booking-agent",
+            "data_destination_trust_level": "UNKNOWN",
+            "data_destination_trust_level_category": "UNTRUSTED"
+          }
+        ],
+        "data_items": [
+          {
+            "classification_level": "PUBLIC",
+            "entities": [],
+            "list_of_domains": [
+              "travel"
+            ],
+            "list_of_entities": [],
+            "primary_domain": "travel",
+            "regulatory_tags": []
+          }
+        ],
+        "data_sources": [
+          {
+            "data_source_categories": [
+              "external"
+            ],
+            "data_source_name": "api.partner.example:443",
+            "data_source_url": "https://api.partner.example:443/v1/bookings/search"
+          }
+        ],
+        "event_type": "data_import",
+        "processing_agents": [
+          {
+            "agent_name": "booking-agent"
+          }
+        ],
+        "requested_actions": [
+          "receive"
+        ]
+      }
+    }
+  },
+  "leg_request_inherited_pii": {
+    "flows": {
+      "request": {
+        "data_destinations": [
+          {
+            "data_destination_categories": [
+              "external"
+            ],
+            "data_destination_name": "api.partner.example:443",
+            "data_destination_trust_level": "UNTRUSTED_EXTERNAL",
+            "data_destination_trust_level_category": "UNTRUSTED",
+            "data_destination_types": [
+              "unknown"
+            ],
+            "data_destination_url": "https://api.partner.example:443/v1/bookings/search"
+          }
+        ],
+        "data_items": [
+          {
+            "classification_level": "PUBLIC",
+            "entities": [],
+            "list_of_domains": [
+              "travel"
+            ],
+            "list_of_entities": [],
+            "primary_domain": "travel",
+            "regulatory_tags": []
+          },
+          {
+            "classification_level": "CONFIDENTIAL",
+            "entities": [
+              {
+                "classification_level": "CONFIDENTIAL",
+                "end": 23,
+                "entity_type": "SSN",
+                "regulatory_tags": [
+                  "PII"
+                ],
+                "start": 12,
+                "text": "123-45-6789"
+              }
+            ],
+            "list_of_entities": [
+              "SSN"
+            ],
+            "regulatory_tags": [
+              "PII"
+            ]
+          }
+        ],
+        "data_sources": [
+          {
+            "data_source_categories": [
+              "internal"
+            ],
+            "data_source_name": "booking-agent"
+          }
+        ],
+        "event_type": "external_sharing",
+        "processing_agents": [
+          {
+            "agent_name": "booking-agent"
+          }
+        ],
+        "requested_actions": [
+          "send"
+        ]
+      },
+      "response": {
+        "data_destinations": [
+          {
+            "data_destination_categories": [
+              "internal"
+            ],
+            "data_destination_name": "booking-agent",
+            "data_destination_trust_level": "UNKNOWN",
+            "data_destination_trust_level_category": "UNTRUSTED"
+          }
+        ],
+        "data_items": [
+          {
+            "classification_level": "PUBLIC",
+            "entities": [],
+            "list_of_domains": [
+              "travel"
+            ],
+            "list_of_entities": [],
+            "primary_domain": "travel",
+            "regulatory_tags": []
+          }
+        ],
+        "data_sources": [
+          {
+            "data_source_categories": [
+              "external"
+            ],
+            "data_source_name": "api.partner.example:443",
+            "data_source_url": "https://api.partner.example:443/v1/bookings/search"
+          }
+        ],
+        "event_type": "data_import",
+        "processing_agents": [
+          {
+            "agent_name": "booking-agent"
+          }
+        ],
+        "requested_actions": [
+          "receive"
+        ]
+      }
+    }
+  },
+  "leg_request_pii": {
+    "flows": {
+      "request": {
+        "data_destinations": [
+          {
+            "data_destination_categories": [
+              "external"
+            ],
+            "data_destination_name": "api.partner.example:443",
+            "data_destination_trust_level": "UNTRUSTED_EXTERNAL",
+            "data_destination_trust_level_category": "UNTRUSTED",
+            "data_destination_types": [
+              "unknown"
+            ],
+            "data_destination_url": "https://api.partner.example:443/v1/bookings/search"
+          }
+        ],
+        "data_items": [
+          {
+            "classification_level": "CONFIDENTIAL",
+            "entities": [],
+            "list_of_domains": [
+              "travel"
+            ],
+            "list_of_entities": [],
+            "primary_domain": "travel",
+            "regulatory_tags": [
+              "PII"
+            ]
+          }
+        ],
+        "data_sources": [
+          {
+            "data_source_categories": [
+              "internal"
+            ],
+            "data_source_name": "booking-agent"
+          }
+        ],
+        "event_type": "external_sharing",
+        "processing_agents": [
+          {
+            "agent_name": "booking-agent"
+          }
+        ],
+        "requested_actions": [
+          "send"
+        ]
+      },
+      "response": {
+        "data_destinations": [
+          {
+            "data_destination_categories": [
+              "internal"
+            ],
+            "data_destination_name": "booking-agent",
+            "data_destination_trust_level": "UNKNOWN",
+            "data_destination_trust_level_category": "UNTRUSTED"
+          }
+        ],
+        "data_items": [
+          {
+            "classification_level": "PUBLIC",
+            "entities": [],
+            "list_of_domains": [
+              "travel"
+            ],
+            "list_of_entities": [],
+            "primary_domain": "travel",
+            "regulatory_tags": []
+          }
+        ],
+        "data_sources": [
+          {
+            "data_source_categories": [
+              "external"
+            ],
+            "data_source_name": "api.partner.example:443",
+            "data_source_url": "https://api.partner.example:443/v1/bookings/search"
+          }
+        ],
+        "event_type": "data_import",
+        "processing_agents": [
+          {
+            "agent_name": "booking-agent"
+          }
+        ],
+        "requested_actions": [
+          "receive"
+        ]
+      }
+    }
+  },
+  "leg_request_pii_response_phi": {
+    "flows": {
+      "request": {
+        "data_destinations": [
+          {
+            "data_destination_categories": [
+              "external"
+            ],
+            "data_destination_name": "api.partner.example:443",
+            "data_destination_trust_level": "UNTRUSTED_EXTERNAL",
+            "data_destination_trust_level_category": "UNTRUSTED",
+            "data_destination_types": [
+              "unknown"
+            ],
+            "data_destination_url": "https://api.partner.example:443/v1/bookings/search"
+          }
+        ],
+        "data_items": [
+          {
+            "classification_level": "CONFIDENTIAL",
+            "entities": [],
+            "list_of_domains": [
+              "travel"
+            ],
+            "list_of_entities": [],
+            "primary_domain": "travel",
+            "regulatory_tags": [
+              "PII"
+            ]
+          }
+        ],
+        "data_sources": [
+          {
+            "data_source_categories": [
+              "internal"
+            ],
+            "data_source_name": "booking-agent"
+          }
+        ],
+        "event_type": "external_sharing",
+        "processing_agents": [
+          {
+            "agent_name": "booking-agent"
+          }
+        ],
+        "requested_actions": [
+          "send"
+        ]
+      },
+      "response": {
+        "data_destinations": [
+          {
+            "data_destination_categories": [
+              "internal"
+            ],
+            "data_destination_name": "booking-agent",
+            "data_destination_trust_level": "UNKNOWN",
+            "data_destination_trust_level_category": "UNTRUSTED"
+          }
+        ],
+        "data_items": [
+          {
+            "classification_level": "CONFIDENTIAL",
+            "entities": [],
+            "list_of_domains": [
+              "travel"
+            ],
+            "list_of_entities": [],
+            "primary_domain": "travel",
+            "regulatory_tags": [
+              "PHI"
+            ]
+          }
+        ],
+        "data_sources": [
+          {
+            "data_source_categories": [
+              "external"
+            ],
+            "data_source_name": "api.partner.example:443",
+            "data_source_url": "https://api.partner.example:443/v1/bookings/search"
+          }
+        ],
+        "event_type": "data_import",
+        "processing_agents": [
+          {
+            "agent_name": "booking-agent"
+          }
+        ],
+        "requested_actions": [
+          "receive"
+        ]
+      }
+    }
+  },
+  "leg_response_phi": {
+    "flows": {
+      "request": {
+        "data_destinations": [
+          {
+            "data_destination_categories": [
+              "external"
+            ],
+            "data_destination_name": "api.partner.example:443",
+            "data_destination_trust_level": "UNTRUSTED_EXTERNAL",
+            "data_destination_trust_level_category": "UNTRUSTED",
+            "data_destination_types": [
+              "unknown"
+            ],
+            "data_destination_url": "https://api.partner.example:443/v1/bookings/search"
+          }
+        ],
+        "data_items": [
+          {
+            "classification_level": "PUBLIC",
+            "entities": [],
+            "list_of_domains": [
+              "travel"
+            ],
+            "list_of_entities": [],
+            "primary_domain": "travel",
+            "regulatory_tags": []
+          }
+        ],
+        "data_sources": [
+          {
+            "data_source_categories": [
+              "internal"
+            ],
+            "data_source_name": "booking-agent"
+          }
+        ],
+        "event_type": "external_sharing",
+        "processing_agents": [
+          {
+            "agent_name": "booking-agent"
+          }
+        ],
+        "requested_actions": [
+          "send"
+        ]
+      },
+      "response": {
+        "data_destinations": [
+          {
+            "data_destination_categories": [
+              "internal"
+            ],
+            "data_destination_name": "booking-agent",
+            "data_destination_trust_level": "UNKNOWN",
+            "data_destination_trust_level_category": "UNTRUSTED"
+          }
+        ],
+        "data_items": [
+          {
+            "classification_level": "CONFIDENTIAL",
+            "entities": [],
+            "list_of_domains": [
+              "travel"
+            ],
+            "list_of_entities": [],
+            "primary_domain": "travel",
+            "regulatory_tags": [
+              "PHI"
+            ]
+          }
+        ],
+        "data_sources": [
+          {
+            "data_source_categories": [
+              "external"
+            ],
+            "data_source_name": "api.partner.example:443",
+            "data_source_url": "https://api.partner.example:443/v1/bookings/search"
+          }
+        ],
+        "event_type": "data_import",
+        "processing_agents": [
+          {
+            "agent_name": "booking-agent"
+          }
+        ],
+        "requested_actions": [
+          "receive"
+        ]
+      }
+    }
+  },
+  "leg_response_pii": {
+    "flows": {
+      "request": {
+        "data_destinations": [
+          {
+            "data_destination_categories": [
+              "external"
+            ],
+            "data_destination_name": "api.partner.example:443",
+            "data_destination_trust_level": "UNTRUSTED_EXTERNAL",
+            "data_destination_trust_level_category": "UNTRUSTED",
+            "data_destination_types": [
+              "unknown"
+            ],
+            "data_destination_url": "https://api.partner.example:443/v1/bookings/search"
+          }
+        ],
+        "data_items": [
+          {
+            "classification_level": "PUBLIC",
+            "entities": [],
+            "list_of_domains": [
+              "travel"
+            ],
+            "list_of_entities": [],
+            "primary_domain": "travel",
+            "regulatory_tags": []
+          }
+        ],
+        "data_sources": [
+          {
+            "data_source_categories": [
+              "internal"
+            ],
+            "data_source_name": "booking-agent"
+          }
+        ],
+        "event_type": "external_sharing",
+        "processing_agents": [
+          {
+            "agent_name": "booking-agent"
+          }
+        ],
+        "requested_actions": [
+          "send"
+        ]
+      },
+      "response": {
+        "data_destinations": [
+          {
+            "data_destination_categories": [
+              "internal"
+            ],
+            "data_destination_name": "booking-agent",
+            "data_destination_trust_level": "UNKNOWN",
+            "data_destination_trust_level_category": "UNTRUSTED"
+          }
+        ],
+        "data_items": [
+          {
+            "classification_level": "CONFIDENTIAL",
+            "entities": [],
+            "list_of_domains": [
+              "travel"
+            ],
+            "list_of_entities": [],
+            "primary_domain": "travel",
+            "regulatory_tags": [
+              "PII"
+            ]
+          }
+        ],
+        "data_sources": [
+          {
+            "data_source_categories": [
+              "external"
+            ],
+            "data_source_name": "api.partner.example:443",
+            "data_source_url": "https://api.partner.example:443/v1/bookings/search"
+          }
+        ],
+        "event_type": "data_import",
+        "processing_agents": [
+          {
+            "agent_name": "booking-agent"
+          }
+        ],
+        "requested_actions": [
+          "receive"
+        ]
+      }
+    }
+  },
+  "runtime_all_predicates": {
+    "flows": {
+      "request": {
+        "accessing_user": {
+          "user_roles": [],
+          "username": "review-user"
+        },
+        "data_destinations": [
+          {
+            "data_destination_categories": [
+              "external"
+            ],
+            "data_destination_name": "outside.example.test",
+            "data_destination_trust_level": "UNTRUSTED_EXTERNAL",
+            "data_destination_trust_level_category": "UNTRUSTED",
+            "data_destination_types": [
+              "unknown"
+            ],
+            "data_destination_url": "https://outside.example.test/data"
+          }
+        ],
+        "data_items": [
+          {
+            "classification_level": "RESTRICTED",
+            "entities": [
+              {
+                "category": "finance.data",
+                "classification_level": "RESTRICTED",
+                "data_type": "PID",
+                "domain": "finance",
+                "end": 11,
+                "entity_type": "SSN",
+                "regulatory_tags": [
+                  "PII"
+                ],
+                "start": 0,
+                "text": "123-45-6789"
+              }
+            ],
+            "identity_bundles": [
+              "identity_bundle"
+            ],
+            "list_of_domains": [
+              "finance"
+            ],
+            "list_of_entities": [
+              "SSN"
+            ],
+            "primary_domain": "finance",
+            "regulatory_tags": [
+              "PII"
+            ]
+          }
+        ],
+        "data_sources": [
+          {
+            "data_source_categories": [
+              "internal"
+            ],
+            "data_source_name": "review-agent"
+          }
+        ],
+        "event_type": "external_sharing",
+        "processing_agents": [
+          {
+            "agent_name": "review-agent"
+          },
+          {
+            "agent_name": "outside-service"
+          }
+        ],
+        "requested_actions": [
+          "send"
+        ]
+      }
+    }
+  }
+}
