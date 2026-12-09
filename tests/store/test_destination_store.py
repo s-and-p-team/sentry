@@ -205,3 +205,54 @@ def test_a_read_that_started_before_a_write_and_a_clear_is_not_kept():
     reader.join(5)
     assert _source(stale[0], "tool.example") is None  # what that read saw, given to its caller
     assert _source(cache.get(), "tool.example") == "writer-a"  # but not kept
+
+
+def test_the_operators_entries_are_read_and_checked_once_not_on_every_refresh(monkeypatch):
+    import sentry.store.catalogue as live
+
+    calls = []
+    real = live.load_operator_entries
+
+    def counted(*args, **kwargs):
+        calls.append(args)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(live, "load_operator_entries", counted)
+    store, clock = _HeldStore(), _Clock()
+    cache = CachedCatalogue(store, ttl=5, clock=clock, internal_patterns=["*.svc"])
+    for n in range(4):
+        clock.now = n * 10.0
+        catalogue = cache.get()
+    cache.clear()
+    store.replace_written("writer-a", [entry()])
+    catalogue = cache.get()
+    assert len(calls) == 1 and store.reads == 5
+    assert catalogue.resolve("x.svc").category == "internal"
+    assert _source(catalogue, "tool.example") == "writer-a"
+
+
+def test_an_operators_file_that_cannot_be_read_is_tried_again_on_the_next_get(tmp_path):
+    path = tmp_path / "destinations.json"
+    cache = CachedCatalogue(MemoryDestinationStore(), path=path)
+    with pytest.raises(OSError):
+        cache.get()
+    path.write_text(json.dumps({"entries": [entry("only.example")]}))
+    assert [e.host_pattern for e in cache.get().entries] == ["only.example"]
+
+
+def test_concurrent_expired_callers_refresh_once():
+    store, clock = _HeldStore(), _Clock()
+    cache = CachedCatalogue(store, ttl=5, clock=clock)
+    cache.get()
+    clock.now = 10.0
+    store.hold = True
+    got = []
+    callers = [threading.Thread(target=lambda: got.append(cache.get())) for _ in range(8)]
+    for caller in callers:
+        caller.start()
+    assert store.reading.wait(5)
+    store.release.set()
+    for caller in callers:
+        caller.join(5)
+    assert len(got) == 8 and store.reads == 2  # the first get, and one refresh for all eight
+    assert all(catalogue is got[0] for catalogue in got)

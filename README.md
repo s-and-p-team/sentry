@@ -581,9 +581,13 @@ catalogue = CachedCatalogue(dests, ttl=5, internal_patterns=["*.svc.cluster.loca
   source's entries all or none (each through `validate_entry`, no pattern twice, never as
   the operator); `remove_written(source)` removes them.
 - **The live catalogue.** `live_catalogue(store, path=, internal_patterns=)` reads the
-  operator's entries and the store's now; `CachedCatalogue` re-reads at most every `ttl`
-  seconds (default 5, dg's `RISK_DESTINATIONS_TTL_SECONDS`), so another process's write
-  reaches it within that time. `clear()` drops what it holds.
+  operator's entries and the store's now. `CachedCatalogue` reads and checks the operator's
+  entries once (on its first `get()`; a changed operator file takes a new one), and
+  re-reads the store's written entries at most every `ttl` seconds (default 5, dg's
+  `RISK_DESTINATIONS_TTL_SECONDS`), so another process's write reaches it within that
+  time. A refresh is single-flight: one expired caller reads, the others wait for it.
+  `clear()` drops what it holds, and a read already under way when it is called is not
+  kept.
 - **Postgres** (`sentry.store.postgres`, the `postgres` extra) is dg's storage code: a
   replace runs in one transaction under a transaction-level advisory lock. A store takes
   any pool whose `connection()` yields a psycopg connection, so a caller can pass its own.
