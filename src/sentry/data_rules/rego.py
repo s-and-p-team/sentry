@@ -50,6 +50,7 @@ backslash in a policy value cannot break out into injected Rego.
 
 from __future__ import annotations
 
+import functools
 import json
 from typing import Any
 
@@ -70,7 +71,26 @@ _PACKAGE = "data_governance"
 
 # The rule schema is sentry's package data (:func:`sentry.vocabulary.schema`).
 # Self-contained (no cross-file ``$ref`` into ``opa_input.schema.json``), so a
-# plain ``jsonschema.validate`` against it is enough; no ``referencing.Registry``.
+# plain validator of it is enough; no ``referencing.Registry``.
+
+
+@functools.cache
+def _shipped_validator() -> jsonschema.protocols.Validator:
+    """The validator of the shipped rule schema, built once: the schema read (a deep copy)
+    and checked against its meta-schema once per process, not on every compile."""
+    schema = vocabulary.schema()
+    cls = jsonschema.validators.validator_for(schema)
+    cls.check_schema(schema)
+    return cls(schema)
+
+
+def _validate(policy: dict[str, Any]) -> None:
+    """``jsonschema.validate(policy, schema)`` against the shipped schema, with the cached
+    validator: the same check, and the same error raised (``best_match`` of every error)."""
+    error = jsonschema.exceptions.best_match(_shipped_validator().iter_errors(policy))
+    if error is not None:
+        raise error
+
 
 _VALID_MODES = ("first_fires", "most_restrictive")
 
@@ -670,7 +690,7 @@ def compile_policy(
     is skipped, and ``ValueError`` for an unrecognized combining mode.
     """
     if validate:
-        jsonschema.validate(instance=policy, schema=vocabulary.schema())
+        _validate(policy)
 
     rule_blocks = "\n\n".join(_rule_block(rule, index) for index, rule in enumerate(policy["rules"]))
     combining = _combining_block(policy)

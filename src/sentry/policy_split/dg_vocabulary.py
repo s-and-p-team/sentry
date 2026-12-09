@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import jsonschema
 
 from sentry.vocabulary import ENTITY_TABLE, POLICY_SCHEMA
 
@@ -103,6 +104,17 @@ class DgVocabulary:
     def rule_properties(self) -> frozenset[str]:
         """The fields dg's rule format has."""
         return frozenset(self.schema["$defs"]["rule"]["properties"])
+
+    @cached_property
+    def rule_validator(self) -> jsonschema.protocols.Validator:
+        """A validator of ``$defs/rule`` of dg's schema, built once per vocabulary (the
+        split checks every rule it writes against it)."""
+        schema = {
+            "$schema": self.schema.get("$schema", "https://json-schema.org/draft/2020-12/schema"),
+            "$defs": self.schema["$defs"],
+            "$ref": "#/$defs/rule",
+        }
+        return jsonschema.validators.validator_for(schema)(schema)
 
     def for_prompt(self) -> dict[str, Any]:
         """The vocabulary as the split's LLM is given it: each field's values, the entity types with

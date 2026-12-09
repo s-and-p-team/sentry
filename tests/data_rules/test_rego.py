@@ -403,3 +403,57 @@ def test_every_clause_of_a_rule_reads_the_same_flow():
     block = rego[rego.index('triggered_rules contains "R-1"') :].split("\n}\n")[0]
     assert block.count("some flow in input.flows") == 1
     assert "input." not in block.replace("some flow in input.flows", "")
+
+
+# --- the shipped schema's validator is built once (review round 4) --------------------------
+
+
+def test_compiling_again_neither_copies_nor_meta_checks_the_schema_again(monkeypatch):
+    # compile_policy deep-copied the schema and checked it against its meta-schema on
+    # every compile (jsonschema.validate).
+    import jsonschema
+
+    from sentry import vocabulary as vocabulary_module
+    from sentry.data_rules.catalog import load_rules_source
+
+    source = load_rules_source()
+    compile_policy(source)  # warm
+    cls = jsonschema.validators.validator_for(vocabulary_module.schema())
+    checked, copies = [], []
+    real_check, real_schema = cls.check_schema, vocabulary_module.schema
+    monkeypatch.setattr(cls, "check_schema", lambda schema, *a, **k: checked.append(1) or real_check(schema, *a, **k))
+    monkeypatch.setattr(vocabulary_module, "schema", lambda: copies.append(1) or real_schema())
+    for _ in range(3):
+        compile_policy(source)
+    assert checked == [] and copies == []
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda p: p.pop("rule_combining_mode"),
+        lambda p: p.update(rule_combining_mode="loudest"),
+        lambda p: p["rules"][0].update(event_type="leak"),
+        lambda p: p["rules"][0]["rule_decision"].update(enforcement_type="smite"),
+        lambda p: p.update(stray=1),
+    ],
+)
+def test_the_cached_validator_raises_what_jsonschema_validate_raises(change):
+    import copy
+
+    import jsonschema
+
+    from sentry import vocabulary
+    from sentry.data_rules.catalog import load_rules_source
+
+    policy = copy.deepcopy(load_rules_source())
+    change(policy)
+    with pytest.raises(jsonschema.ValidationError) as expected:
+        jsonschema.validate(instance=policy, schema=vocabulary.schema())
+    with pytest.raises(jsonschema.ValidationError) as got:
+        compile_policy(policy)
+    assert (got.value.message, list(got.value.absolute_path), got.value.validator) == (
+        expected.value.message,
+        list(expected.value.absolute_path),
+        expected.value.validator,
+    )

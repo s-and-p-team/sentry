@@ -379,3 +379,20 @@ def test_the_splits_fields_and_outcomes_are_the_written_rules_not_a_copy():
 def test_the_data_named_two_ways_is_said_in_the_rules_order():
     found = errors(one(emails(regulatory_tags=["PII"])))
     assert any("not regulatory_tags and list_of_entities" in e for e in found), found
+
+
+def test_the_rule_validator_is_built_once_per_vocabulary():
+    # Review round 4: errors_of built a jsonschema validator for every rule it checked.
+    import dataclasses
+
+    from sentry.policy_split import dg_rules
+
+    mine = dataclasses.replace(VOCABULARY)
+    validator, _ = dg_rules._rule_validator(mine)
+    rule = one(emails())
+    first = errors_of(rule, mine)
+    for _ in range(3):
+        assert errors_of(rule, mine) == first
+    assert errors_of({**rule, "event_type": "leak"}, mine)
+    assert dg_rules._rule_validator(mine)[0] is validator
+    assert dg_rules._rule_validator(dataclasses.replace(VOCABULARY))[0] is not validator  # one per vocabulary

@@ -144,15 +144,10 @@ def numbered(rules: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _rule_validator(vocabulary: DgVocabulary) -> tuple[jsonschema.protocols.Validator, set[str]]:
-    """A validator of ``$defs/rule`` of dg's schema, and the contract's fields that schema does not
-    have yet (an older dg's: ``source_text``, ``unless``), which are checked here instead."""
-    schema = {
-        "$schema": vocabulary.schema.get("$schema", "https://json-schema.org/draft/2020-12/schema"),
-        "$defs": vocabulary.schema["$defs"],
-        "$ref": "#/$defs/rule",
-    }
-    cls = jsonschema.validators.validator_for(schema)
-    return cls(schema), {"source_text", "unless"} - set(vocabulary.rule_properties)
+    """The validator of ``$defs/rule`` of dg's schema (:attr:`DgVocabulary.rule_validator`, built
+    once per vocabulary), and the contract's fields that schema does not have yet (an older dg's:
+    ``source_text``, ``unless``), which are checked here instead."""
+    return vocabulary.rule_validator, {"source_text", "unless"} - set(vocabulary.rule_properties)
 
 
 def _in(
