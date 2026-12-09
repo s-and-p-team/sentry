@@ -452,7 +452,9 @@ policy.sentences(["agent/support-bot/R1", "0000"])
   `ENFORCEMENT_TYPES`, unique rule ids. It raises `WriteRefused` with every reason.
 - `compose` puts together the organisation's rules (the shipped catalogue's while none is
   written) and every agent's, keyed `org/<rule_id>` and `agent/<agent>/<rule_id>`. Each
-  written rule's `rule_decision.explanation` is its sentence.
+  written rule's `rule_decision.explanation` is its sentence. `check_write` caps a rule id at
+  64 characters (`MAX_RULE_ID`) and an agent name at 185 (`MAX_AGENT_NAME`), so every key
+  is at most the 256 characters the OPA client takes as a fired rule's id.
 - `compile_composed` compiles with the schema check; a failure is a `WriteRefused`.
 - `ComposedPolicy.sentences(triggered_rule_ids)` maps fired rules to their sentences, in
   order, each once, from memory. Shipped rules have none.

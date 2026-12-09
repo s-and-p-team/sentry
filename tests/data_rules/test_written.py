@@ -182,3 +182,27 @@ def test_every_reason_is_reported():
     with pytest.raises(written.WriteRefused) as refused:
         written.check_write(body, scope_kind="organisation")
     assert len(refused.value.errors) == 3
+
+
+def test_the_longest_key_a_write_allows_is_a_triggered_rule_the_opa_client_takes():
+    """agent/<name>/<id> at the caps is at most the OPA client's identifier limit, and it
+    comes back through _parse_decision as it was keyed."""
+    from sentry.data_rules.opa import _MAX_IDENTIFIER, _parse_decision
+
+    name, rule_id = "a" * written.MAX_AGENT_NAME, "R" * written.MAX_RULE_ID
+    w = written.check_write(_write(_rule(rule_id), scope=_agent_scope(name)), scope_kind="agent", agent_name=name)
+    (key,) = [r["rule_id"] for r in w.keyed_rules()]
+    assert key == f"agent/{name}/{rule_id}" and len(key) == _MAX_IDENTIFIER
+    decision = _parse_decision(
+        {"result": {"risk_level": "high", "enforcement_type": "block", "triggered_rules": [key]}}
+    )
+    assert decision.triggered_rules == [key]
+
+
+def test_an_agent_name_or_a_rule_id_past_its_cap_is_refused():
+    with pytest.raises(written.WriteRefused, match="is not a name"):
+        # 186 characters: with a 64-character rule id the key would be 257, past the client's 256.
+        name = "a" * 186
+        written.check_write(_write(_rule(), scope=_agent_scope(name)), scope_kind="agent", agent_name=name)
+    with pytest.raises(written.WriteRefused, match="rule_id is 1 to 64"):
+        written.check_write(_write(_rule("R" * 65)), scope_kind="organisation")

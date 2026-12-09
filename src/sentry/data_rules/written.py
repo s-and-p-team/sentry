@@ -30,12 +30,15 @@ from typing import Any
 import jsonschema
 
 from sentry.data_rules import catalog
+from sentry.data_rules.opa import _MAX_IDENTIFIER
 from sentry.data_rules.rego import compile_policy
 
 __all__ = [
     "ORGANISATION",
     "AGENT",
     "ENFORCEMENT_TYPES",
+    "MAX_AGENT_NAME",
+    "MAX_RULE_ID",
     "RULE_FIELDS",
     "ITEM_FIELDS",
     "DEST_FIELDS",
@@ -56,8 +59,14 @@ AGENT = "agent"
 # in the first version, which names them (contract section 4).
 ENFORCEMENT_TYPES = ("block", "mask", "redact", "require_approval", "escalate")
 
-_RULE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
-_AGENT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,252}")
+# A rule's key, ``org/<rule_id>`` or ``agent/<agent>/<rule_id>``, comes back from OPA as a
+# triggered rule, which the OPA client takes only up to _MAX_IDENTIFIER (256) characters
+# (the record's indexes hold no more). The caps make every key fit: a rule id of at most
+# 64 characters, and an agent name of at most 256 - len("agent/") - len("/") - 64 = 185.
+MAX_RULE_ID = 64
+MAX_AGENT_NAME = _MAX_IDENTIFIER - len("agent/") - len("/") - MAX_RULE_ID
+_RULE_ID = re.compile(rf"[A-Za-z0-9][A-Za-z0-9._-]{{0,{MAX_RULE_ID - 1}}}")
+_AGENT_NAME = re.compile(rf"[A-Za-z0-9][A-Za-z0-9._-]{{0,{MAX_AGENT_NAME - 1}}}")
 
 # The subset of dg's rule format a rule written from text may use.
 RULE_FIELDS = frozenset(
@@ -163,7 +172,7 @@ def _check_rule(rule: Any, i: int, write_scope: tuple[str, str]) -> list[str]:
     if extra:
         errors.append(f"{where}: a rule written from text does not use {', '.join(sorted(extra))}")
     if not isinstance(rule.get("rule_id"), str) or not _RULE_ID.fullmatch(rule["rule_id"]):
-        errors.append(f"{where}: rule_id is 1 to 64 letters, digits, '.', '_' or '-'")
+        errors.append(f"{where}: rule_id is 1 to {MAX_RULE_ID} letters, digits, '.', '_' or '-'")
     if not _nonempty_str(rule.get("source_text")):
         errors.append(f"{where}: source_text, the sentence verbatim, is required")
     items = rule.get("data_items", [])
@@ -211,7 +220,9 @@ def check_write(body: Any, *, scope_kind: str, agent_name: str = "") -> Write:
     """*body* as a :class:`Write` for the scope its path names, or
     :class:`WriteRefused` with every reason. Does not compile."""
     if scope_kind == AGENT and not _AGENT_NAME.fullmatch(agent_name or ""):
-        raise WriteRefused([f"agent name {agent_name!r} is not a name"])
+        raise WriteRefused(
+            [f"agent name {agent_name!r} is not a name (1 to {MAX_AGENT_NAME} letters, digits, '.', '_' or '-')"]
+        )
     if not isinstance(body, dict):
         raise WriteRefused(["a write is an object"])
     errors = []
