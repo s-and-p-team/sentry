@@ -191,6 +191,50 @@ def test_a_host_that_is_not_host_and_port_is_kept_as_given():
     assert [call["host"] for call in audit.calls] == ["a@b.example"]
 
 
+_UNKNOWN_DESTINATION = {
+    "data_destination_types": ["unknown"],
+    "data_destination_categories": ["external"],
+    "data_destination_trust_level": "UNTRUSTED_EXTERNAL",
+    "data_destination_trust_level_category": "UNTRUSTED",
+}
+
+
+@pytest.mark.parametrize(("host", "name"), [("", ""), (None, ""), ("a@b.example", "a@b.example"), ("[x", "[x")])
+def test_an_empty_missing_or_unparseable_host_is_an_unknown_destination(host, name):
+    # Review round 4: an empty host was no destination and no event type, so no rule
+    # matched it and the fallback allowed it.
+    fake, audit = FakeOpa(), _AuditSpy()
+    _decide(fake, host=host, audit=audit)
+    flow = fake.request_flow
+    (destination,) = flow["data_destinations"]
+    assert destination["data_destination_name"] == name
+    assert {k: v for k, v in destination.items() if k in _UNKNOWN_DESTINATION} == _UNKNOWN_DESTINATION
+    assert flow["event_type"] == "external_sharing"
+    opa_input_validator().validate({"flows": fake.inputs[0]["flows"]})
+    assert [call["host"] for call in audit.calls] == [name]
+
+
+@pytest.mark.parametrize("host", ["", None, "a@b.example"])
+def test_request_input_makes_an_empty_or_unparseable_host_an_unknown_destination(host):
+    from sentry.decide import request_input
+
+    flow = request_input(_verdict(), host=host, agent="qa-signoff", catalogue=_probes.CATALOGUE)["flows"]["request"]
+    (destination,) = flow["data_destinations"]
+    assert {k: v for k, v in destination.items() if k in _UNKNOWN_DESTINATION} == _UNKNOWN_DESTINATION
+    assert flow["event_type"] == "external_sharing"
+
+
+def test_an_empty_host_is_unknown_whatever_the_catalogue_names():
+    # An operator '*' entry matches no empty host: the destination is still the unknown one.
+    catalogue = destinations.Catalogue(
+        [*_probes.CATALOGUE.entries, destinations.Entry("*", ("internal_api",), "internal", "TRUSTED_INTERNAL")]
+    )
+    fake = FakeOpa()
+    _decide(fake, host="", catalogue=catalogue)
+    (destination,) = fake.request_flow["data_destinations"]
+    assert destination["data_destination_trust_level"] == "UNTRUSTED_EXTERNAL"
+
+
 def test_one_person_is_the_accessing_user_with_their_roles():
     fake = FakeOpa()
     _decide(fake, people=[{"username": "bob", "roles": ["tester", "default-roles-platform"]}])

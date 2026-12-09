@@ -648,7 +648,9 @@ It runs five steps:
 
 1. classify the arguments through the detector;
 2. build the request flow: outbound to `host` (its types, category and trust from the
-   catalogue), `https` and `/mcp`, the agent as the caller and the one processing agent,
+   catalogue; an empty, missing or unparseable host is a destination no entry names:
+   external, `UNTRUSTED_EXTERNAL`, types `["unknown"]`, never no destination), `https` and
+   `/mcp`, the agent as the caller and the one processing agent,
    and every person: one is the flow's `accessing_user`, several are its `accessing_users`
    (`sentry.people.persons`);
 3. ask OPA for the compiled policy's decision;

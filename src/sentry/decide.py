@@ -169,12 +169,27 @@ def _catalogue(catalogue: destinations.Catalogue | _CatalogueSource) -> destinat
     return catalogue if isinstance(catalogue, destinations.Catalogue) else catalogue.get()
 
 
-def _peer_host(host: str) -> str:
+def _peer_host(host: Any) -> str:
     """*host* (``host[:port]`` or a URL) as ``host[:port]`` (:func:`~sentry.data_rules.destinations.host_port`),
     the anchor's peer host and the audit span's: a URL would be the destination's name, and
-    its URL ``https://https://...``. A value that is not a ``host[:port]`` is kept as given:
-    the catalogue resolves it as a host no entry names (external, untrusted)."""
+    its URL ``https://https://...``. A value that is not a ``host[:port]`` is kept as given,
+    and a missing one (``None``, or not a string) is ``""``: either is a destination no
+    entry names (:func:`_unknown_destination`)."""
+    if not isinstance(host, str):
+        return ""
     return destinations.host_port(host) or host
+
+
+def _unknown_destination(flow: dict[str, Any], host: str) -> None:
+    """The request *flow* of a call whose *host* is empty or not a ``host[:port]`` (no
+    :func:`~sentry.data_rules.destinations.hostname`): its destination is one no entry names,
+    external and ``UNTRUSTED_EXTERNAL``, of types ``["unknown"]``
+    (:data:`~sentry.data_rules.destinations.UNKNOWN_HOST`), and the flow is external sharing.
+    Without this an empty host is no destination and no event type, which no rule matches:
+    the fallback, an allow."""
+    named = flow.get("data_destinations") or [{"data_destination_name": host}]
+    flow["data_destinations"] = [{**named[0], **destinations.UNKNOWN_HOST.destination_fields()}]
+    flow["event_type"] = "external_sharing"
 
 
 def request_input(
@@ -193,7 +208,8 @@ def request_input(
 
     Who the call is for is *people*, every person (one ``accessing_user``, or several
     ``accessing_users``), or, when *people* is not given, one *principal*, as a span names
-    one (``accessing_user`` alone). *host* is ``host[:port]`` or a URL."""
+    one (``accessing_user`` alone). *host* is ``host[:port]`` or a URL; an empty, missing or
+    unparseable one is a destination no entry names (external, ``UNTRUSTED_EXTERNAL``)."""
     return _request_input(
         verdict,
         host=_peer_host(host),
@@ -225,7 +241,7 @@ def _request_input(
         principal_sub=principal.sub if principal is not None else None,
         principal_roles=principal.roles if principal is not None else None,
     )
-    return build_opa_input(
+    opa_input = build_opa_input(
         legs=[LegEvidence(leg_type=_REQUEST, payload_hash=payload_hash)],
         span_ids=[],
         classifications={_REQUEST: verdict},
@@ -236,6 +252,9 @@ def _request_input(
         processing_agent_names=(agent,),
         people=people,
     )
+    if not destinations.hostname(host):
+        _unknown_destination(opa_input["flows"][_REQUEST], host)
+    return opa_input
 
 
 def _audit(

@@ -151,3 +151,30 @@ def test_with_no_policy_in_opa_the_call_is_undecided(opa):
         opa=opa.client,
     )
     assert decision.outcome == UNDECIDED
+
+
+# --- an empty host is an unknown destination (review round 4) ------------------------------
+
+
+@pytest.mark.parametrize("host", ["", None, "a@b"])
+def test_an_ssn_to_an_empty_or_unparseable_host_is_blocked(opa, host):
+    """An empty host was no destination and no event type: no shipped rule matched it, and
+    the fallback allowed an SSN through. It is now an unknown destination, and DG-001 fires."""
+    from sentry.data_rules.written import compose_policy
+
+    policy = compose_policy(None, [])
+    assert opa.put_policy(policy.rego).status_code == 200
+    text = "The SSN is 123-45-6789."
+    at = text.index("123")
+    decision = decide(
+        text,
+        host=host,
+        agent=_probes.NO_AGENT,
+        people=[],
+        policy=policy,
+        catalogue=_probes.CATALOGUE,
+        detector=_probes.Findings([(at, at + len("123-45-6789"), "SSN")]),
+        opa=opa.client,
+    )
+    assert decision.outcome == BLOCK
+    assert "DG-001" in decision.triggered_rules
