@@ -755,9 +755,12 @@ roles, and the intersection is the only one true of each person.
   `namespace` is `lineage.self.namespace`, a DNS label. `flush(timeout)` waits for the queue,
   for tests and shutdown. The span's `input.value` is the arguments as the decision hashes
   them (`arguments_json`: keys sorted, a value JSON has no form for as its `str`, and no
-  arguments as `{}`). `decide()` serialises the arguments once: the payload hash, the span
-  and, where the projection is that same text (arguments serialised whole), the
-  classification all read it.
+  arguments as `{}`), encoded by `sentry.audit.utf8`: a lone surrogate, which UTF-8 has no
+  form for, is encoded with `surrogatepass` and decoded with `replace` (U+FFFD for each of
+  its bytes; a pair given as two code units stays its character), and the payload hash is
+  of the same bytes. `decide()` refuses such arguments (`undecided`) and still records the
+  call. `decide()` serialises the arguments once: the payload hash, the span and, where the
+  projection is that same text (arguments serialised whole), the classification all read it.
 
 Recording refusals for security is the integration's own log's job; the audit span is for
 dg's console.

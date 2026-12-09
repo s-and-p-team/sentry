@@ -48,6 +48,7 @@ __all__ = [
     "export_request",
     "principal_attributes",
     "request_span",
+    "utf8",
 ]
 
 log = logging.getLogger(__name__)
@@ -84,8 +85,21 @@ def _len(field: int, payload: bytes) -> bytes:
     return _varint(field << 3 | 2) + _varint(len(payload)) + payload
 
 
+def utf8(text: str) -> bytes:
+    """*text* as UTF-8, a lone surrogate (which UTF-8 has no form for) as U+FFFD: encoded
+    with ``surrogatepass``, then decoded with ``replace``, so a surrogate pair given as two
+    code units is still its character, and a lone one is the replacement character, never a
+    ``?`` that reads as the data's own. The span carries these bytes and the decision hashes
+    them (:func:`sentry.decide.decide`), so a call whose arguments hold a lone surrogate is
+    still recorded, as it was hashed."""
+    try:
+        return text.encode("utf-8")
+    except UnicodeEncodeError:
+        return text.encode("utf-8", "surrogatepass").decode("utf-8", "replace").encode("utf-8")
+
+
 def _str(field: int, value: str) -> bytes:
-    return _len(field, value.encode())
+    return _len(field, utf8(value))
 
 
 def _fixed64(field: int, value: int) -> bytes:
@@ -177,14 +191,16 @@ def request_span(
     arguments_text: str | None = None,
 ) -> bytes:
     """The contract's outbound MCP request span for one tool call, its arguments as
-    ``input.value`` (:func:`arguments_json`, cut at *max_payload_bytes*). *arguments_text*
+    ``input.value`` (:func:`arguments_json`, as :func:`utf8` encodes it, cut at
+    *max_payload_bytes*). *arguments_text*
     is ``arguments_json(arguments)`` when the caller already holds it (the decision
     does), so the arguments are not serialised again."""
     now = time.time_ns()
-    value = arguments_json(arguments) if arguments_text is None else arguments_text
-    size = len(value.encode())
+    encoded = utf8(arguments_json(arguments) if arguments_text is None else arguments_text)
+    size = len(encoded)
+    value = encoded[:max_payload_bytes].decode("utf-8", errors="ignore")
     if size > max_payload_bytes:
-        value = value.encode()[:max_payload_bytes].decode("utf-8", errors="ignore") + "…[truncated]"
+        value += "…[truncated]"
     attrs: dict[str, Any] = {
         "lineage.role": "request",
         "lineage.direction": "outbound",

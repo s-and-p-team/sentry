@@ -53,7 +53,7 @@ import uuid
 from typing import Any, Protocol
 
 from sentry import carries as _carries
-from sentry.audit import AuditSender, arguments_json
+from sentry.audit import AuditSender, arguments_json, utf8
 from sentry.classification import Detector, Verdict, classify, is_projectable
 from sentry.data_rules import destinations
 from sentry.data_rules.opa import OpaClient, OpaError
@@ -150,8 +150,18 @@ def labels_of(verdict: Verdict) -> tuple[str, ...]:
 
 def _text_hash(text: str) -> str:
     """The payload hash of *text*: :func:`decide` hashes the same text the audit span carries
-    (:func:`sentry.audit.arguments_json`)."""
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    (:func:`sentry.audit.arguments_json`), as the span encodes it (:func:`sentry.audit.utf8`:
+    a lone surrogate as U+FFFD), so the two agree for any text and the hash never raises."""
+    return hashlib.sha256(utf8(text)).hexdigest()
+
+
+def _well_formed(text: str) -> bool:
+    """Whether *text* is well-formed Unicode: no lone surrogate, which UTF-8 has no form for."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def _classifiable_text(arguments: Any, text: str) -> str | None:
@@ -517,6 +527,16 @@ def decide(
         # it is the same text, the classification read this one text.
         text = call["arguments_text"] = arguments_json(arguments)
         payload_hash = _text_hash(text)
+        if not _well_formed(text):
+            # Refused as before, and now recorded: the span carries the text with U+FFFD
+            # in place of each lone surrogate, as the payload hash read it.
+            log.warning("decide: the arguments are not well-formed Unicode")
+            return _with_audit(
+                _undecided(interaction_id, "the arguments are not well-formed Unicode (a lone surrogate)"),
+                audit,
+                people=everyone,
+                **call,
+            )
         verdict = classify(payload_hash, arguments, detector, text=_classifiable_text(arguments, text))
     except Exception as exc:  # noqa: BLE001 - a call that cannot be classified is not allowed
         return _with_audit(

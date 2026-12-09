@@ -322,3 +322,69 @@ def test_no_arguments_are_on_the_span_as_the_decision_hashed_them(monkeypatch):
     value = _otlp.spans(post.exports[0])[0]["attributes"]["input.value"]
     assert value == arguments_json(None) == "{}"
     assert hashed == [hashlib.sha256(value.encode()).hexdigest()]
+
+
+# --- a lone surrogate is refused, and recorded (review round 4) ----------------------------
+
+
+def _hash_of_the_span(monkeypatch):
+    """The payload hash decide() computes, whatever path it then takes."""
+    import sentry.decide as decide_module
+
+    hashed: list[str] = []
+    real = decide_module._text_hash
+
+    def spy(text):
+        hashed.append(real(text))
+        return hashed[-1]
+
+    monkeypatch.setattr(decide_module, "_text_hash", spy)
+    return hashed
+
+
+@pytest.mark.parametrize("arguments", [{"body": "SSN 123-45\ud800-6789"}, "lone \udfff low"])
+def test_arguments_with_a_lone_surrogate_are_refused_and_their_span_is_sent(monkeypatch, arguments):
+    """The span used to fail to encode (UnicodeEncodeError), so the refused call was never
+    recorded. The span now carries U+FFFD for each byte of the surrogate's (surrogatepass)
+    encoding, and the payload hash is of those same bytes."""
+    import hashlib
+
+    from sentry.audit import arguments_json
+
+    hashed = _hash_of_the_span(monkeypatch)
+    post = Recorder()
+    audit = _sender(post)
+    decision = _decide(FakeOpa(), arguments=arguments, audit=audit, tool="add_issue_comment")
+    assert decision.outcome == UNDECIDED and "well-formed" in decision.reason
+    assert decision.audit is not None and audit.flush(5)
+    request, response = _otlp.spans(post.exports[0])
+    assert response["attributes"]["lineage.outcome"] == "denied"
+    value = request["attributes"]["input.value"]
+    expected = arguments_json(arguments).encode("utf-8", "surrogatepass").decode("utf-8", "replace")
+    assert value == expected and "�" in value
+    assert request["attributes"]["http.request.body.size"] == len(value.encode())
+    assert hashed == [hashlib.sha256(value.encode()).hexdigest()]
+
+
+def test_a_surrogate_pair_given_as_two_code_units_is_its_character():
+    from sentry.audit import utf8
+
+    assert utf8("😀") == "\U0001f600".encode()
+    assert utf8("a\ud800b") == "a���b".encode()
+    assert utf8("plain é") == "plain é".encode()
+
+
+def test_a_lone_surrogate_in_any_fact_loses_no_span():
+    from sentry.audit import request_span
+
+    span = request_span(
+        b"\x01" * 16,
+        b"\x02" * 8,
+        agent="qa\ud800",
+        namespace="dam",
+        host="h\udc00.example",
+        tool="t\ud800",
+        arguments=None,
+        arguments_text='{"a": "\ud800"}',
+    )
+    assert "�".encode() in span
