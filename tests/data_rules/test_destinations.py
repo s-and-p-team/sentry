@@ -186,6 +186,23 @@ def test_a_malformed_entry_is_refused(change, match):
         validate_entry({**_WRITTEN, **change}, source="writer-a")
 
 
+@pytest.mark.parametrize("source", ["writer-a", OPERATOR])
+@pytest.mark.parametrize(
+    "field",
+    ["host_pattern", "data_destination_category", "data_destination_trust_level", "data_destination_types", "source"],
+)
+@pytest.mark.parametrize("value", [[1], {"level": "UNTRUSTED_EXTERNAL"}, 7, None])
+def test_a_field_of_the_wrong_type_is_refused_with_a_reason_never_a_type_error(source, field, value):
+    with pytest.raises(EntryRefused):
+        validate_entry({**_WRITTEN, field: value}, source=source)
+
+
+@pytest.mark.parametrize("value", [[["github"]], [{"t": "github"}], ["github", 3]])
+def test_a_destination_type_of_the_wrong_type_is_refused(value):
+    with pytest.raises(EntryRefused, match="data_destination_types"):
+        validate_entry({**_WRITTEN, "data_destination_types": value}, source="writer-a")
+
+
 def test_a_source_is_a_plain_name():
     with pytest.raises(EntryRefused, match="source"):
         validate_entry(_WRITTEN, source="Writer A")

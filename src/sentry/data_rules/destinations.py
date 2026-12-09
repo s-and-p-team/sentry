@@ -138,6 +138,13 @@ def validate_entry(raw: Any, *, source: str) -> Entry:
     missing = _ENTRY_FIELDS - set(raw)
     if missing:
         raise EntryRefused(f"missing field(s): {', '.join(sorted(missing))}")
+    # Every field's type first: a list or a dict where a name belongs is refused with a
+    # reason, never a TypeError from a set lookup further on.
+    for name in ("host_pattern", "data_destination_category", "data_destination_trust_level"):
+        if not isinstance(raw[name], str):
+            raise EntryRefused(f"{name} is a string, not {type(raw[name]).__name__}")
+    if not isinstance(raw.get("source", source), str):
+        raise EntryRefused(f"source is a string, not {type(raw['source']).__name__}")
     if raw.get("source", source) != source:
         raise EntryRefused(f"the entry names source {raw['source']!r}, not {source!r}")
     pattern = raw["host_pattern"]
