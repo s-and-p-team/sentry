@@ -106,3 +106,36 @@ def _verdict():
     from sentry.classification import NullDetector, classify
 
     return classify("h", {"body": "nothing"}, NullDetector())
+
+
+def test_roles_given_as_one_string_are_refused_not_read_letter_by_letter():
+    import pytest
+
+    with pytest.raises(TypeError, match="roles of person 'bob' are a list or a tuple of strings, not str"):
+        Person.of({"username": "bob", "roles": "admin"})
+    with pytest.raises(TypeError, match="roles of person 'bob'"):
+        persons([Person("bob", "admin")])  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="roles of person 'bob'"):
+        Person.of({"username": "bob", "roles": {"admin"}})
+
+
+def test_a_role_that_is_not_a_string_is_refused():
+    import pytest
+
+    with pytest.raises(TypeError, match="a role of person 'bob' is a string, not int"):
+        Person.of({"username": "bob", "roles": ["admin", 7]})
+
+
+def test_a_person_that_is_neither_a_person_nor_a_mapping_is_refused():
+    import pytest
+
+    with pytest.raises(TypeError, match="a person is a Person or a"):
+        Person.of("bob")  # type: ignore[arg-type]
+
+
+def test_roles_as_a_list_or_absent_are_read():
+    assert Person.of({"username": "bob", "roles": ["b", "a"]}) == Person("bob", ("b", "a"))
+    assert Person.of({"username": "bob"}) == Person("bob", ())
+    assert Person.of({"username": "bob", "roles": None}) == Person("bob", ())
+    given = Person("bob", ("a",))
+    assert Person.of(given) is given

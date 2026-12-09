@@ -40,10 +40,32 @@ class Person:
     @classmethod
     def of(cls, person: Person | Mapping[str, Any]) -> Person:
         """*person* as a :class:`Person`; a mapping gives ``username`` and ``roles``
-        (DAM's question names each person ``{"username", "roles"}``)."""
+        (DAM's question names each person ``{"username", "roles"}``).
+
+        ``roles`` must be a list or a tuple of strings (or absent): a string such as
+        ``"admin"`` is refused with a :class:`TypeError`, never read as the roles ``a``,
+        ``d``, ``m``, ``i``, ``n``. So is a person that is neither a :class:`Person` nor a
+        mapping. :func:`sentry.decide.decide` answers such people undecided."""
         if isinstance(person, Person):
-            return person
-        return cls(str(person.get("username") or ""), tuple(str(r) for r in person.get("roles") or ()))
+            roles = _roles(person.roles, person.username)
+            return person if roles is person.roles else cls(person.username, roles)
+        if not isinstance(person, Mapping):
+            raise TypeError(f"a person is a Person or a {{'username', 'roles'}} mapping, not {type(person).__name__}")
+        return cls(str(person.get("username") or ""), _roles(person.get("roles"), person.get("username")))
+
+
+def _roles(roles: Any, username: Any) -> tuple[str, ...]:
+    """A person's *roles*, checked: a list or a tuple of strings; ``None`` for none."""
+    if roles is None:
+        return ()
+    if not isinstance(roles, (list, tuple)):
+        raise TypeError(
+            f"the roles of person {username!r} are a list or a tuple of strings, not {type(roles).__name__}"
+        )
+    for role in roles:
+        if not isinstance(role, str):
+            raise TypeError(f"a role of person {username!r} is a string, not {type(role).__name__}")
+    return roles if isinstance(roles, tuple) else tuple(roles)
 
 
 @dataclasses.dataclass(frozen=True)

@@ -524,7 +524,8 @@ flow["flows"]["request"]   # data_items, data_sources, data_destinations, event_
   evidence digest dg caches decisions on), `strictest`, `classification_summary`.
 - Who the flow is for: the anchor's one principal (`AnchorFacts.principal_sub` and
   `principal_roles`, dg's span), as the flow's `accessing_user`; or `people=` (a list of
-  `sentry.people.Person` or `{"username", "roles"}`), which takes its place: one person is
+  `sentry.people.Person` or `{"username", "roles"}`, `roles` a list or a tuple of strings;
+  a string such as `"admin"` is refused, never read letter by letter), which takes its place: one person is
   `accessing_user`, several are `accessing_users` with `accessing_user` their principal, and
   an empty list is nobody. dg's single-person flows are unchanged.
 - `sentry.data_rules.labels`: labels carried between hops (`Inherited`, `InheritedEdge`,
