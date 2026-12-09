@@ -295,3 +295,24 @@ def test_no_internal_pattern_is_assumed(monkeypatch):
 )
 def test_hostname_reads_a_host_header_or_a_url(host, name):
     assert destinations.hostname(host) == name
+
+
+def test_resolve_parses_no_pattern_each_pattern_is_parsed_once_when_its_entry_is_built(monkeypatch):
+    """Every entry's address or network is parsed when the entry is built; resolve()
+    parses only the host, once, whichever entries it ranks."""
+    import ipaddress
+
+    catalogue = destinations.default_catalogue(["*.corp.internal", "10.96.0.0/16", "::1"])
+    calls = []
+    real = ipaddress.ip_network
+
+    def counted(*args, **kwargs):
+        calls.append(args[0])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(destinations.ipaddress, "ip_network", counted)
+    for host in ("api.github.com", "svc.corp.internal", "10.96.3.4", "[::1]:8080", "evil.example.com"):
+        catalogue.resolve(host)
+    assert calls == []
+    assert catalogue.resolve("10.96.3.4").category == "internal"
+    assert catalogue.resolve("[::1]").category == "internal"

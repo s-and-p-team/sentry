@@ -48,8 +48,10 @@ __all__ = [
     "check_source",
     "Entry",
     "EntryRefused",
+    "HostPattern",
     "Resolved",
     "default_catalogue",
+    "host_pattern",
     "hostname",
     "is_service_name",
     "load_operator_entries",
@@ -97,6 +99,67 @@ def trust_level_category(level: str) -> str:
     return "TRUSTED" if level.startswith("TRUSTED") else "UNTRUSTED"
 
 
+def _address(value: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    try:
+        return ipaddress.ip_address(value)
+    except ValueError:
+        return None
+
+
+def _network(pattern: str) -> ipaddress.IPv4Network | ipaddress.IPv6Network | None:
+    try:
+        return ipaddress.ip_network(pattern, strict=False)
+    except ValueError:
+        return None
+
+
+@dataclasses.dataclass(frozen=True)
+class HostPattern:
+    """A host pattern, parsed once: an address or a network (``127.0.0.1``, ``::1``,
+    ``10.96.0.0/16``), or else a glob (``*.svc.cluster.local``).
+
+    The one matcher of the catalogue (:class:`Catalogue`) and the internal-host whitelist
+    (:func:`sentry.data_rules.opa_input.matches_internal_whitelist`): an address pattern
+    matches only an IP-literal host, by membership, and a glob only a DNS name, so a name
+    such as ``10.96.evil.com`` never rides an address pattern and an address never rides
+    a glob. An empty host matches nothing."""
+
+    text: str
+    network: ipaddress.IPv4Network | ipaddress.IPv6Network | None
+    glob: bool
+    literals: int
+
+    @classmethod
+    def parse(cls, pattern: str) -> HostPattern:
+        return cls(
+            pattern, _network(pattern), any(c in pattern for c in "*?["), sum(1 for c in pattern if c not in "*?[]")
+        )
+
+    def specificity(
+        self, host: str, address: ipaddress.IPv4Address | ipaddress.IPv6Address | None
+    ) -> tuple[int, int] | None:
+        """How specifically this pattern names *host* (a :func:`hostname`; *address* is
+        :func:`ipaddress.ip_address` of it, ``None`` for a DNS name), or ``None`` when it does not: an exact name over a
+        glob, more literal characters over fewer, a longer prefix over a shorter."""
+        if not host:
+            return None
+        if self.network is not None:
+            if address is not None and address in self.network:
+                return (1, self.network.prefixlen)
+            return None
+        if address is not None or not fnmatch.fnmatch(host, self.text):
+            return None
+        if not self.glob:
+            return (2, len(self.text))
+        return (1, self.literals)
+
+
+@functools.lru_cache(maxsize=4096)
+def host_pattern(pattern: str) -> HostPattern:
+    """*pattern* parsed (:meth:`HostPattern.parse`), once per distinct pattern."""
+    return HostPattern.parse(pattern)
+
+
 @dataclasses.dataclass(frozen=True)
 class Entry:
     host_pattern: str
@@ -104,6 +167,11 @@ class Entry:
     data_destination_category: str
     data_destination_trust_level: str
     source: str = OPERATOR
+    # The pattern parsed once, when the entry is built: resolve() parses no pattern.
+    pattern: HostPattern = dataclasses.field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "pattern", host_pattern(self.host_pattern))
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -175,20 +243,6 @@ def validate_entry(raw: Any, *, source: str) -> Entry:
     return Entry(pattern.lower(), tuple(dict.fromkeys(types)), category, level, source)
 
 
-def _address(value: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
-    try:
-        return ipaddress.ip_address(value)
-    except ValueError:
-        return None
-
-
-def _network(pattern: str) -> ipaddress.IPv4Network | ipaddress.IPv6Network | None:
-    try:
-        return ipaddress.ip_network(pattern, strict=False)
-    except ValueError:
-        return None
-
-
 def hostname(host: str) -> str:
     """The lower-cased hostname of *host* (a ``host[:port]`` or a URL), tolerating a URL
     with no scheme (``urlsplit`` parses a bare ``host/path`` string's leading segment as
@@ -220,25 +274,6 @@ def is_service_name(name: str) -> bool:
     """Whether *name* (a :func:`hostname`) is one Kubernetes Service-name label, the
     shape of a cluster-DNS short name."""
     return bool(name) and _SERVICE_NAME.fullmatch(name) is not None
-
-
-def _specificity(entry: Entry, host: str) -> tuple[int, int] | None:
-    """How specifically *entry* names *host*, or ``None`` when it does not: an exact name
-    over a glob, more literal characters over fewer, a longer prefix over a shorter. An
-    address pattern matches only an IP literal and a glob only a DNS name."""
-    if not host:
-        return None
-    network = _network(entry.host_pattern)
-    address = _address(host)
-    if network is not None:
-        if address is not None and address in network:
-            return (1, network.prefixlen)
-        return None
-    if address is not None or not fnmatch.fnmatch(host, entry.host_pattern):
-        return None
-    if not any(c in entry.host_pattern for c in "*?["):
-        return (2, len(entry.host_pattern))
-    return (1, sum(1 for c in entry.host_pattern if c not in "*?[]"))
 
 
 @dataclasses.dataclass(frozen=True)
@@ -274,8 +309,9 @@ class Catalogue:
 
     def _best(self, host: str, entries: Iterable[Entry]) -> Entry | None:
         ranked = []
+        address = _address(host)
         for entry in entries:
-            spec = _specificity(entry, host)
+            spec = entry.pattern.specificity(host, address)
             if spec is not None:
                 cautious = (
                     trust_level_category(entry.data_destination_trust_level) == "TRUSTED",
