@@ -610,3 +610,22 @@ def test_most_restrictive_ranks_an_unknown_enforcement_type_as_the_oracle(opa, u
             expected = combining.combine([(r["rule_id"], r["rule_decision"]) for r in rules], mode="most_restrictive")
             assert raw["enforcement_type"] == expected["enforcement_type"], (known, known_id)
             assert raw["enforcement_type"] == (unknown_wins if known in PERMISSIVE_ENFORCEMENT else known), known
+
+
+def test_most_restrictive_decides_a_firing_rule_with_no_risk_level_as_the_oracle(opa):
+    """Found with review round 5, finding 3: a block rule with no risk_level (the rule
+    schema's ruleDecision does not require one) dropped out of the risk axis, so when it fired alone OPA had no risk
+    winner, no policy_decision, and answered the fallback: allow. The oracle blocks."""
+    from sentry.data_rules import combining
+
+    rules = [
+        _rule("A", event_type="x", rule_decision={"enforcement_type": "block", "explanation": "A", "confidence": 0.5}),
+        _rule("B", event_type="y", rule_decision={"risk_level": "low", "enforcement_type": "warn", "confidence": 0.5}),
+    ]
+    put = opa.put_policy(compile_policy(_policy(rules), validate=False))
+    assert put.status_code == 200, put.text
+    raw = _raw_policy_decision(opa, {"flows": {"request": {"event_type": "x"}}})
+    expected = combining.combine([("A", rules[0]["rule_decision"])], mode="most_restrictive")
+    assert raw["triggered_rules"] == ["A"]
+    assert (raw["enforcement_type"], raw["risk_level"]) == (expected["enforcement_type"], expected["risk_level"])
+    assert raw["enforcement_type"] == "block" and raw["risk_level"] is None

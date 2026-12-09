@@ -41,7 +41,9 @@ _UNRANKED := 9999
 _UNKNOWN_ENFORCEMENT := 7.5
 
 _risk_rank(id) := _risk_level_rank[_rule_decisions[id].risk_level]
-_risk_rank(id) := _UNRANKED if { not _risk_level_rank[_rule_decisions[id].risk_level] }
+_risk_rank(id) := _UNRANKED if {
+    not _risk_level_rank[object.get(_rule_decisions[id], "risk_level", null)]
+}
 
 _enf_rank(id) := _enforcement_rank[_rule_decisions[id].enforcement_type]
 _enf_rank(id) := _UNKNOWN_ENFORCEMENT if {

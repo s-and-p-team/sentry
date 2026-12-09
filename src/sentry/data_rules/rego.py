@@ -624,13 +624,16 @@ def _combining_block(policy: dict[str, Any]) -> str:
         lines.append(
             "_UNRANKED := 9999\n"
             # An unknown enforcement type is restrictive: it ranks after every restrictive
-            # type and before every permissive one (sentry.severity), never after allow. A
-            # missing one is unknown too: object.get, since a missing field in the negation
-            # left the rank undefined and dropped the rule from the axis.
+            # type and before every permissive one (sentry.severity), never after allow.
             f"_UNKNOWN_ENFORCEMENT := {_lit(UNKNOWN_ENFORCEMENT_RANK)}\n"
             "\n"
+            # A missing field is read through object.get, as an unknown value: referenced
+            # directly in the negation it left the rank undefined, so the rule dropped out of
+            # the axis (and one firing alone with no risk level gave no decision: the fallback).
             "_risk_rank(id) := _risk_level_rank[_rule_decisions[id].risk_level]\n"
-            "_risk_rank(id) := _UNRANKED if { not _risk_level_rank[_rule_decisions[id].risk_level] }\n"
+            "_risk_rank(id) := _UNRANKED if {\n"
+            '    not _risk_level_rank[object.get(_rule_decisions[id], "risk_level", null)]\n'
+            "}\n"
             "\n"
             "_enf_rank(id) := _enforcement_rank[_rule_decisions[id].enforcement_type]\n"
             "_enf_rank(id) := _UNKNOWN_ENFORCEMENT if {\n"
