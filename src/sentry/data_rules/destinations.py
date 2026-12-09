@@ -51,6 +51,7 @@ __all__ = [
     "HostPattern",
     "Resolved",
     "default_catalogue",
+    "host_address",
     "host_pattern",
     "hostname",
     "is_service_name",
@@ -116,7 +117,8 @@ def _network(pattern: str) -> ipaddress.IPv4Network | ipaddress.IPv6Network | No
 @dataclasses.dataclass(frozen=True)
 class HostPattern:
     """A host pattern, parsed once: an address or a network (``127.0.0.1``, ``::1``,
-    ``10.96.0.0/16``), or else a glob (``*.svc.cluster.local``).
+    ``10.96.0.0/16``), or else a glob, lower-cased as a :func:`hostname` is
+    (``*.svc.cluster.local``).
 
     The one matcher of the catalogue (:class:`Catalogue`) and the internal-host whitelist
     (:func:`sentry.data_rules.opa_input.matches_internal_whitelist`): an address pattern
@@ -131,9 +133,8 @@ class HostPattern:
 
     @classmethod
     def parse(cls, pattern: str) -> HostPattern:
-        return cls(
-            pattern, _network(pattern), any(c in pattern for c in "*?["), sum(1 for c in pattern if c not in "*?[]")
-        )
+        text = pattern.lower()
+        return cls(text, _network(text), any(c in text for c in "*?["), sum(1 for c in text if c not in "*?[]"))
 
     def specificity(
         self, host: str, address: ipaddress.IPv4Address | ipaddress.IPv6Address | None
@@ -158,6 +159,12 @@ class HostPattern:
 def host_pattern(pattern: str) -> HostPattern:
     """*pattern* parsed (:meth:`HostPattern.parse`), once per distinct pattern."""
     return HostPattern.parse(pattern)
+
+
+def host_address(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """*host* (a :func:`hostname`) as an address, or ``None`` for a DNS name: the
+    *address* :meth:`HostPattern.specificity` takes."""
+    return _address(host)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -309,7 +316,7 @@ class Catalogue:
 
     def _best(self, host: str, entries: Iterable[Entry]) -> Entry | None:
         ranked = []
-        address = _address(host)
+        address = host_address(host)
         for entry in entries:
             spec = entry.pattern.specificity(host, address)
             if spec is not None:

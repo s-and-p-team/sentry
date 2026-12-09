@@ -18,9 +18,7 @@ an unranked enforcement type with ``allow`` instead, so neither replaces the oth
 from __future__ import annotations
 
 import dataclasses
-import fnmatch
 import hashlib
-import ipaddress
 import json
 from collections.abc import Iterable
 from decimal import ROUND_HALF_UP, Decimal
@@ -252,39 +250,14 @@ _IDENTIFIER_TYPE_TO_DATA_TYPE: Final[dict[str, str]] = {
 }
 
 
-def _ip_or_none(value: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
-    try:
-        return ipaddress.ip_address(value)
-    except ValueError:
-        return None
-
-
-def _network_or_none(pattern: str) -> ipaddress.IPv4Network | ipaddress.IPv6Network | None:
-    try:
-        return ipaddress.ip_network(pattern, strict=False)
-    except ValueError:
-        return None
-
-
 def _hostname_matches(hostname: str, patterns: list[str]) -> bool:
-    """Whether *hostname* matches a whitelist pattern. An address pattern
-    (``127.0.0.1``, ``::1``, ``10.96.0.0/16``) matches IP-literal hosts by
-    membership; any other pattern is a glob and matches DNS names only — so
-    a name such as ``10.96.evil.com`` can never ride an address pattern, and
-    an address never rides a glob. An empty (unparseable) host matches
-    nothing. The catalogue ranks the same two kinds of pattern the same way
-    (:class:`sentry.data_rules.destinations.Catalogue`)."""
-    if not hostname:
-        return False
-    address = _ip_or_none(hostname)
-    for pattern in patterns:
-        network = _network_or_none(pattern)
-        if network is not None:
-            if address is not None and address in network:
-                return True
-        elif address is None and fnmatch.fnmatch(hostname, pattern.lower()):
-            return True
-    return False
+    """Whether *hostname* matches a whitelist pattern, by the catalogue's own matcher
+    (:class:`sentry.data_rules.destinations.HostPattern`): an address pattern
+    (``127.0.0.1``, ``::1``, ``10.96.0.0/16``) matches IP-literal hosts by membership;
+    any other pattern is a glob and matches DNS names only. An empty (unparseable) host
+    matches nothing."""
+    address = destinations.host_address(hostname)
+    return any(destinations.host_pattern(p).specificity(hostname, address) is not None for p in patterns)
 
 
 def matches_internal_whitelist(url: str, *, patterns: list[str]) -> bool:

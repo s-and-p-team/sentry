@@ -860,3 +860,40 @@ def test_build_opa_input_reads_the_destination_from_the_catalogue_it_is_given():
     assert dest["data_destination_categories"] == ["public"]
     assert _only_flow(payload)["event_type"] == "external_sharing"
     _opa_input_validator().validate(payload)
+
+
+# The host cases of the whitelist tests above and of the catalogue's tests
+# (tests/data_rules/test_destinations.py), each with the patterns it is tried on.
+_WHITELIST_CASES = [
+    ("https://svc.corp.internal/path", ["svc.corp.internal"]),
+    ("https://foo.corp.internal", ["*.corp.internal"]),
+    ("https://bar.baz.corp.internal", ["*.corp.internal"]),
+    ("https://evil.example.com", ["*.corp.internal"]),
+    ("https://svc.corp.internal", []),
+    ("https://svc.other.internal", ["*.corp.internal", "*.other.internal"]),
+    ("https://corp.internal", ["*.corp.internal"]),
+    ("svc.corp.internal/path", ["*.corp.internal"]),
+    ("https://SVC.CORP.INTERNAL", ["*.corp.internal"]),
+    ("https://evil.svc.corp.internal.attacker.com", ["*.corp.internal"]),
+    ("svc.corp.internal", ["*.CORP.Internal"]),
+    ("10.96.3.4", ["10.96.0.0/16"]),
+    ("10.97.3.4", ["10.96.0.0/16"]),
+    ("10.96.evil.com", ["10.96.0.0/16", "10.96.*"]),
+    ("10.96.3.4", ["10.96.*", "*"]),
+    ("[::1]:8080", ["::1"]),
+    ("127.0.0.1", ["127.0.0.1"]),
+    ("API.Example.COM:443", ["api.example.com"]),
+    ("records-tool.", ["records-tool"]),
+    ("[v1.foo.svc]:8080", ["*"]),
+    ("user@host.example", ["*"]),
+    ("host.example:port", ["*"]),
+]
+
+
+@pytest.mark.parametrize(("host", "patterns"), _WHITELIST_CASES)
+def test_the_whitelist_and_the_catalogue_classify_every_host_identically(host, patterns):
+    """matches_internal_whitelist and Catalogue.resolve share one matcher: a host the
+    whitelist matches is the one an operator entry of the same patterns names."""
+    entries = [destinations.Entry(p, ("unknown",), "internal", "UNKNOWN") for p in patterns]
+    named = destinations.Catalogue(entries).resolve(host).entry is not None
+    assert opa_input.matches_internal_whitelist(host, patterns=patterns) is named
