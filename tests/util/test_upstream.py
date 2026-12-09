@@ -307,7 +307,10 @@ def test_upstream_retrying_uses_its_own_budget_and_cap(waits):
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(("value", "budget"), [(None, 3), ("0", 0), ("1", 1), ("4", 4), ("-1", 3), ("many", 3)])
+@pytest.mark.parametrize(
+    ("value", "budget"),
+    [(None, 3), ("0", 0), ("1", 1), ("4", 4), ("-1", 3), ("many", 3), ("inf", 3), ("nan", 3), ("", 3)],
+)
 def test_max_retries_reads_the_budget(monkeypatch, value, budget):
     if value is None:
         monkeypatch.delenv("UPSTREAM_MAX_RETRIES", raising=False)

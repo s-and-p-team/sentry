@@ -28,6 +28,7 @@ from langchain_core.messages import BaseMessage
 from langchain_openai import ChatOpenAI
 from pydantic import SecretStr
 
+from sentry.util.env import env_num
 from sentry.util.upstream import attempts, http_status, is_transient, upstream_retrying
 
 _DEFAULT_LLM_REQUEST_TIMEOUT = 120.0
@@ -96,29 +97,27 @@ class LLMSettings:
     __str__ = __repr__
 
 
+def _name(namespace: str, suffix: str) -> str:
+    """The env var a setting is read from: ``{namespace}_LLM_{suffix}`` if ``namespace`` is set and
+    the var is present; otherwise the shared ``LLM_{suffix}``. With an empty ``namespace`` (the
+    default profile) this is the bare ``LLM_{suffix}``."""
+    if namespace and f"{namespace}_LLM_{suffix}" in os.environ:
+        return f"{namespace}_LLM_{suffix}"
+    return f"LLM_{suffix}"
+
+
 def _raw(namespace: str, suffix: str) -> str | None:
-    """Resolve env var ``{namespace}_LLM_{suffix}`` if ``namespace`` is set and the var is present;
-    otherwise fall back to the shared ``LLM_{suffix}``. With an empty ``namespace`` (the default profile)
-    this reads the bare ``LLM_{suffix}`` directly."""
-    if namespace:
-        value = os.getenv(f"{namespace}_LLM_{suffix}")
-        if value is not None:
-            return value
-    return os.getenv(f"LLM_{suffix}")
+    """The value of the env var :func:`_name` names, or ``None`` when it is unset."""
+    return os.getenv(_name(namespace, suffix))
 
 
-def _num(raw: str | None, default: _N, cast: type[_N], *, zero_ok: bool = False) -> _N:
-    """Parse ``raw`` with ``cast`` (int/float), tolerant of a missing or non-numeric value — a bad
-    value must not crash the request, it falls back to ``default``. A non-positive value also falls
-    back, so a knob can never set a zero/negative backoff/timeout. With *zero_ok* (the retry
-    budget) zero is kept: it means no retry."""
-    if raw is None:
-        return default
-    try:
-        value = cast(raw)
-    except (TypeError, ValueError):
-        return default
-    return value if value > 0 or (zero_ok and value == 0) else default
+def _num(namespace: str, suffix: str, default: _N, cast: type[_N], *, zero_ok: bool = False) -> _N:
+    """A numeric setting, through :func:`sentry.util.env.env_num`: a missing, non-numeric,
+    non-finite (``inf``, ``nan``) or non-positive value falls back to ``default``, so a knob can
+    never set a zero, negative or endless backoff or timeout. With *zero_ok* (the retry budget)
+    zero is kept: it means no retry."""
+    zero = cast(0)
+    return env_num(_name(namespace, suffix), default, cast, zero, exclusive=not zero_ok)
 
 
 def load_llm_settings(namespace: str = "") -> LLMSettings:
@@ -135,10 +134,10 @@ def load_llm_settings(namespace: str = "") -> LLMSettings:
         base_url=_raw(namespace, "BASE_URL"),
         model=_raw(namespace, "MODEL") or "",
         api_key=_raw(namespace, "API_KEY") or "",
-        request_timeout=_num(_raw(namespace, "REQUEST_TIMEOUT"), _DEFAULT_LLM_REQUEST_TIMEOUT, float),
-        max_retries=_num(_raw(namespace, "MAX_RETRIES"), _DEFAULT_LLM_MAX_RETRIES, int, zero_ok=True),
-        backoff_min=_num(_raw(namespace, "RETRY_BACKOFF_MIN"), _DEFAULT_LLM_RETRY_BACKOFF_MIN, float),
-        backoff_max=_num(_raw(namespace, "RETRY_BACKOFF_MAX"), _DEFAULT_LLM_RETRY_BACKOFF_MAX, float),
+        request_timeout=_num(namespace, "REQUEST_TIMEOUT", _DEFAULT_LLM_REQUEST_TIMEOUT, float),
+        max_retries=_num(namespace, "MAX_RETRIES", _DEFAULT_LLM_MAX_RETRIES, int, zero_ok=True),
+        backoff_min=_num(namespace, "RETRY_BACKOFF_MIN", _DEFAULT_LLM_RETRY_BACKOFF_MIN, float),
+        backoff_max=_num(namespace, "RETRY_BACKOFF_MAX", _DEFAULT_LLM_RETRY_BACKOFF_MAX, float),
     )
 
 

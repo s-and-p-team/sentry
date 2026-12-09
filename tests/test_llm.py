@@ -123,6 +123,34 @@ def test_settings_tolerate_non_numeric(monkeypatch: pytest.MonkeyPatch) -> None:
     assert s.request_timeout == 120.0
 
 
+@pytest.mark.parametrize("value", ["inf", "-inf", "nan", "Infinity", "1e400"])
+def test_settings_refuse_a_value_that_is_not_finite(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    """inf or nan falls back to the default, as sentry.util.env.env_num refuses it: a timeout or a
+    backoff of inf would wait for ever (or raise OverflowError in time.sleep)."""
+    _clear(monkeypatch)
+    for suffix in ("REQUEST_TIMEOUT", "RETRY_BACKOFF_MIN", "RETRY_BACKOFF_MAX", "MAX_RETRIES"):
+        monkeypatch.setenv(f"LLM_{suffix}", value)
+        monkeypatch.setenv(f"DIGEST_LLM_{suffix}", value)
+    for s in (load_llm_settings(), load_llm_settings("DIGEST")):
+        assert (s.request_timeout, s.max_retries, s.backoff_min, s.backoff_max) == (120.0, 2, 1.0, 30.0)
+
+
+def test_settings_refuse_zero_for_a_timeout_and_keep_it_for_the_retry_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear(monkeypatch)
+    for suffix in ("REQUEST_TIMEOUT", "RETRY_BACKOFF_MIN", "RETRY_BACKOFF_MAX", "MAX_RETRIES"):
+        monkeypatch.setenv(f"LLM_{suffix}", "0")
+    s = load_llm_settings()
+    assert (s.request_timeout, s.max_retries, s.backoff_min, s.backoff_max) == (120.0, 0, 1.0, 30.0)
+
+
+def test_a_bad_prefixed_setting_falls_back_to_the_default_not_the_shared_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear(monkeypatch)
+    monkeypatch.setenv("LLM_REQUEST_TIMEOUT", "5")
+    monkeypatch.setenv("DIGEST_LLM_REQUEST_TIMEOUT", "inf")
+    assert load_llm_settings("DIGEST").request_timeout == 120.0
+    assert load_llm_settings().request_timeout == 5.0
+
+
 # --------------------------------------------------------------------------- #
 # build_llm — driven by a settings object                                     #
 # --------------------------------------------------------------------------- #

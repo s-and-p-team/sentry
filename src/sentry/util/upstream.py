@@ -17,10 +17,11 @@ retry loop itself needs ``tenacity`` (the ``llm`` extra), imported when a loop i
 from __future__ import annotations
 
 import math
-import os
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import TYPE_CHECKING, Callable, TypeVar
+
+from sentry.util.env import env_num
 
 if TYPE_CHECKING:
     from tenacity import RetryCallState, Retrying
@@ -46,12 +47,9 @@ _QUOTA_ERROR_CODES = frozenset(
 def max_retries() -> int:
     """Retry budget from ``UPSTREAM_MAX_RETRIES`` (default 3): how many times a transient failure
     is retried after the first attempt; ``0`` is no retry. Tolerant of an unset, non-numeric or
-    negative value — a bad value must not crash the request, it falls back to the default."""
-    try:
-        value = int(os.getenv("UPSTREAM_MAX_RETRIES", str(_DEFAULT_MAX_RETRIES)))
-    except (TypeError, ValueError):
-        return _DEFAULT_MAX_RETRIES
-    return value if value >= 0 else _DEFAULT_MAX_RETRIES
+    negative value — a bad value must not crash the request, it falls back to the default
+    (:func:`sentry.util.env.env_num`)."""
+    return env_num("UPSTREAM_MAX_RETRIES", _DEFAULT_MAX_RETRIES, int, 0)
 
 
 def attempts(retries: int) -> int:

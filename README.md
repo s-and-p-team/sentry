@@ -821,7 +821,8 @@ fall back to the environment, read at call time, never at import.
 | `LOG_LEVEL` | `INFO` | `sentry.util.logging.configure_logging()`, which a service entrypoint calls | |
 | `<NAME>_FILE`, `<NAME>` | | `sentry.util.secrets.secret_from_env("<NAME>")`: the file when set, else the value | |
 
-A numeric value that is missing, not a number or not positive falls back to its default; a
+A numeric value that is missing, not a number, not finite (`inf`, `nan`) or not positive
+falls back to its default (`sentry.util.env.env_num`, which every numeric knob reads through); a
 retry budget (`*_MAX_RETRIES`) of `0` is kept, and means one attempt with no retry.
 `HF_HOME`, `HF_HUB_OFFLINE` and `TRANSFORMERS_OFFLINE` are read by transformers, not by sentry.
 
