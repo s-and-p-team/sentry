@@ -288,6 +288,30 @@ def test_a_whole_sentence_is_one_however_the_policy_sets_it(policy):
     assert [r["source_text"] for r in found.data_rules] == [sentence] and seam.call_count == 1
 
 
+@pytest.mark.parametrize(
+    "policy",
+    [
+        f"For the docs team, {EMAILS} {EMAILS}",
+        f"For the docs team, {EMAILS}\n- {EMAILS}",
+        f"For the docs team, {EMAILS} Be kind. {EMAILS}",
+    ],
+)
+def test_a_sentence_that_is_also_the_tail_of_an_earlier_one_is_found_whole(policy):
+    # Review round 3: only the first occurrence, the earlier sentence's tail, was tried.
+    with fake_llm(emails(text=EMAILS)) as seam:
+        found = split(policy, *FACTS)
+    assert [r["source_text"] for r in found.data_rules] == [EMAILS] and seam.call_count == 1
+
+
+def test_a_sentence_found_only_as_the_tail_of_another_is_still_refused():
+    policy = f"For the docs team, {EMAILS} Be kind."
+    with fake_llm(emails(text=EMAILS), quotes=[EMAILS]):
+        found = split(policy, *FACTS)
+    assert found.data_rules == []
+    (reported,) = found.unclear
+    assert reported.reason.startswith("not quoted verbatim")
+
+
 def test_an_agents_policy_writes_its_rules_in_its_scope():
     with fake_llm(emails(text="This agent never posts emails.")):
         found = split(

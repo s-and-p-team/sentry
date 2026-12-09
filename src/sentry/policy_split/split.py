@@ -9,7 +9,7 @@ call to dg."""
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterator, Mapping
 from typing import Any, TypeVar
 
 from langchain_core.messages import BaseMessage
@@ -93,12 +93,21 @@ def split(
     return out
 
 
-def _verbatim_span(clause: str, policy: str) -> tuple[int, int] | None:
+def _verbatim_spans(clause: str, policy: str) -> Iterator[tuple[int, int]]:
+    """Every occurrence of *clause* in *policy*, whitespace aside, in order; occurrences
+    that overlap too (a search from each one's next character), so none is missed."""
     words = clause.split()
     if not words:
-        return None
-    found = re.search(r"\s+".join(map(re.escape, words)), policy)
-    return found.span() if found else None
+        return
+    pattern = re.compile(r"\s+".join(map(re.escape, words)))
+    position = 0
+    while (found := pattern.search(policy, position)) is not None:
+        yield found.span()
+        position = found.start() + 1
+
+
+def _verbatim_span(clause: str, policy: str) -> tuple[int, int] | None:
+    return next(_verbatim_spans(clause, policy), None)
 
 
 def _verbatim(clause: str, policy: str) -> str | None:
@@ -118,11 +127,18 @@ _ENDS_WITH_STOP = re.compile(r"[.!?][\"')\]]*\Z")
 def _full_sentence(clause: str, policy: str) -> str | None:
     """The clause as the policy writes it, when it is verbatim and a whole sentence of the policy: it
     begins where a sentence begins and ends with its final punctuation (or where its line or the
-    policy ends). Never widened to one: a clause that is not is refused or asked for again."""
-    span = _verbatim_span(clause, policy)
-    if span is None:
-        return None
-    start, end = span
+    policy ends). Never widened to one: a clause that is not is refused or asked for again.
+
+    The first occurrence that is a whole sentence: a sentence may also be the tail of an
+    earlier one ("For the docs team, X. X.")."""
+    for start, end in _verbatim_spans(clause, policy):
+        if (sentence := _whole_at(policy, start, end)) is not None:
+            return sentence
+    return None
+
+
+def _whole_at(policy: str, start: int, end: int) -> str | None:
+    """``policy[start:end]`` when it is a whole sentence of *policy* there (:func:`_full_sentence`)."""
     before, found, after = policy[:start], policy[start:end], policy[end:]
     if not _STARTS.search(before):
         return None
