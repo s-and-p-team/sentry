@@ -113,7 +113,8 @@ class Decision:
     - ``verdict``: the caller's verdict (:func:`~sentry.data_rules.policy_text.caller_verdict`),
       ``{"verdict": "block" | "allow", "note"?, "quotes"?}``; ``None`` when undecided.
     - ``interaction_id``: the id OPA was asked under (given, or generated).
-    - ``audit``: the audit span's ``(trace id, exchange id)``, hex, when one was sent.
+    - ``audit``: the audit span's ``(trace id, exchange id)``, hex, when one was queued
+      (``None`` when the sender's queue was full and dropped it).
     """
 
     outcome: str

@@ -266,10 +266,11 @@ class AuditSender:
         arguments: Any,
         principal: Principal | None,
         refused: bool,
-    ) -> tuple[str, str]:
+    ) -> tuple[str, str] | None:
         """Encode one decided call (its request span, and when *refused* the denied
         response) and :meth:`send` it. Returns the exchange's ``(trace id, exchange id)``,
-        hex, as dg keys it."""
+        hex, as dg keys it, when the record was queued; ``None`` when the queue was full
+        and it was dropped, so no id names a span that will never arrive."""
         trace_id, span_id = secrets.token_bytes(16), secrets.token_bytes(8)
         facts = {"agent": agent, "namespace": self.namespace, "host": host, "tool": tool}
         spans = [
@@ -284,7 +285,8 @@ class AuditSender:
         ]
         if refused:
             spans.append(denied_response_span(trace_id, span_id, **facts))
-        self.send(export_request(spans))
+        if not self.send(export_request(spans)):
+            return None
         return trace_id.hex(), span_id.hex()
 
     def send(self, body: bytes) -> bool:

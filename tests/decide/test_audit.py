@@ -165,6 +165,34 @@ def test_a_full_queue_drops_the_record_not_the_decision():
     assert audit.flush(5)
 
 
+def _until(condition, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < deadline, "timed out"
+        time.sleep(0.005)
+
+
+def test_a_dropped_record_gives_no_ids_and_the_decision_names_no_span():
+    post = Recorder()
+    post.release.clear()  # the thread holds the first record in its post
+    audit = _sender(post, max_pending=1)
+    first = _decide(FakeOpa(BLOCKS), audit=audit)
+    _until(lambda: audit._queue.qsize() == 0)  # the thread took it
+    queued = _decide(FakeOpa(BLOCKS), audit=audit)  # fills the queue
+    dropped = _decide(FakeOpa(BLOCKS), audit=audit)
+    assert first.audit and queued.audit
+    assert audit.dropped == 1
+    assert dropped.outcome == BLOCK and dropped.audit is None
+    post.release.set()
+    assert audit.flush(5) and audit.sent == 2
+
+
+def test_record_returns_none_when_send_drops_it():
+    audit = _sender()
+    audit.send = lambda body: False
+    assert audit.record(agent="a", host="h", tool=None, arguments={}, principal=None, refused=True) is None
+
+
 def test_a_failing_receiver_changes_nothing():
     post = Recorder()
     post.fail = ConnectionRefusedError("down")

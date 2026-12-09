@@ -640,7 +640,7 @@ The `Decision`:
 | `verdict` | the caller's verdict, `{"verdict", "note"?, "quotes"?}`; `None` when undecided |
 | `interaction_id` | the id OPA was asked under |
 | `reason` | why the outcome is `undecided` |
-| `audit` | the audit span's `(trace id, exchange id)`, hex, when one was sent |
+| `audit` | the audit span's `(trace id, exchange id)`, hex, when one was queued (`None` when the sender's queue was full and dropped it) |
 
 - **Fails closed.** OPA unreachable, too slow or answering nonsense, a detector that raises,
   a live catalogue that cannot be read, or a decision with no enforcement type or an unknown
