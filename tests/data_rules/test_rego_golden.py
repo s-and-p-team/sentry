@@ -1,10 +1,12 @@
 """Golden-file test: the shipped catalog compiles byte-for-byte to a
 committed Rego file (dg issue #173).
 
-The golden file is dg's ``tests/risk/rules/fixtures/rules_source.rego``, with one
-change: ``most_restrictive``'s explanation skips a winner with no explanation (review
-round 3, as the Python oracle does). The shipped rules all have one, so they decide as
-under dg's Rego, explanations included.
+The golden file is dg's ``tests/risk/rules/fixtures/rules_source.rego``, with two
+changes: ``most_restrictive``'s explanation skips a winner with no explanation (review
+round 3, as the Python oracle does), and an enforcement type ``ENFORCEMENT_ORDER`` does
+not rank (unknown, empty, null or missing) ranks as restrictive, before every permissive
+type (review round 5, ``_UNKNOWN_ENFORCEMENT``). The shipped rules all have an explanation
+and a ranked type, so they decide as under dg's Rego, explanations included.
 
 This test detects **drift**, not correctness — it does not evaluate the
 Rego in OPA (``test_rego_opa.py``'s ``@pytest.mark.opa`` suite does that

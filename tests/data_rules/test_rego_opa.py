@@ -581,3 +581,32 @@ def test_an_inherited_pii_fires_dg001_on_the_egress_exactly_as_a_detected_one(op
     )
     assert inherited.enforcement_type == detected.enforcement_type == "block"
     assert inherited.triggered_rules == detected.triggered_rules == ["DG-001"]
+
+
+# --- an unknown enforcement type is restrictive, as the oracle ranks it (review round 5) -------
+
+
+@pytest.mark.parametrize("unknown", ["teleport", "", None, "missing"], ids=["teleport", "empty", "null", "missing"])
+def test_most_restrictive_ranks_an_unknown_enforcement_type_as_the_oracle(opa, unknown):
+    """Against every type of ENFORCEMENT_ORDER, on both sides of the id tie-break: OPA's
+    enforcement winner is the oracle's, and an unknown type beats every permissive type and
+    loses to every restrictive one (it used to lose to allow, warn, ...)."""
+    from sentry.data_rules import combining
+    from sentry.severity import ENFORCEMENT_ORDER, PERMISSIVE_ENFORCEMENT
+
+    def rule(rule_id, enforcement_type):
+        decision = {"risk_level": "low", "explanation": rule_id, "allowed_actions": [], "confidence": 0.5}
+        if enforcement_type != "missing":
+            decision["enforcement_type"] = enforcement_type
+        return _rule(rule_id, event_type="x", rule_decision=decision)
+
+    unknown_wins = None if unknown == "missing" else unknown
+    for known in ENFORCEMENT_ORDER:
+        for known_id, unknown_id in (("A", "B"), ("B", "A")):
+            rules = [rule(known_id, known), rule(unknown_id, unknown)]
+            put = opa.put_policy(compile_policy(_policy(rules), validate=False))
+            assert put.status_code == 200, put.text
+            raw = _raw_policy_decision(opa, {"flows": {"request": {"event_type": "x"}}})
+            expected = combining.combine([(r["rule_id"], r["rule_decision"]) for r in rules], mode="most_restrictive")
+            assert raw["enforcement_type"] == expected["enforcement_type"], (known, known_id)
+            assert raw["enforcement_type"] == (unknown_wins if known in PERMISSIVE_ENFORCEMENT else known), known

@@ -38,12 +38,15 @@ _enforcement_rank := {"block": 0, "quarantine": 1, "require_approval": 2, "redac
 default policy_decision := {"risk_level": "none", "enforcement_type": "allow", "allowed_actions": [], "explanation": "No rules fired, falling back to default rule", "confidence": 1.0, "triggered_rules": ["0000"], "rule_combining_mode": "most_restrictive"}
 
 _UNRANKED := 9999
+_UNKNOWN_ENFORCEMENT := 7.5
 
 _risk_rank(id) := _risk_level_rank[_rule_decisions[id].risk_level]
 _risk_rank(id) := _UNRANKED if { not _risk_level_rank[_rule_decisions[id].risk_level] }
 
 _enf_rank(id) := _enforcement_rank[_rule_decisions[id].enforcement_type]
-_enf_rank(id) := _UNRANKED if { not _enforcement_rank[_rule_decisions[id].enforcement_type] }
+_enf_rank(id) := _UNKNOWN_ENFORCEMENT if {
+    not _enforcement_rank[object.get(_rule_decisions[id], "enforcement_type", null)]
+}
 
 policy_decision := decision if {
     count(triggered_rules) > 0

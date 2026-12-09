@@ -21,7 +21,9 @@ unknown value never breaks a sort.
 - ``PERMISSIVE_ENFORCEMENT`` (``notify`` to ``allow``): the outcomes that let it go as it is.
 
 A value in neither is unknown: a reader that must decide treats it as restrictive, never as
-permissive (its rank after ``allow`` is only for sorting).
+permissive. Combining ranks it :data:`UNKNOWN_ENFORCEMENT_RANK`, after every restrictive type
+and before every permissive one, so a permissive rule never beats it (its rank after
+``allow``, ``len(order)``, is only for sorting).
 """
 
 RISK_LEVEL_ORDER: tuple[str, ...] = (
@@ -58,6 +60,11 @@ PERMISSIVE_ENFORCEMENT: tuple[str, ...] = ENFORCEMENT_ORDER[ENFORCEMENT_ORDER.in
 RISK_LEVEL_RANK: dict[str, int] = {value: rank for rank, value in enumerate(RISK_LEVEL_ORDER)}
 ENFORCEMENT_RANK: dict[str, int] = {value: rank for rank, value in enumerate(ENFORCEMENT_ORDER)}
 
+#: The rank a decision gives an enforcement type outside :data:`ENFORCEMENT_ORDER` (unknown,
+#: ``""``, ``None`` or missing): between the last restrictive type and the first permissive
+#: one, so it beats ``notify`` to ``allow`` and loses to ``block`` to ``escalate``.
+UNKNOWN_ENFORCEMENT_RANK: float = len(RESTRICTIVE_ENFORCEMENT) - 0.5
+
 _RANKS: dict[tuple[str, ...], dict[str, int]] = {
     RISK_LEVEL_ORDER: RISK_LEVEL_RANK,
     ENFORCEMENT_ORDER: ENFORCEMENT_RANK,
@@ -79,5 +86,6 @@ __all__ = [
     "RESTRICTIVE_ENFORCEMENT",
     "RISK_LEVEL_ORDER",
     "RISK_LEVEL_RANK",
+    "UNKNOWN_ENFORCEMENT_RANK",
     "rank_map",
 ]

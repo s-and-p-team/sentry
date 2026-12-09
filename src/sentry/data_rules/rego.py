@@ -57,7 +57,7 @@ from typing import Any
 import jsonschema
 
 from sentry import vocabulary
-from sentry.severity import ENFORCEMENT_ORDER, PERMISSIVE_ENFORCEMENT, RISK_LEVEL_ORDER
+from sentry.severity import ENFORCEMENT_ORDER, PERMISSIVE_ENFORCEMENT, RISK_LEVEL_ORDER, UNKNOWN_ENFORCEMENT_RANK
 
 __all__ = ["FALLBACK_RULE_ID", "compile_policy"]
 
@@ -623,12 +623,19 @@ def _combining_block(policy: dict[str, Any]) -> str:
     else:
         lines.append(
             "_UNRANKED := 9999\n"
+            # An unknown enforcement type is restrictive: it ranks after every restrictive
+            # type and before every permissive one (sentry.severity), never after allow. A
+            # missing one is unknown too: object.get, since a missing field in the negation
+            # left the rank undefined and dropped the rule from the axis.
+            f"_UNKNOWN_ENFORCEMENT := {_lit(UNKNOWN_ENFORCEMENT_RANK)}\n"
             "\n"
             "_risk_rank(id) := _risk_level_rank[_rule_decisions[id].risk_level]\n"
             "_risk_rank(id) := _UNRANKED if { not _risk_level_rank[_rule_decisions[id].risk_level] }\n"
             "\n"
             "_enf_rank(id) := _enforcement_rank[_rule_decisions[id].enforcement_type]\n"
-            "_enf_rank(id) := _UNRANKED if { not _enforcement_rank[_rule_decisions[id].enforcement_type] }\n"
+            "_enf_rank(id) := _UNKNOWN_ENFORCEMENT if {\n"
+            '    not _enforcement_rank[object.get(_rule_decisions[id], "enforcement_type", null)]\n'
+            "}\n"
             "\n"
             "policy_decision := decision if {\n"
             "    count(triggered_rules) > 0\n"

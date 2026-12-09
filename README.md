@@ -434,7 +434,10 @@ rego = compile_bundle()                      # the same, memoized; compile_bundl
   `first_fires`). `sentry.data_rules.combining.combine` is its Python oracle, which the OPA
   tests hold the compiled Rego to; it is never on the decision path. Under
   `most_restrictive` the explanation joins the two winners' with `"; "`, and a winner with
-  no explanation (missing, null or empty) adds nothing, in both.
+  no explanation (missing, null or empty) adds nothing, in both. An enforcement type
+  `ENFORCEMENT_ORDER` does not rank (unknown, empty, null or missing) is restrictive: it
+  ranks after `escalate` and before `notify` (`sentry.severity.UNKNOWN_ENFORCEMENT_RANK`),
+  so no permissive rule beats it, in both.
 - `load_rules_source(path)` reads another catalogue file, memoized on the file's identity;
   a missing file raises `CatalogUnavailable` rather than fall back to the shipped one.
 
@@ -994,7 +997,7 @@ slice issues it names hold the detail.
 | **The rules builder's baseline stays in core** (#6) | Every integration onboards agents the same way: `generic_policy.md` is prepended to every decision, as in aiac. |
 | **A realm-roles protocol, Keycloak beside it** (#7) | The core does not depend on Keycloak; an integration plugs in its own IdP. |
 | **The classifier is an optional extra, with CPU-only torch** (#8) | Only the processes that classify install the model. The CPU build makes the image a quarter of dg's 6.67 GB. The weights stay a separate artifact, versioned with the image. |
-| **OPA decides, with dg's compiler** (#9) | The rossoctl path and every integration decide identically; the shipped rules decide as they did (their Rego differs from dg's only in how `most_restrictive` joins explanations, which skips an empty one). Rules as data in one fixed Rego is a possible follow-up, not part of this. |
+| **OPA decides, with dg's compiler** (#9) | The rossoctl path and every integration decide identically; the shipped rules decide as they did (their Rego differs from dg's only in how `most_restrictive` joins explanations, which skips an empty one, and ranks an unknown enforcement type, as restrictive). Rules as data in one fixed Rego is a possible follow-up, not part of this. |
 | **No environment read at import in the data rules** (#9, #10) | dg's single config module is split into parameters, so a caller with its own settings needs no environment and tests need no patching. |
 | **Stores in memory and on Postgres, with sentry's own migrations** (#11) | Every integration keeps rules the same durable way. Two tables need no alembic; `IF NOT EXISTS` lets the same schema sit on dg's database until dg's switch-over. |
 | **Store, then publish, all or none** (#11) | A write OPA does not take is not kept, so what is stored and what is enforced never differ. |

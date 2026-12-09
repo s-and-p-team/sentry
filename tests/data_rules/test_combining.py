@@ -361,3 +361,35 @@ def test_most_restrictive_skips_a_winner_with_no_explanation(empty):
     assert result["explanation"] == "enforcement"
     no_one = combine([("RISK", risk), ("ENF", {**enforcement, "explanation": ""})], mode="most_restrictive")
     assert no_one["explanation"] == ""
+
+
+# --- an unknown enforcement type is restrictive (review round 5) ----------------------------
+
+_UNKNOWN_ENFORCEMENT = ["teleport", "", None, "missing"]
+
+
+def _enforcing(enforcement_type, explanation):
+    decision = {"risk_level": "low", "explanation": explanation}
+    if enforcement_type != "missing":
+        decision["enforcement_type"] = enforcement_type
+    return decision
+
+
+@pytest.mark.parametrize("unknown", _UNKNOWN_ENFORCEMENT, ids=["teleport", "empty", "null", "missing"])
+def test_most_restrictive_ranks_an_unknown_enforcement_type_before_every_permissive_one(unknown):
+    """An enforcement type ENFORCEMENT_ORDER does not rank used to rank after allow, so an
+    allow (or any permissive type) beat it. It now ranks just before the permissive ones:
+    it beats every permissive type and loses to every restrictive one."""
+    from sentry.severity import PERMISSIVE_ENFORCEMENT, RESTRICTIVE_ENFORCEMENT
+
+    for known in PERMISSIVE_ENFORCEMENT:
+        # The known rule sorts first by id, so only the rank can make the unknown win.
+        result = combine(
+            [("A", _enforcing(known, "known")), ("B", _enforcing(unknown, "unknown"))], mode="most_restrictive"
+        )
+        assert result["enforcement_type"] == (None if unknown == "missing" else unknown), known
+    for known in RESTRICTIVE_ENFORCEMENT:
+        result = combine(
+            [("B", _enforcing(known, "known")), ("A", _enforcing(unknown, "unknown"))], mode="most_restrictive"
+        )
+        assert result["enforcement_type"] == known, known

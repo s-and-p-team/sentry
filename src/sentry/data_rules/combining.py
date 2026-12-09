@@ -18,7 +18,8 @@ Two modes, both drawn from ``schema/policy.schema.json``'s
   :data:`sentry.severity.RISK_LEVEL_ORDER`;
   ``enforcement_type``, ``allowed_actions``, and ``confidence`` all come
   together from whichever firing rule ranks most severe on ``ENFORCEMENT_ORDER``
-  (so those three stay one rule's consistent judgment); ``explanation``
+  (so those three stay one rule's consistent judgment), an unknown type ranking
+  as restrictive, after ``escalate`` and before ``notify``; ``explanation``
   concatenates the risk-level winner's and enforcement-type winner's
   explanations with ``"; "``, deduplicated to one when the same rule wins
   both axes, a winner with no explanation (missing, null or empty) adding
@@ -35,7 +36,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from sentry.severity import ENFORCEMENT_ORDER, RISK_LEVEL_ORDER, rank_map
+from sentry.severity import ENFORCEMENT_ORDER, RISK_LEVEL_ORDER, UNKNOWN_ENFORCEMENT_RANK, rank_map
 
 __all__ = ["combine"]
 
@@ -101,6 +102,17 @@ def _rank(order: tuple[str, ...], value: Any) -> int:
     return rank_map(order).get(value, len(order))
 
 
+def _enforcement_rank(value: Any) -> float:
+    """*value*'s rank on :data:`ENFORCEMENT_ORDER`; an unknown, empty or missing type is
+    restrictive, :data:`~sentry.severity.UNKNOWN_ENFORCEMENT_RANK` (before every permissive
+    type), never after ``allow``."""
+    return (
+        rank_map(ENFORCEMENT_ORDER).get(value, UNKNOWN_ENFORCEMENT_RANK)
+        if isinstance(value, str)
+        else UNKNOWN_ENFORCEMENT_RANK
+    )
+
+
 def _most_restrictive(
     firing_decisions: list[dict[str, Any]],
 ) -> tuple[dict[str, Any], dict[str, Any], str]:
@@ -109,9 +121,11 @@ def _most_restrictive(
 
     Each axis picks the firing decision ranking most severe on its own
     order (:data:`RISK_LEVEL_ORDER` / ``ENFORCEMENT_ORDER``) independently —
-    the two winners need not be the same rule. A value absent from its order
-    tuple (including ``None``) ranks least severe, via :func:`_rank`'s
-    ``len(order)`` fallback. Ties break on rule id, lowest first, for a
+    the two winners need not be the same rule. A risk level absent from its
+    order (including ``None``) ranks least severe, via :func:`_rank`'s
+    ``len(order)`` fallback; an enforcement type absent from its order
+    (including ``""``, ``None`` and missing) is restrictive, ranking just
+    before the permissive ones (:func:`_enforcement_rank`). Ties break on rule id, lowest first, for a
     deterministic pick rather than an arbitrary one — matching the Rego
     compiler's ``sort([[rank, id], ...])[0]`` construct
     (:mod:`sentry.data_rules.rego`).
@@ -128,7 +142,7 @@ def _most_restrictive(
     )
     ranked_by_enforcement = sorted(
         firing_decisions,
-        key=lambda item: (_rank(ENFORCEMENT_ORDER, item[1].get("enforcement_type")), item[0]),
+        key=lambda item: (_enforcement_rank(item[1].get("enforcement_type")), item[0]),
     )
     risk_winner_id, risk_winner = ranked_by_risk[0]
     enf_winner_id, enf_winner = ranked_by_enforcement[0]
