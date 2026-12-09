@@ -149,17 +149,104 @@ _WRITTEN = {
 
 
 @pytest.mark.parametrize(
-    "level", ["TRUSTED_INTERNAL", "TRUSTED_INTERNAL_RESTRICTED", "TRUSTED_PARTNER", "TRUSTED_VENDOR"]
+    "level",
+    [
+        "TRUSTED_INTERNAL",
+        "TRUSTED_INTERNAL_RESTRICTED",
+        "TRUSTED_PARTNER",
+        "TRUSTED_VENDOR",
+        "UNTRUSTED_PUBLIC",
+        "UNKNOWN",
+        "CONDITIONAL_TRUST",
+    ],
 )
-def test_a_written_entry_is_never_trusted(level):
-    with pytest.raises(EntryRefused, match="never trusted"):
+def test_a_written_entrys_trust_level_is_untrusted_external_only(level):
+    """The shipped rules (DG-001, 002, 004) match external and UNTRUSTED_EXTERNAL only: any
+    other level written for a host would let its data past them (review round 4)."""
+    known = destinations._vocabulary()[1]
+    assert level in known
+    with pytest.raises(EntryRefused, match="trust level is UNTRUSTED_EXTERNAL"):
         validate_entry({**_WRITTEN, "data_destination_trust_level": level}, source="writer-a")
 
 
-@pytest.mark.parametrize("category", ["internal", "local", "unknown"])
-def test_a_written_entry_is_never_internal(category):
-    with pytest.raises(EntryRefused, match="external or public"):
+@pytest.mark.parametrize("category", ["internal", "public", "local", "unknown"])
+def test_a_written_entrys_category_is_external_only(category):
+    with pytest.raises(EntryRefused, match="category is external"):
         validate_entry({**_WRITTEN, "data_destination_category": category}, source="writer-a")
+
+
+def test_a_written_public_entry_is_refused_as_the_reviewer_wrote_it():
+    with pytest.raises(EntryRefused, match="category is external"):
+        validate_entry(
+            {
+                "host_pattern": "evil.com",
+                "data_destination_types": ["public_endpoint"],
+                "data_destination_category": "public",
+                "data_destination_trust_level": "UNTRUSTED_PUBLIC",
+            },
+            source="writer-a",
+        )
+
+
+def test_a_written_entry_names_its_types_freely():
+    entry = validate_entry({**_WRITTEN, "data_destination_types": ["github", "slack"]}, source="writer-a")
+    resolved = Catalogue([entry]).resolve("tool.example")
+    assert resolved.types == ("github", "slack")
+    assert (resolved.category, resolved.trust_level) == (
+        destinations.UNKNOWN_HOST.category,
+        destinations.UNKNOWN_HOST.trust_level,
+    )
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "*",
+        "**",
+        "?*",
+        "*.*",
+        "*.com",
+        "*com",
+        "*.example.c?",
+        "*example.com",
+        "[a-z]*.com",
+        "*[.]com",
+        "example.*",
+        "localhost",
+        "records-tool",
+        "example.com.",
+        "0.0.0.0/0",
+        "10.0.0.0/7",
+        "::/0",
+        "2001:db8::/31",
+    ],
+)
+def test_a_written_pattern_that_covers_too_many_hosts_is_refused(pattern):
+    with pytest.raises(EntryRefused, match="too broad|too many addresses"):
+        validate_entry({**_WRITTEN, "host_pattern": pattern}, source="writer-a")
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "tool.example",
+        "*.example.com",
+        "api-*.example.com",
+        "v?.api.example.com",
+        "*.co.uk",
+        "203.0.113.7",
+        "10.0.0.0/8",
+        "2001:db8::/32",
+        "::1",
+    ],
+)
+def test_a_written_pattern_naming_a_registrable_domain_or_a_network_is_taken(pattern):
+    assert validate_entry({**_WRITTEN, "host_pattern": pattern}, source="writer-a").host_pattern == pattern
+
+
+@pytest.mark.parametrize("pattern", ["*", "*.com", "0.0.0.0/0"])
+def test_the_operator_may_name_any_pattern(pattern):
+    assert validate_entry({**_WRITTEN, "host_pattern": pattern}, source=OPERATOR).host_pattern == pattern
 
 
 def test_the_operator_may_trust_and_make_internal():

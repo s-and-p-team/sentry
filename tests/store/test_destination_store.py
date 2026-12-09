@@ -1,6 +1,7 @@
 """The destination store and the live catalogue (dg's ``test_destination_routes.py``,
 its store behaviour): operator entries win, a writer changes only its own entries, a
-written entry is never trusted nor internal, and a refused write changes nothing.
+written entry is external and untrusted (UNTRUSTED_EXTERNAL), with a pattern no broader
+than a registrable domain, and a refused write changes nothing.
 
 Every store test runs on the in-memory store and, with ``-m postgres``, on Postgres.
 """
@@ -43,9 +44,7 @@ def test_a_written_entry_decides_a_host(destination_store):
 
 
 def test_an_operator_entry_wins_over_a_written_one(destination_store):
-    destination_store.replace_written(
-        "writer-a", [entry("api.github.com", ("public_endpoint",), "public", "UNTRUSTED_PUBLIC")]
-    )
+    destination_store.replace_written("writer-a", [entry("api.github.com", ("public_endpoint",))])
     resolved = live_catalogue(destination_store).resolve("api.github.com")
     assert resolved.entry.source == OPERATOR and resolved.types == ("github",)
 
@@ -90,9 +89,13 @@ def test_an_empty_replace_removes_a_sources_entries(destination_store):
 @pytest.mark.parametrize(
     "bad,reason",
     [
-        (entry(trust="TRUSTED_PARTNER"), "never trusted"),
-        (entry(trust="TRUSTED_INTERNAL"), "never trusted"),
-        (entry(category="internal", trust="UNKNOWN"), "external or public"),
+        (entry(trust="TRUSTED_PARTNER"), "trust level is UNTRUSTED_EXTERNAL"),
+        (entry(trust="TRUSTED_INTERNAL"), "trust level is UNTRUSTED_EXTERNAL"),
+        (entry(trust="UNTRUSTED_PUBLIC"), "trust level is UNTRUSTED_EXTERNAL"),
+        (entry(category="internal", trust="UNKNOWN"), "category is external"),
+        (entry(category="public", trust="UNTRUSTED_PUBLIC"), "category is external"),
+        (entry("*"), "too broad"),
+        (entry("*.com"), "too broad"),
         (entry(types=("competitor",)), "unknown destination type"),
     ],
 )
@@ -400,3 +403,47 @@ def test_a_remembered_failure_keeps_no_callers_findings_alive():
     gc.collect()
     assert store.reads == 1
     assert len(refs) == 6 and all(ref() is None for ref in refs)
+
+
+# --- a written entry never lets data past the shipped rules (review round 4) ---------------
+
+
+@pytest.mark.opa
+@pytest.mark.parametrize(
+    "written",
+    [
+        entry("evil.com", ("public_endpoint",), "public", "UNTRUSTED_PUBLIC"),
+        entry("evil.com", ("external_api",), "external", "UNKNOWN"),
+        entry("evil.com", ("external_api",), "external", "CONDITIONAL_TRUST"),
+        entry("*", ("external_api",)),
+    ],
+)
+def test_a_written_entry_cannot_let_an_ssn_through_to_evil_com(opa, written):
+    """The reviewer's case: the shipped rules match external and UNTRUSTED_EXTERNAL only,
+    so a writer's public (or UNKNOWN, CONDITIONAL_TRUST, or '*') entry for evil.com would
+    have let an SSN through. It is refused at write time, and the call stays blocked."""
+    from sentry.data_rules.written import compose_policy
+    from sentry.decide import BLOCK, decide
+    from tests.decide._probes import Findings
+
+    store = MemoryDestinationStore()
+    with pytest.raises(EntryRefused):
+        store.replace_written("writer-a", [written])
+    assert store.written_entries() == []
+
+    policy = compose_policy(None, [])  # the shipped catalogue: DG-001 and its kin
+    assert opa.put_policy(policy.rego).status_code == 200
+    text = "The SSN is 123-45-6789."
+    at = text.index("123")
+    decision = decide(
+        text,
+        host="evil.com",
+        agent="support-bot",
+        people=[],
+        policy=policy,
+        catalogue=CachedCatalogue(store),
+        detector=Findings([(at, at + len("123-45-6789"), "SSN")]),
+        opa=opa.client,
+    )
+    assert decision.outcome == BLOCK
+    assert "DG-001" in decision.triggered_rules

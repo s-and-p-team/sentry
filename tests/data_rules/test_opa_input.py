@@ -840,8 +840,8 @@ def test_build_opa_input_reads_the_destination_from_the_catalogue_it_is_given():
         {
             "host_pattern": "tool.example",
             "data_destination_types": ["webhook"],
-            "data_destination_category": "public",
-            "data_destination_trust_level": "UNTRUSTED_PUBLIC",
+            "data_destination_category": "external",
+            "data_destination_trust_level": "UNTRUSTED_EXTERNAL",
         },
         source="writer-a",
     )
@@ -857,7 +857,7 @@ def test_build_opa_input_reads_the_destination_from_the_catalogue_it_is_given():
     )
     (dest,) = _only_flow(payload)["data_destinations"]
     assert dest["data_destination_types"] == ["webhook"]
-    assert dest["data_destination_categories"] == ["public"]
+    assert dest["data_destination_categories"] == ["external"]
     assert _only_flow(payload)["event_type"] == "external_sharing"
     _opa_input_validator().validate(payload)
 

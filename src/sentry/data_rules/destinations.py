@@ -9,10 +9,13 @@ Entries come from two kinds of source:
   ships with the common hosts, plus the internal-host patterns the caller passes (dg's
   ``RISK_INTERNAL_URL_WHITELIST_PATTERNS``), which become operator entries meaning what
   they meant (internal, trust level ``UNKNOWN``);
-- **a writer:** another system, through its store. A written entry is never trusted and
-  never internal; a writer replaces or removes only its own entries. Storing written
-  entries is not this module's: it validates them (:func:`validate_entry`) and ranks
-  them (:class:`Catalogue`).
+- **a writer:** another system, through its store. A written entry names a destination's
+  types only: its category is ``external`` and its trust level ``UNTRUSTED_EXTERNAL``,
+  what a host no entry names gets, so it can never make a destination safer than an
+  unknown one (public, internal, trusted, ``UNKNOWN``). Its pattern names at least a
+  registrable domain (:func:`check_written_pattern`). A writer replaces or removes only
+  its own entries. Storing written entries is not this module's: it validates them
+  (:func:`validate_entry`) and ranks them (:class:`Catalogue`).
 
 Which entry decides a host: any matching operator entry wins over every written one;
 among one kind, the most specific pattern; between equally specific ones, the more
@@ -42,10 +45,13 @@ from sentry import vocabulary
 
 __all__ = [
     "OPERATOR",
+    "WRITTEN_CATEGORY",
+    "WRITTEN_TRUST_LEVEL",
     "SINGLE_LABEL_HOST",
     "UNKNOWN_HOST",
     "Catalogue",
     "check_source",
+    "check_written_pattern",
     "Entry",
     "EntryRefused",
     "HostPattern",
@@ -64,7 +70,15 @@ __all__ = [
 OPERATOR = "operator"
 
 _CATEGORIES = ("internal", "external", "public")
-_WRITTEN_CATEGORIES = ("external", "public")
+# A written entry's category and trust level: what a host no entry names gets
+# (UNKNOWN_HOST), so no written entry makes a destination look safer than an unknown one.
+WRITTEN_CATEGORY = "external"
+WRITTEN_TRUST_LEVEL = "UNTRUSTED_EXTERNAL"
+# The narrowest network a written address pattern may name: an IANA-to-RIR /8 for IPv4,
+# the smallest LIR allocation, a /32, for IPv6.
+_WRITTEN_MIN_PREFIX = {4: 8, 6: 32}
+# A DNS label with no glob character (a pattern is lower-cased first).
+_LITERAL_LABEL = re.compile(r"[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?")
 _SOURCE_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,62}")
 
 # More exposed first: the cautious answer between two equal entries.
@@ -203,8 +217,10 @@ def check_source(source: str) -> str:
 def validate_entry(raw: Any, *, source: str) -> Entry:
     """*raw* as an :class:`Entry` of *source*, or :class:`EntryRefused`.
 
-    A written entry (any source but the operator) may not be trusted nor internal: it is
-    refused rather than changed."""
+    A written entry (any source but the operator) is refused, never changed, unless its
+    category is :data:`WRITTEN_CATEGORY` (``external``), its trust level
+    :data:`WRITTEN_TRUST_LEVEL` (``UNTRUSTED_EXTERNAL``), what a host no entry names gets,
+    and its pattern passes :func:`check_written_pattern`. Its types are its own."""
     check_source(source)
     if not isinstance(raw, dict):
         raise EntryRefused("an entry is an object")
@@ -241,14 +257,50 @@ def validate_entry(raw: Any, *, source: str) -> Entry:
         if category not in _CATEGORIES:
             raise EntryRefused(f"data_destination_category is one of {', '.join(_CATEGORIES)}")
     else:
-        if category not in _WRITTEN_CATEGORIES:
+        if category != WRITTEN_CATEGORY:
             raise EntryRefused(
-                f"a written entry's category is external or public, never {category!r}: "
-                "only the operator makes a destination internal"
+                f"a written entry's category is {WRITTEN_CATEGORY}, never {category!r}: only the operator "
+                "makes a destination public or internal (a written entry gives a host what an unknown host gets)"
             )
-        if trust_level_category(level) == "TRUSTED":
-            raise EntryRefused(f"a written entry is never trusted ({level}): only the operator trusts a destination")
+        if level != WRITTEN_TRUST_LEVEL:
+            raise EntryRefused(
+                f"a written entry's trust level is {WRITTEN_TRUST_LEVEL}, never {level!r}: only the operator "
+                "trusts a destination or gives it another level (a written entry gives a host what an unknown "
+                "host gets)"
+            )
+        check_written_pattern(pattern)
     return Entry(pattern.lower(), tuple(dict.fromkeys(types)), category, level, source)
+
+
+def check_written_pattern(pattern: str) -> str:
+    """*pattern* if a writer may name it, else :class:`EntryRefused`: a written pattern
+    names at least a registrable domain, never every host.
+
+    - A DNS pattern ends in two labels with no glob character (``*``, ``?``, ``[``,
+      ``]``): ``tool.example``, ``*.example.com`` and ``api-*.example.com`` are taken,
+      ``*``, ``*.com``, ``*example.com``, ``*.example.c?`` and a single label are not.
+      Two labels is the shape of a registrable domain; sentry holds no public-suffix
+      list, so ``*.co.uk`` is taken (README, Known limits).
+    - An address pattern is one address, or a network of at least a /8 (IPv4) or a /32
+      (IPv6): ``0.0.0.0/0`` and ``::/0`` are not taken.
+
+    The operator's patterns are not checked: the operator may name what it likes."""
+    parsed = host_pattern(pattern)
+    if parsed.network is not None:
+        minimum = _WRITTEN_MIN_PREFIX[parsed.network.version]
+        if parsed.network.prefixlen < minimum:
+            raise EntryRefused(
+                f"a written host_pattern {pattern!r} covers too many addresses: a written network is at least "
+                f"a /{minimum}"
+            )
+        return pattern
+    labels = parsed.text.split(".")
+    if len(labels) < 2 or not all(_LITERAL_LABEL.fullmatch(label) for label in labels[-2:]):
+        raise EntryRefused(
+            f"a written host_pattern {pattern!r} is too broad: it ends in a registrable domain, two labels "
+            "with no wildcard (tool.example, *.example.com), never '*' or '*.com'"
+        )
+    return pattern
 
 
 def hostname(host: str) -> str:

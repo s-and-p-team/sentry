@@ -82,7 +82,7 @@ aiac, dg and the integrations depend on sentry. sentry never depends on any of t
 | **Unclear** | A sentence the split reports with a reason instead of enforcing: one that no rule field expresses, the weaker side of a conflict, or an instruction inside the policy. |
 | **Write** | The data rules of one policy version for one scope (the organisation, or one agent). A write replaces its scope's rules, all or none. |
 | **Composed policy** | The organisation's write (the shipped catalogue while none is written) and every agent's write, compiled to Rego for OPA (`ComposedPolicy`). |
-| **Destination catalogue** | Gives a call's destination host its types (`github`, `slack`, ...), category (`internal`, `external`, `public`) and trust level. The operator's entries come from a file; other systems write entries that are never trusted and never internal. |
+| **Destination catalogue** | Gives a call's destination host its types (`github`, `slack`, ...), category (`internal`, `external`, `public`) and trust level. The operator's entries come from a file; other systems write entries that name a host's types only: external and `UNTRUSTED_EXTERNAL`, what an unknown host gets, for a pattern no broader than a registrable domain. |
 | **Finding** | One sensitive item the classifier found in a payload's text: a region and its entity type (`EMAIL`, `SSN`, ...). |
 | **Verdict** | The classification of one payload: sensitivity level, regulatory tags, identity bundle, findings (`sentry.classification.Verdict`). |
 | **Label** | A finding's category in the entity table (`person.contact`, `finance.pci`). |
@@ -498,8 +498,19 @@ catalogue.resolve("api.github.com")   # Resolved(types=("github",), category="ex
 - **Operator entries** are sentry's shipped `destinations.json` (or a file you name, `path=`),
   then the internal-host patterns you pass, which become internal entries with trust level
   `UNKNOWN` (what dg's `RISK_INTERNAL_URL_WHITELIST_PATTERNS` meant).
-- **Written entries** (`validate_entry(raw, source=)`) are never trusted (`TRUSTED_*`) and
-  never internal; a source writes and removes only its own.
+- **Written entries** (`validate_entry(raw, source=)`) name a host's types, freely, and
+  nothing else: their category must be `external` and their trust level
+  `UNTRUSTED_EXTERNAL`, exactly what an unknown host gets, so a written entry can never make
+  a destination look safer to the rules (the shipped DG-001, DG-002 and DG-004 match only
+  external, `UNTRUSTED_EXTERNAL` destinations). Anything else (`public`, `internal`,
+  `TRUSTED_*`, `UNTRUSTED_PUBLIC`, `UNKNOWN`, `CONDITIONAL_TRUST`) is refused with a reason.
+  Only the operator gives another category or trust level.
+- **A written pattern names at least a registrable domain** (`check_written_pattern`): a DNS
+  pattern ends in two labels with no wildcard (`tool.example`, `*.example.com`,
+  `api-*.example.com`; never `*`, `*.com`, `*example.com` or a single label), and an
+  address pattern is one address or a network of at least a /8 (IPv4) or a /32 (IPv6),
+  never `0.0.0.0/0`. The operator's patterns are not checked. A source writes and removes
+  only its own entries.
 - **Which entry decides:** any matching operator entry wins over every written one; then
   the most specific pattern; between equally specific ones the more cautious (untrusted,
   then public before external), then the source by name.
@@ -989,6 +1000,12 @@ slice issues it names hold the detail.
   and how often is the caller's.
 - **The rules builder's policy source is a whole file or text.** aiac's planned retrieval
   source (Phase 2) is not here.
+- **A written pattern's registrable domain is two labels.** sentry holds no public-suffix
+  list, so a writer may name `*.co.uk`. Such an entry still gives its hosts only what an
+  unknown host gets (external, `UNTRUSTED_EXTERNAL`), and an operator entry wins over it.
+- **Written entries stored before this check are not re-checked.** A catalogue built from
+  a store takes the rows as they are; a `public` or `UNKNOWN` row written earlier (or by
+  dg's own API, on dg's database) still decides its hosts until it is rewritten.
 - **The classifier's tokenizer** is fetched from the Hugging Face Hub unless it is baked
   into a cache and the offline switches are set.
 
