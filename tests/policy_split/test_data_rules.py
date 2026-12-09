@@ -361,3 +361,21 @@ def test_the_prompt_reads_a_verb_of_sending_out_as_a_destination():
     assert "Publicly, publishes, published, to the public: destination_categories public" in INSTRUCTIONS
     assert '"card numbers must be masked"' in INSTRUCTIONS
     assert "posts, shares, sends out, leaks" in Model.model_fields["destination_categories"].description
+
+
+# --- the split's subset is the written rules' own (review round 4) --------------------------
+
+
+def test_the_splits_fields_and_outcomes_are_the_written_rules_not_a_copy():
+    from sentry.data_rules import written
+    from sentry.policy_split import dg_rules
+
+    assert dg_rules.OUTCOMES is written.ENFORCEMENT_TYPES
+    assert dg_rules.RULE_FIELDS is written.RULE_FIELDS
+    assert dg_rules.DATA_FIELDS is written.ITEM_FIELDS
+    assert dg_rules.DESTINATION_FIELDS is written.DEST_FIELDS
+
+
+def test_the_data_named_two_ways_is_said_in_the_rules_order():
+    found = errors(one(emails(regulatory_tags=["PII"])))
+    assert any("not regulatory_tags and list_of_entities" in e for e in found), found

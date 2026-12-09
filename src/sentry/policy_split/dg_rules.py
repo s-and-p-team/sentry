@@ -26,35 +26,19 @@ from typing import Any
 
 import jsonschema
 
+from sentry.data_rules import written
+
 from .dg_vocabulary import DgVocabulary
 from .models import DataRule
 
-# What a policy may ask for, of the values of dg's enforcementTypeValues: the contract's subset.
-OUTCOMES = ("block", "mask", "redact", "require_approval", "escalate")
-# The fields of a written rule, of dg's rule format and the contract's two.
-RULE_FIELDS = frozenset(
-    {
-        "rule_id",
-        "rule_name",
-        "rule_categories",
-        "rule_sources",
-        "source_text",
-        "data_items",
-        "data_lineage",
-        "data_destinations",
-        "event_type",
-        "processing_agents",
-        "unless",
-        "rule_decision",
-    }
-)
-DATA_FIELDS = ("regulatory_tags", "list_of_entities", "entities", "classification_level")
-DESTINATION_FIELDS = (
-    "data_destination_types",
-    "data_destination_categories",
-    "data_destination_trust_level",
-    "data_destination_trust_level_category",
-)
+# What a policy may ask for (the contract's subset of dg's enforcementTypeValues), the fields
+# of a written rule (dg's rule format's and the contract's two), and the fields of its one
+# data item and one destination: the written rules' own, so the split writes only what a
+# write takes (sentry.data_rules.written).
+OUTCOMES = written.ENFORCEMENT_TYPES
+RULE_FIELDS = written.RULE_FIELDS
+DATA_FIELDS = written.ITEM_FIELDS
+DESTINATION_FIELDS = written.DEST_FIELDS
 UNLESS_FIELDS = ("accessing_user_roles", "processing_agents")
 # The template's constants: what dg's catalogue rules carry and a written rule has no sentence for.
 RULE_CATEGORY = "data_exfiltration"
@@ -213,10 +197,10 @@ def errors_of(
         errors.append("data_items: a data rule names the data, in one entry")
     else:
         item = items[0]
-        extra = sorted(set(item) - set(DATA_FIELDS))
+        extra = sorted(set(item) - DATA_FIELDS)
         if extra:
             errors.append(f"data_items[0]: fields a rule from text does not use: {', '.join(extra)}")
-        named = [f for f in DATA_FIELDS if f in item]
+        named = [f for f in item if f in DATA_FIELDS]  # in the rule's order: a set has none
         if len(named) > 1:
             errors.append(
                 f"data_items[0]: names the data in one way only, not {' and '.join(named)}: "
@@ -261,11 +245,11 @@ def errors_of(
             errors.append("data_destinations: one entry, naming the destination")
         else:
             dest = destinations[0]
-            extra = sorted(set(dest) - set(DESTINATION_FIELDS))
+            extra = sorted(set(dest) - DESTINATION_FIELDS)
             if extra:
                 errors.append(f"data_destinations[0]: fields a rule from text does not use: {', '.join(extra)}")
-            for name in DESTINATION_FIELDS:
-                if name in dest:
+            for name in dest:  # in the rule's order: a set has none
+                if name in DESTINATION_FIELDS:
                     _in(
                         dest[name],
                         vocabulary.enum(name),
