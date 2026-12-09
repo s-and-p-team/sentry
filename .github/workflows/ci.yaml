@@ -49,8 +49,8 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e  # v10.3.2
 
-      - name: Install sentry with its test and llm extras
-        run: uv sync --frozen --extra test --extra llm --python ${{ matrix.python-version }}
+      - name: Install sentry with its test, llm and rules-builder extras
+        run: uv sync --frozen --extra test --extra llm --extra rules-builder --python ${{ matrix.python-version }}
 
       - name: Run the offline lane and the import guard
         # pyproject addopts deselect llm, opa and postgres, so a bare pytest is the offline lane.
@@ -72,8 +72,8 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e  # v10.3.2
 
-      - name: Install sentry with its test and llm extras
-        run: uv sync --frozen --extra test --extra llm --python 3.13
+      - name: Install sentry with its test, llm and rules-builder extras
+        run: uv sync --frozen --extra test --extra llm --extra rules-builder --python 3.13
 
       - name: Run the marked lanes
         # The runner's docker answers on /var/run/docker.sock, where the opa and

@@ -38,8 +38,11 @@ OPTIONAL_MODULES = (
     "sentry.llm",
     # The NER model detector: the classifier extra (torch, transformers).
     "sentry.classification.model",
-    # The policy split: the llm extra.
+    # The policy split and the policy digester: the llm extra.
     "sentry.policy_split",
+    "sentry.policy_digester",
+    # The rules builder: the rules-builder extra (llm plus langgraph).
+    "sentry.rules_builder",
 )
 # Must not be loaded by `import sentry` plus every core module.
 NOT_AT_IMPORT_TIME = (
@@ -49,6 +52,7 @@ NOT_AT_IMPORT_TIME = (
     "langchain_core",
     "langchain_openai",
     "tenacity",
+    "langgraph",
     *OPTIONAL_MODULES,
     *BANNED,
     *CONFINED,
@@ -115,7 +119,8 @@ _IMPORT_CORE = """
 import importlib, json, pkgutil, sys
 optional = tuple(json.loads(sys.argv[1]))
 import sentry
-# Not pkgutil.walk_packages: it imports every package it finds, optional ones included.
+# A manual walk: pkgutil.walk_packages imports every package it recurses into, so it would
+# import an optional package (sentry.policy_split, sentry.rules_builder) just to list its modules.
 def walk(path, prefix):
     for info in pkgutil.iter_modules(path, prefix):
         if any(info.name == o or info.name.startswith(o + ".") for o in optional):

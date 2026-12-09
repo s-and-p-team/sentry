@@ -39,6 +39,8 @@ Python 3.11 or later (3.11 is the floor because dg's images run it; development 
 uv sync --extra test                      # dev venv in .venv, from uv.lock
 # or
 pip install -e '.[test]'
+# CI installs the LLM consumers too:
+uv sync --extra test --extra llm --extra rules-builder
 ```
 
 Extras (some filled by later slices):
@@ -48,7 +50,8 @@ Extras (some filled by later slices):
 | `classifier` | the NER model detector, `sentry.classification.model` (torch, CPU build, and transformers) |
 | `keycloak` | the Keycloak realm-roles adapter, `sentry.idp.keycloak` |
 | `postgres` | the Postgres rule and destination stores, `sentry.store.postgres` |
-| `llm` | the LLM client for the policy split and the rules builder, `sentry.llm` (langchain-openai, tenacity), and the policy split, `sentry.policy_split` (httpx for its readers of a running dg) |
+| `llm` | the LLM client for the policy split and the rules builder, `sentry.llm` (langchain-openai, tenacity); also the policy split, `sentry.policy_split` (httpx for its readers of a running dg), and the policy digester, `sentry.policy_digester` |
+| `rules-builder` | the rules builder, its baseline policy and its conflict diagnostics, `sentry.rules_builder` (`llm` plus langgraph) |
 | `test` | pytest and testcontainers |
 
 ```bash
