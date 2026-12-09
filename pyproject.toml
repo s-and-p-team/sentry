@@ -21,8 +21,13 @@ dependencies = [
 
 [project.optional-dependencies]
 # The extras are declared now so integrations can name them; later slices fill them.
-# NER model detector (#8): torch (CPU build) + transformers.
-classifier = []
+# The NER model detector, sentry.classification.model (#8). The floors and the
+# transformers pin are dg's. torch resolves to the CPU build on Linux through
+# [tool.uv.sources] below; a plain pip install needs the CPU index itself (README).
+classifier = [
+    "torch>=2.2",
+    "transformers>=4.57,<4.58",
+]
 # Keycloak realm-roles adapter, sentry.idp.keycloak (#7).
 keycloak = []
 # Postgres rule and destination stores, sentry.store.postgres (#11): psycopg.
@@ -42,6 +47,17 @@ test = [
     "testcontainers>=4.15",
 ]
 
+# torch from the CPU-only index on Linux, so no CUDA packages (nvidia-*, triton) are
+# installed; on macOS PyPI's wheel is already CPU (with MPS). uv applies this to
+# `uv sync` and `uv lock`; it is not part of the wheel's metadata.
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
 [tool.hatch.build.targets.wheel]
 # Every file under src/sentry/ that git tracks ships in the wheel, so package data
 # (src/sentry/data/: the rule schema, the entity table, the shipped catalogue,
@@ -55,6 +71,8 @@ include = ["src/sentry", "tests", "README.md"]
 line-length = 120
 target-version = "py311"
 force-exclude = true
+# A verbatim copy of dg's reference tool, kept unformatted (the logic parity fixture).
+extend-exclude = ["tests/classification/fixtures"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "W"]
