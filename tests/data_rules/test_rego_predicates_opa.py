@@ -566,6 +566,26 @@ def test_a_username_given_twice_meets_a_block_unless_contractor_only_when_every_
     assert _fired(opa, {"event_type": "external_sharing", **_people_of(ALICE_TWICE)}) == ["BLOCK-SHARING"]
 
 
+@pytest.mark.parametrize("enforcement", ["block", "allow"])
+@pytest.mark.parametrize(
+    "unless",
+    [{"accessing_user_roles": []}, {"processing_agents": []}, {"accessing_user_roles": [], "processing_agents": []}],
+    ids=["no-roles", "no-agents", "neither"],
+)
+def test_an_exception_with_only_empty_lists_is_no_exception_in_opa(opa, unless, enforcement):
+    """Review round 3: the rule negated an exception function only a non-empty list
+    defines, so OPA refused the policy. It is no exception: the rule fires for anyone."""
+    _two_rule_policy(
+        opa,
+        mode="most_restrictive",
+        first=("SHARING", enforcement, {"event_type": "external_sharing", "unless": unless}),
+        second=("NEVER", "block", {"event_type": "never_sent"}),
+    )
+    for people in ({"accessing_user": _users(TESTER)[0]}, {}):
+        flow = {"event_type": "external_sharing", "processing_agents": [{"agent_name": "a"}], **people}
+        assert _fired(opa, flow) == ["SHARING"]
+
+
 # --- an exception for agents, read the stricter way for what the rule asks for ---------------
 
 SUPPORT, REVIEW = {"agent_name": "support-bot"}, {"agent_name": "review-bot"}

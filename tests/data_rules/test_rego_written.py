@@ -168,3 +168,20 @@ def test_a_restrictive_or_unknown_rules_exception_for_agents_is_met_only_when_ev
 def test_an_unknown_exception_part_is_refused(unless) -> None:
     with pytest.raises(NotImplementedError, match="unless.agents"):
         _compile(_written(unless=unless))
+
+
+@pytest.mark.parametrize(
+    "unless",
+    [{"accessing_user_roles": []}, {"processing_agents": []}, {"accessing_user_roles": [], "processing_agents": []}],
+    ids=["no-roles", "no-agents", "neither"],
+)
+def test_an_exception_with_only_empty_lists_is_no_exception(unless) -> None:
+    # Review round 3: the rule called _unless_0, which only a non-empty list defines.
+    rego = _compile(_written(unless=unless))
+    assert "_unless_0" not in rego
+    assert rego == _compile(_written())
+
+
+def test_an_unknown_exception_part_beside_empty_lists_is_still_refused() -> None:
+    with pytest.raises(NotImplementedError, match="unless.agents"):
+        _compile(_written(unless={"accessing_user_roles": [], "agents": ["a"]}))

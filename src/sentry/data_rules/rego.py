@@ -380,6 +380,19 @@ def _unless_name(index: int) -> str:
     return f"_unless_{index}"
 
 
+_UNLESS_FIELDS: frozenset[str] = frozenset({"accessing_user_roles", "processing_agents"})
+
+
+def _has_exception(rule: dict[str, Any]) -> bool:
+    """Whether *rule* has an exception: an ``unless`` with a non-empty list of roles or
+    agents. The one predicate for both the rule's ``not _unless_N(flow)`` and the function
+    :func:`_unless_block` defines, so the rule never calls a function that is not defined.
+    An ``unless`` whose lists are all empty is no exception (its unknown parts are still
+    refused, by :func:`_rule_predicate_clauses`)."""
+    unless = rule.get("unless")
+    return bool(unless) and any(unless.get(field) for field in _UNLESS_FIELDS)
+
+
 def _unless_block(rule_id: str, unless: dict[str, Any], index: int, *, permissive: bool = False) -> str:
     """The exception of one rule as a Rego function, true when *flow* meets it. Whichever
     reading is stricter for what the rule asks for (:func:`_permissive`):
@@ -397,12 +410,7 @@ def _unless_block(rule_id: str, unless: dict[str, Any], index: int, *, permissiv
     - ``processing_agents``, for a **permissive** rule: **any** processing agent is
       listed, so "allow unless the support agent" does not allow when the support agent
       is among them; a flow naming no agent meets it, and the permission does not apply."""
-    _check_supported_fields(
-        rule_id,
-        unless,
-        {"accessing_user_roles", "processing_agents"},
-        path="unless",
-    )
+    _check_supported_fields(rule_id, unless, _UNLESS_FIELDS, path="unless")
     name = _unless_name(index)
     blocks = []
     if unless.get("accessing_user_roles"):
@@ -498,6 +506,8 @@ def _rule_predicate_clauses(rule: dict[str, Any], index: int = 0) -> list[str]:
         clauses.append(_processing_agent_clause(rule_id, agent, n))
 
     if rule.get("unless"):
+        _check_supported_fields(rule_id, rule["unless"], _UNLESS_FIELDS, path="unless")
+    if _has_exception(rule):
         clauses.append(f"not {_unless_name(index)}(flow)")
 
     return clauses
@@ -518,7 +528,7 @@ def _rule_block(rule: dict[str, Any], index: int = 0) -> str:
         return f"triggered_rules contains {rule_id_literal} if {{\n    true\n}}"
     body = "\n    ".join(["some flow in input.flows", *clauses])
     block = f"triggered_rules contains {rule_id_literal} if {{\n    {body}\n}}"
-    if rule.get("unless"):
+    if _has_exception(rule):
         block += "\n\n" + _unless_block(rule["rule_id"], rule["unless"], index, permissive=_permissive(rule))
     return block
 
