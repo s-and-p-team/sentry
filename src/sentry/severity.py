@@ -53,4 +53,34 @@ RESTRICTIVE_ENFORCEMENT: tuple[str, ...] = ENFORCEMENT_ORDER[: ENFORCEMENT_ORDER
 
 PERMISSIVE_ENFORCEMENT: tuple[str, ...] = ENFORCEMENT_ORDER[ENFORCEMENT_ORDER.index("notify") :]
 
-__all__ = ["ENFORCEMENT_ORDER", "PERMISSIVE_ENFORCEMENT", "RESTRICTIVE_ENFORCEMENT", "RISK_LEVEL_ORDER"]
+#: Each order's ranks (0 the most severe), built once: a reader ranks with ``.get(value,
+#: len(order))``. Read-only by convention.
+RISK_LEVEL_RANK: dict[str, int] = {value: rank for rank, value in enumerate(RISK_LEVEL_ORDER)}
+ENFORCEMENT_RANK: dict[str, int] = {value: rank for rank, value in enumerate(ENFORCEMENT_ORDER)}
+
+_RANKS: dict[tuple[str, ...], dict[str, int]] = {
+    RISK_LEVEL_ORDER: RISK_LEVEL_RANK,
+    ENFORCEMENT_ORDER: ENFORCEMENT_RANK,
+}
+
+
+def rank_map(order: tuple[str, ...]) -> dict[str, int]:
+    """*order*'s ranks: :data:`RISK_LEVEL_RANK` or :data:`ENFORCEMENT_RANK` for those
+    orders (built once, never per call), else built for *order*. Read-only."""
+    if order is RISK_LEVEL_ORDER:
+        return RISK_LEVEL_RANK
+    if order is ENFORCEMENT_ORDER:
+        return ENFORCEMENT_RANK
+    known = _RANKS.get(order) if isinstance(order, tuple) else None
+    return known if known is not None else {value: rank for rank, value in enumerate(order)}
+
+
+__all__ = [
+    "ENFORCEMENT_ORDER",
+    "ENFORCEMENT_RANK",
+    "PERMISSIVE_ENFORCEMENT",
+    "RESTRICTIVE_ENFORCEMENT",
+    "RISK_LEVEL_ORDER",
+    "RISK_LEVEL_RANK",
+    "rank_map",
+]

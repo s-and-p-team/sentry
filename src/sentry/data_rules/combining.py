@@ -35,7 +35,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from sentry.severity import ENFORCEMENT_ORDER, RISK_LEVEL_ORDER
+from sentry.severity import ENFORCEMENT_ORDER, RISK_LEVEL_ORDER, rank_map
 
 __all__ = ["combine"]
 
@@ -98,8 +98,7 @@ def combine(
 
 
 def _rank(order: tuple[str, ...], value: Any) -> int:
-    ranks = {v: r for r, v in enumerate(order)}
-    return ranks.get(value, len(order))
+    return rank_map(order).get(value, len(order))
 
 
 def _most_restrictive(

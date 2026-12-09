@@ -27,7 +27,7 @@ from typing import Any, Final
 from sentry.classification.verdict import Verdict
 from sentry.data_rules import destinations, labels
 from sentry.people import People, persons, principal
-from sentry.severity import ENFORCEMENT_ORDER, RISK_LEVEL_ORDER
+from sentry.severity import ENFORCEMENT_ORDER, ENFORCEMENT_RANK, RISK_LEVEL_ORDER, rank_map
 
 __all__ = [
     "RISK_LEVEL_ORDER",
@@ -122,13 +122,13 @@ def severity_max(a: Any, b: Any, *, order: tuple[str, ...]) -> Any:
     OPA-sourced value never raises here either. When both values are equally
     (un)ranked, returns *a*.
     """
-    ranks = {value: rank for rank, value in enumerate(order)}
+    ranks = rank_map(order)  # built once per order, never per call
     rank_a = ranks.get(a, len(order))
     rank_b = ranks.get(b, len(order))
     return a if rank_a <= rank_b else b
 
 
-_ENFORCEMENT_RANK: Final[dict[str, int]] = {value: rank for rank, value in enumerate(ENFORCEMENT_ORDER)}
+_ENFORCEMENT_RANK: Final[dict[str, int]] = ENFORCEMENT_RANK
 
 
 def _enforcement_rank(enforcement_type: str | None) -> int:

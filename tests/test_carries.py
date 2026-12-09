@@ -62,3 +62,9 @@ def test_an_outcome_not_carried_out_is_named(outcome, asked):
 
 def test_a_block_says_the_data_only():
     assert carries.carries(["person.contact"], "block") == "personal contact details"
+
+
+def test_the_context_only_labels_are_computed_once():
+    # Review round 3: recomputed on every refusal; the entity table is immutable.
+    assert carries.context_only_labels() is carries.context_only_labels()
+    assert carries.categories() is carries.categories()

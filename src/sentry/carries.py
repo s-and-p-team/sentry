@@ -90,13 +90,16 @@ def _tags_by_category() -> dict[str, frozenset[str]]:
     return {category: frozenset(tags) for category, tags in by_category.items()}
 
 
+@functools.lru_cache(maxsize=1)
 def categories() -> frozenset[str]:
     """Every category the entity table names."""
     return frozenset(_tags_by_category())
 
 
+@functools.lru_cache(maxsize=1)
 def context_only_labels() -> frozenset[str]:
-    """The categories whose entity types carry no tag of :data:`DECISIVE_TAGS`: context only."""
+    """The categories whose entity types carry no tag of :data:`DECISIVE_TAGS`: context only.
+    Computed once: the entity table is immutable package data."""
     return frozenset(c for c, tags in _tags_by_category().items() if not tags & DECISIVE_TAGS)
 
 
