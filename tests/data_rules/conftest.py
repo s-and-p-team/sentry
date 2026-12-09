@@ -1,4 +1,4 @@
-"""The ``opa`` fixture of the compiled-Rego tests. Standard library only."""
+"""The ``opa`` fixture of the compiled-Rego tests."""
 
 from __future__ import annotations
 
@@ -23,3 +23,4 @@ def opa(opa_url: str) -> Iterator[Opa]:
         yield client
     finally:
         client.delete_policy()
+        client.close()

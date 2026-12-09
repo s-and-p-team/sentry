@@ -1,14 +1,14 @@
-"""A small OPA client for the compiled-Rego tests, standard library only.
+"""The OPA helper of the compiled-Rego tests.
 
 dg's tests call OPA through dg's production client (``OpaClient``) and build the
-engine's input with dg's ``build_opa_input``; both move to sentry in a later slice
-(the OPA input and client). Until then these tests:
+engine's input with dg's ``build_opa_input``. Both are sentry's now, so these tests:
 
-- PUT, query and DELETE through :class:`Opa`, which parses a decision the way dg's
-  client does (``risk_level`` required; the lists default to empty);
-- read the engine's input from ``fixtures/engine_inputs.json``: dg's
-  ``build_opa_input`` outputs for the tests' cases, frozen from dg at the time of the
-  move (``lab-data-governance`` branch ``sentry_refactor``).
+- PUT, DELETE and query a data path through :class:`Opa` (the standard library: the
+  policy API is not the client's);
+- ask for a decision through :class:`sentry.data_rules.opa.OpaClient`
+  (:meth:`Opa.decide`), which parses it as production does;
+- build the engine's input with :func:`sentry.data_rules.opa_input.build_opa_input`
+  (``_engine_inputs.py``).
 """
 
 from __future__ import annotations
@@ -17,22 +17,16 @@ import dataclasses
 import json
 import urllib.error
 import urllib.request
-from pathlib import Path
 from typing import Any
 
-# dg's OPA_DECISION_PATH default, and the policy id the compiled module is PUT under
-# (every compiled module declares ``package data_governance``).
-DECISION_PATH = "/v1/data/data_governance/policy_decision"
+import httpx
+
+from sentry.data_rules.opa import DEFAULT_DECISION_PATH, OpaClient, OpaDecision
+
+# The decision path every compiled module answers on (``package data_governance``), and
+# the policy id the compiled module is PUT under.
+DECISION_PATH = DEFAULT_DECISION_PATH
 POLICY_ID = "data_governance"
-
-ENGINE_INPUTS: dict[str, Any] = json.loads(
-    (Path(__file__).parent / "fixtures" / "engine_inputs.json").read_text(encoding="utf-8")
-)
-
-
-def engine_input(name: str) -> dict[str, Any]:
-    """A fresh copy of one frozen ``build_opa_input`` output."""
-    return json.loads(json.dumps(ENGINE_INPUTS[name]))
 
 
 @dataclasses.dataclass(frozen=True)
@@ -44,24 +38,19 @@ class Response:
         return json.loads(self.text)
 
 
-@dataclasses.dataclass(frozen=True)
-class Decision:
-    """One decision, field for field dg's ``OpaDecision``."""
-
-    risk_level: str
-    enforcement_type: str | None
-    allowed_actions: list[str]
-    explanation: str | None
-    triggered_rules: list[str]
-    confidence: float | None
-    policy_version: str | None
-
-
 class Opa:
     """One OPA server; the policy this test PUTs is deleted by the fixture."""
 
     def __init__(self, base_url: str) -> None:
         self.base_url = base_url.rstrip("/")
+        self.client = OpaClient(
+            http_client=httpx.Client(base_url=self.base_url, timeout=5),
+            decision_path=DECISION_PATH,
+            max_retries=0,
+        )
+
+    def close(self) -> None:
+        self.client._http_client.close()
 
     def request(self, method: str, path: str, body: bytes | None = None, content_type: str = "text/plain") -> Response:
         req = urllib.request.Request(
@@ -85,15 +74,6 @@ class Opa:
         assert response.status_code == 200, response.text
         return response.json().get("result")
 
-    def decide(self, opa_input: dict[str, Any]) -> Decision:
-        result = self.query(DECISION_PATH, opa_input)
-        assert isinstance(result, dict) and result.get("risk_level"), f"not a decision: {result!r}"
-        return Decision(
-            risk_level=result["risk_level"],
-            enforcement_type=result.get("enforcement_type"),
-            allowed_actions=list(result.get("allowed_actions") or []),
-            explanation=result.get("explanation"),
-            triggered_rules=list(result.get("triggered_rules") or []),
-            confidence=None if result.get("confidence") is None else float(result["confidence"]),
-            policy_version=result.get("policy_version"),
-        )
+    def decide(self, opa_input: dict[str, Any], interaction_id: str = "test-interaction") -> OpaDecision:
+        """The decision for *opa_input*, through sentry's OPA client."""
+        return self.client.evaluate(interaction_id=interaction_id, opa_input=opa_input)

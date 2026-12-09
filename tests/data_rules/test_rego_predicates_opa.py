@@ -8,7 +8,7 @@ import pytest
 
 from sentry.data_rules import catalog
 from sentry.data_rules.rego import FALLBACK_RULE_ID, compile_policy
-from tests.data_rules._opa import engine_input
+from tests.data_rules._engine_inputs import engine_input
 
 pytestmark = pytest.mark.opa
 
@@ -166,9 +166,8 @@ def test_nested_predicates_reject_mismatched_or_missing_values(
 )
 def test_supported_predicates_match_actual_runtime_input(opa, predicates):
     _put_rule(opa, **predicates)
-    # dg's build_opa_input for a RESTRICTED payload with one SSN finding, sent by
-    # review-agent for review-user to https://outside.example.test/data; frozen in
-    # fixtures/engine_inputs.json.
+    # build_opa_input for a RESTRICTED payload with one SSN finding, sent by
+    # review-agent for review-user to https://outside.example.test/data.
     decision = opa.decide(engine_input("runtime_all_predicates"))
     assert decision.triggered_rules == ["DG-001"]
     assert decision.enforcement_type == "block"
