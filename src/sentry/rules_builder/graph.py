@@ -271,21 +271,45 @@ def _route(state: _PRBWorking) -> str:
     return "approved" if state["approved"] else "rejected"
 
 
-# Focal-string format contract. The auditor raise carries the focal entity as a plain string
-# built here; ``conflict_detection.report_from_contradictions`` parses it back to recover the axis
-# and name. These prefixes are the single source of truth for both sides -- the producer here and
-# the consumer there import the SAME constants, so the coupling is explicit and a format change
+# Focal-string format contract. The auditor raise carries the focal entity as a string built
+# here, a FocalText that also carries its axis and name, which
+# ``conflict_detection.report_from_contradictions`` reads; only a plain string is parsed back.
+# These prefixes are the single source of truth for both sides -- the producer here and the
+# consumer there import the SAME constants, so the coupling is explicit and a format change
 # cannot silently drift the parser into its SCOPE fallback.
 ROLE_FOCAL_PREFIX = "role name="
 SCOPE_FOCAL_PREFIX = "scope name="
+#: Between the focal name and its description. A name may itself hold ':' (``issues:write``),
+#: so the name is carried structurally (:class:`FocalText`), never parsed back from the text.
+FOCAL_NAME_SEPARATOR = ": "
 
 
-def _role_focal(r: Role) -> str:
-    return f"{ROLE_FOCAL_PREFIX}{r.name}: {r.description or ''}"
+class FocalText(str):
+    """The focal string the prompts and the raise carry, which also carries its entity
+    structurally: :attr:`axis` (``"role"`` or ``"scope"``) and :attr:`name`, exactly as given,
+    so a reader never has to split the text (a name may contain ``:`` or ``": "``)."""
+
+    axis: str
+    name: str
+
+    # The keywords default so copy and pickle (which rebuild from the text, then restore the
+    # attributes) can make one.
+    def __new__(cls, text: str, *, axis: str = "", name: str = "") -> "FocalText":
+        self = super().__new__(cls, text)
+        self.axis, self.name = axis, name
+        return self
 
 
-def _scope_focal(s: Scope) -> str:
-    return f"{SCOPE_FOCAL_PREFIX}{s.name}: {s.description or ''}"
+def _role_focal(r: Role) -> FocalText:
+    return FocalText(
+        f"{ROLE_FOCAL_PREFIX}{r.name}{FOCAL_NAME_SEPARATOR}{r.description or ''}", axis="role", name=r.name
+    )
+
+
+def _scope_focal(s: Scope) -> FocalText:
+    return FocalText(
+        f"{SCOPE_FOCAL_PREFIX}{s.name}{FOCAL_NAME_SEPARATOR}{s.description or ''}", axis="scope", name=s.name
+    )
 
 
 def _scope_cands(ss: list[Scope]) -> str:

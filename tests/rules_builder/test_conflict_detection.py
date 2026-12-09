@@ -154,3 +154,61 @@ def test_combined_detection_is_order_independent_across_sides():
 
     assert key(detect_conflicts(build_rules + applied)) == key(detect_conflicts(applied + build_rules))
     assert key(detect_conflicts(build_rules + applied)) == [("r-tester", "s-iss")]
+
+
+# --- the auditor's focal name survives a ':' in it (review round 5) -------------------------
+
+
+def _contradiction(candidate: str = "tester"):
+    from sentry.rules_builder.graph import Contradiction
+
+    return Contradiction(candidate_name=candidate, description="granted and prohibited")
+
+
+def test_a_scope_focal_named_with_a_colon_keeps_its_whole_name():
+    from sentry.rules_builder.conflict_detection import report_from_contradictions
+    from sentry.rules_builder.graph import _scope_focal
+
+    scope = Scope(id="s-iw", name="issues:write", description="Write: open and close issues")
+    (c,) = report_from_contradictions(_scope_focal(scope), [_contradiction()]).conflicts
+    assert c.focal.type is FocalType.SCOPE
+    assert c.focal.name == c.scope.name == "issues:write"
+    assert c.role.name == "tester"
+
+
+def test_a_role_focal_named_with_a_colon_and_space_keeps_its_whole_name():
+    from sentry.rules_builder.conflict_detection import report_from_contradictions
+    from sentry.rules_builder.graph import _role_focal
+
+    role = Role(id="r-x", name="ops: on call", composite=False, description="Pages: and more")
+    (c,) = report_from_contradictions(_role_focal(role), [_contradiction("issues")]).conflicts
+    assert c.focal.type is FocalType.ROLE
+    assert c.focal.name == c.role.name == "ops: on call"
+
+
+def test_the_raise_carries_the_focal_name_structurally():
+    from sentry.rules_builder.conflict_detection import report_from_contradictions
+    from sentry.rules_builder.graph import PolicyContradictionError, _scope_focal
+
+    exc = PolicyContradictionError(_scope_focal(Scope(id="s", name="issues:write")), [_contradiction()])
+    (c,) = report_from_contradictions(exc.focal, exc.contradictions).conflicts
+    assert c.focal.name == "issues:write"
+    assert str(exc).startswith("Policy contradiction for scope name=issues:write: ")
+
+
+def test_a_plain_focal_string_is_split_at_the_name_separator_not_any_colon():
+    from sentry.rules_builder.conflict_detection import report_from_contradictions
+
+    (c,) = report_from_contradictions("scope name=issues:write: Write issues", [_contradiction()]).conflicts
+    assert c.focal.name == "issues:write"
+
+
+def test_the_focal_text_survives_a_copy_and_a_pickle():
+    import copy
+    import pickle
+
+    from sentry.rules_builder.graph import _scope_focal
+
+    focal = _scope_focal(Scope(id="s", name="issues:write"))
+    for again in (copy.deepcopy(focal), pickle.loads(pickle.dumps(focal))):
+        assert again == focal and (again.axis, again.name) == ("scope", "issues:write")
