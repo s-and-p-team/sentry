@@ -17,7 +17,8 @@ destination catalogue, the decision through OPA, and the stores. The plan is in 
 A guard test (`tests/test_import_guard.py`) fails if any `sentry` module imports aiac
 (`aiac`), dg (`data_governance`) or a platform-only package (`kubernetes`, `nats`,
 `grpc`, `opentelemetry`, and `psycopg` outside `sentry.store.postgres`). It also checks
-that importing the core loads neither `sentry.idp.keycloak` nor `torch`.
+that importing the core loads neither the optional modules (`sentry.idp.keycloak`,
+`sentry.classification.model`, ...) nor `torch` and `transformers`.
 
 ## Dependency direction
 
@@ -40,11 +41,11 @@ uv sync --extra test                      # dev venv in .venv, from uv.lock
 pip install -e '.[test]'
 ```
 
-Extras, filled by later slices:
+Extras (some filled by later slices):
 
 | Extra | For |
 |---|---|
-| `classifier` | the NER model detector (torch, CPU build, and transformers) |
+| `classifier` | the NER model detector, `sentry.classification.model` (torch, CPU build, and transformers) |
 | `keycloak` | the Keycloak realm-roles adapter, `sentry.idp.keycloak` |
 | `postgres` | the Postgres rule and destination stores, `sentry.store.postgres` |
 | `llm` | the LLM client for the policy split and the rules builder, `sentry.llm` (langchain-openai, tenacity) |
@@ -53,6 +54,84 @@ Extras, filled by later slices:
 ```bash
 pip install -e '.[classifier,keycloak,postgres]'
 ```
+
+## Classification
+
+`sentry.classification` turns a payload's content into a sensitivity verdict and its
+findings, as dg's classification processor does:
+
+```python
+from sentry.classification import classify
+from sentry.classification.model import ModelDetector   # needs sentry[classifier]
+
+detector = ModelDetector()          # loads the weights once; reuse it
+verdict = classify(content_hash, content, detector=detector, model_version=2)
+verdict.sensitivity_level, verdict.regulatory_tags, verdict.findings
+```
+
+- `project(content)` is the Text projection rule (a payload's JSON to its classifiable
+  text); `classify_text(text, annotations, metadata, config)` is the logic, ported from
+  dg's reference tool and parity-tested against a copy of it; `classify(...)` wires them
+  and returns a `Verdict`.
+- The entity table and `classification_config.json` are read from `sentry.data`
+  (`sentry.classification.config`). The table's `Data Type` (`personID`,
+  `operationalID`, `data`) maps to the schema's `PID`, `OPID` and `DATA`.
+- `Detector` is the text-in, `(start, end, tag)`-out seam. `NullDetector` (the default)
+  finds nothing. `ModelDetector` is the fine-tuned NER model; it lives in
+  `sentry.classification.model`, which the core never imports.
+
+### The classifier extra and CPU-only torch
+
+`sentry[classifier]` adds torch and transformers. torch is pinned to the **CPU build**
+on Linux: `[tool.uv.sources]` in `pyproject.toml` takes it from the
+`https://download.pytorch.org/whl/cpu` index, so `uv sync --extra classifier` and the
+lock (`torch==2.15.0+cpu` on Linux) carry no `nvidia-*` or `triton` packages. On macOS
+PyPI's wheel is already CPU (with MPS).
+
+uv sources are not part of the wheel's metadata, so a project that depends on
+`sentry[classifier]` sets the same index for torch in its own `pyproject.toml`. With
+pip:
+
+```bash
+pip install --index-url https://download.pytorch.org/whl/cpu torch
+pip install 'sentry[classifier]'
+```
+
+### The weights
+
+The weights are a separate artifact; sentry never ships them. `ModelDetector` takes:
+
+- `model_dir`: the directory with the fine-tuned `config.json` and `model.safetensors`.
+  Default: `$CLASSIFICATION_MODEL_DIR`, else `/app/model` (dg's layout), read when the
+  detector is built.
+- `base_tokenizer`: the tokenizer the model was trained on, a Hub name or a local path.
+  Default: `ibm-granite/granite-embedding-125m-english`.
+
+The current generation is in dg's repo, `classification/model/20260304/`, as a git-LFS
+object (about 475 MB). An image gets it the way dg's does (dg's ADR-0022 and ADR-0023,
+`deploy/build-and-load.sh`):
+
+1. Materialise the LFS object before the build:
+   `git lfs pull --include="classification/model/**"`. Without it the build copies a
+   134-byte pointer and the model fails to load at startup.
+2. Copy `config.json` and `model.safetensors` into the image, at `/app/model` or wherever
+   `CLASSIFICATION_MODEL_DIR` points.
+3. Fetch the base tokenizer at build time into an HF cache in the image (`HF_HOME`), and
+   run with `HF_HUB_OFFLINE=1` and `TRANSFORMERS_OFFLINE=1`, so startup makes no network
+   call.
+
+The image tag is the model generation: weights, entity table and config move together,
+and the caller passes the matching `model_version` to `classify`.
+
+`examples/classifier/Containerfile` is a minimal image that does this, from
+`python:3.11-slim-bookworm`, with the weights coming in through a named build context
+(`--build-context weights=<dg>/classification/model/20260304`). Measured on arm64
+(2026-12-09):
+
+| Image | Size | torch |
+|---|---|---|
+| dg's `data-governance/classification` | 6.67 GB | `2.15.0+cu132` (torch 1.1 GB, `nvidia` 3.3 GB, `triton` 0.9 GB) |
+| `examples/classifier/Containerfile` | 1.71 GB | `2.15.0+cpu` (torch 0.69 GB; the venv 1.1 GB, the weights 0.47 GB) |
 
 ## Tests
 
