@@ -590,9 +590,12 @@ catalogue = CachedCatalogue(dests, ttl=5, internal_patterns=["*.svc.cluster.loca
   entries once (on its first `get()`; a changed operator file takes a new one), and
   re-reads the store's written entries at most every `ttl` seconds (default 5, dg's
   `RISK_DESTINATIONS_TTL_SECONDS`), so another process's write reaches it within that
-  time. A refresh is single-flight: one expired caller reads, the others wait for it.
-  `clear()` drops what it holds, and a read already under way when it is called is not
-  kept.
+  time. A refresh is single-flight: one expired caller reads, the others wait for it. A
+  read that fails is remembered for `failure_ttl` seconds (default 1): the callers that
+  waited for it, and every caller in that time, get its error at once with no read of
+  their own, so `decide()` answers undecided fast while the store is down.
+  `clear()` drops what it holds (a failure too), and a read already under way when it is
+  called is not kept.
 - **Postgres** (`sentry.store.postgres`, the `postgres` extra) is dg's storage code: a
   replace runs in one transaction under a transaction-level advisory lock. A store takes
   any pool whose `connection()` yields a psycopg connection, so a caller can pass its own.
@@ -842,6 +845,7 @@ environment. Their settings are:
 | The operator's destinations | `default_catalogue(path=)`, `live_catalogue(path=)`, `CachedCatalogue(path=)` | the shipped `destinations.json` |
 | Internal-host patterns | `internal_patterns=` on the same | none |
 | The live catalogue's TTL | `CachedCatalogue(ttl=)` | 5 s |
+| How long a failed read is remembered | `CachedCatalogue(failure_ttl=)` | 1 s |
 | Postgres | `migrate(dsn)`, `create_pool(dsn, min_size=, max_size=, timeout=)` | pool 1 to 4, 30 s |
 | dg's receiver | `AuditSender(url, namespace=, timeout=, max_pending=, max_payload_bytes=)` | 3 s, 1000, 4096 bytes |
 | The classifier's generation | `classify(model_version=)` | 1 |

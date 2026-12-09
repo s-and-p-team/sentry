@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 
 import pytest
 
@@ -231,12 +232,13 @@ def test_the_operators_entries_are_read_and_checked_once_not_on_every_refresh(mo
     assert _source(catalogue, "tool.example") == "writer-a"
 
 
-def test_an_operators_file_that_cannot_be_read_is_tried_again_on_the_next_get(tmp_path):
-    path = tmp_path / "destinations.json"
-    cache = CachedCatalogue(MemoryDestinationStore(), path=path)
+def test_an_operators_file_that_cannot_be_read_is_tried_again_once_the_failure_ttl_passes(tmp_path):
+    path, clock = tmp_path / "destinations.json", _Clock()
+    cache = CachedCatalogue(MemoryDestinationStore(), path=path, failure_ttl=1.0, clock=clock)
     with pytest.raises(OSError):
         cache.get()
     path.write_text(json.dumps({"entries": [entry("only.example")]}))
+    clock.now = 1.0
     assert [e.host_pattern for e in cache.get().entries] == ["only.example"]
 
 
@@ -256,3 +258,71 @@ def test_concurrent_expired_callers_refresh_once():
         caller.join(5)
     assert len(got) == 8 and store.reads == 2  # the first get, and one refresh for all eight
     assert all(catalogue is got[0] for catalogue in got)
+
+
+class _FailingStore(MemoryDestinationStore):
+    """A store whose read fails slowly, as a database that times out does."""
+
+    def __init__(self, delay: float) -> None:
+        super().__init__()
+        self.delay = delay
+        self.fail = True
+        self.reads = 0
+        self._count = threading.Lock()
+
+    def written_entries(self):
+        with self._count:
+            self.reads += 1
+        if self.fail:
+            time.sleep(self.delay)
+            raise TimeoutError("the store did not answer")
+        return super().written_entries()
+
+
+def test_concurrent_callers_share_the_leaders_failure_and_do_not_repeat_the_read():
+    store = _FailingStore(delay=0.5)
+    cache = CachedCatalogue(store, ttl=5)  # the default failure TTL (1 s) outlasts the waits
+    errors: list[BaseException] = []
+    started = time.monotonic()
+
+    def call():
+        try:
+            cache.get()
+        except Exception as exc:  # noqa: BLE001 - the test collects them
+            errors.append(exc)
+
+    callers = [threading.Thread(target=call) for _ in range(6)]
+    for caller in callers:
+        caller.start()
+    for caller in callers:
+        caller.join(10)
+    elapsed = time.monotonic() - started
+    assert store.reads == 1  # one read for all six
+    assert len(errors) == 6 and all(isinstance(e, TimeoutError) for e in errors)
+    assert elapsed < 2 * store.delay  # the waiters were answered at once, not one slow read each
+
+
+def test_a_failure_is_remembered_for_the_failure_ttl_then_the_store_is_read_again():
+    store, clock = _FailingStore(delay=0), _Clock()
+    cache = CachedCatalogue(store, ttl=5, failure_ttl=1.0, clock=clock)
+    with pytest.raises(TimeoutError):
+        cache.get()
+    store.fail = False
+    clock.now = 0.9
+    with pytest.raises(TimeoutError):
+        cache.get()  # remembered: no read
+    assert store.reads == 1
+    clock.now = 1.0
+    cache.get()
+    assert store.reads == 2
+
+
+def test_clearing_forgets_a_failure():
+    store, clock = _FailingStore(delay=0), _Clock()
+    cache = CachedCatalogue(store, failure_ttl=60, clock=clock)
+    with pytest.raises(TimeoutError):
+        cache.get()
+    store.fail = False
+    cache.clear()
+    cache.get()
+    assert store.reads == 2
