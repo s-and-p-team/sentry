@@ -31,9 +31,19 @@ CONFINED = {"psycopg": "sentry.store.postgres", "psycopg_pool": "sentry.store.po
 # Optional modules: they need an extra, so the core never imports them and the
 # import-time guard does not import them either. A slice that adds an optional
 # module (for example the classifier's model detector) adds it here.
-OPTIONAL_MODULES = ("sentry.idp.keycloak", "sentry.store.postgres")
+OPTIONAL_MODULES = ("sentry.idp.keycloak", "sentry.store.postgres", "sentry.llm")
 # Must not be loaded by `import sentry` plus every core module.
-NOT_AT_IMPORT_TIME = ("torch", "transformers", "keycloak", *OPTIONAL_MODULES, *BANNED, *CONFINED)
+NOT_AT_IMPORT_TIME = (
+    "torch",
+    "transformers",
+    "keycloak",
+    "langchain_core",
+    "langchain_openai",
+    "tenacity",
+    *OPTIONAL_MODULES,
+    *BANNED,
+    *CONFINED,
+)
 
 PACKAGE_ROOT = Path(sentry.__file__).resolve().parent
 
