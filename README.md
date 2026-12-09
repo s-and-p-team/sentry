@@ -656,7 +656,12 @@ The `Decision`:
 
 - **Fails closed.** OPA unreachable, too slow or answering nonsense, a detector that raises,
   a live catalogue that cannot be read, or a decision with no enforcement type or an unknown
-  one is `undecided` with a `reason`, never `allow`.
+  one is `undecided` with a `reason`, never `allow`. So is every other failure: people of
+  the wrong shape (a single person or mapping, a string, roles that are not a list of
+  strings), OPA's input that cannot be built or sent (a finding value JSON has no form
+  for, an invalid URL), fired rules that cannot be mapped to their sentences, and any
+  programming error, which is logged with its exception's type. `decide()` never raises,
+  and the audit span is sent on every path, the audit never raising either.
 - **Soft outcomes are blocks.** OPA's `mask`, `redact`, `require_approval` or `escalate`
   (and any other restrictive type: `quarantine`, `anonymize`, `encrypt`) is outcome `block`
   with a note; `decision.enforcement_type` keeps what the policy asked for. Only a

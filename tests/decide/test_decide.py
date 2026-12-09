@@ -313,3 +313,163 @@ def test_a_catalogue_that_cannot_be_read_is_undecided():
 
 def test_the_shipped_operator_catalogue_will_do():
     assert _decide(FakeOpa(), catalogue=destinations.default_catalogue()).outcome == ALLOW
+
+
+# --- every failure is undecided, never an exception and never an allow (review round 2) ------
+
+
+def _audited():
+    from sentry.audit import AuditSender
+    from tests.decide.test_audit import Recorder
+
+    post = Recorder()
+    return AuditSender("http://receiver.test/v1/traces", namespace="dam", post=post), post
+
+
+@pytest.mark.parametrize(
+    "people",
+    [
+        Person("bob", ("tester",)),
+        {"username": "bob", "roles": ["tester"]},
+        "bob",
+        ["bob", "alice"],
+        7,
+        [{"username": "bob", "roles": "admin"}],
+        [{"username": "bob", "roles": ["tester", 3]}],
+        [Person("bob", "admin")],
+    ],
+    ids=[
+        "a-single-person",
+        "a-single-mapping",
+        "a-string",
+        "a-list-of-strings",
+        "a-number",
+        "roles-as-a-string",
+        "a-role-not-a-string",
+        "a-person-with-roles-as-a-string",
+    ],
+)
+def test_people_of_the_wrong_shape_are_undecided_and_opa_is_not_asked(people):
+    from sentry.decide import decide_classified
+
+    fake = FakeOpa()
+    audit, post = _audited()
+    decision = _decide(fake, people=people, audit=audit)
+    assert decision.outcome == UNDECIDED and not decision.allowed
+    assert decision.reason == "the people could not be read (TypeError)"
+    assert fake.inputs == []
+    assert decision.audit is not None and audit.flush(5) and len(post.exports) == 1  # refused, and audited
+    classified = decide_classified(
+        _verdict(), host="api.github.com", agent="qa-signoff", people=people, policy=POLICY,
+        catalogue=_probes.CATALOGUE, opa=fake.client,
+    )  # fmt: skip
+    assert classified.outcome == UNDECIDED and classified.reason == "the people could not be read (TypeError)"
+
+
+def test_people_of_the_wrong_shape_beside_a_detector_that_fails_are_undecided():
+    class Broken:
+        def detect(self, text):
+            raise RuntimeError("model not loaded")
+
+    audit, _ = _audited()
+    decision = _decide(FakeOpa(), people=Person("bob", ("tester",)), detector=Broken(), audit=audit)
+    assert decision.outcome == UNDECIDED
+
+
+def test_a_detector_that_fails_is_undecided_and_audited_with_the_people():
+    from tests.decide import _otlp
+
+    class Broken:
+        def detect(self, text):
+            raise RuntimeError("model not loaded")
+
+    audit, post = _audited()
+    decision = _decide(FakeOpa(), people=[Person("bob", ("tester",))], detector=Broken(), audit=audit)
+    assert decision.outcome == UNDECIDED and decision.audit is not None
+    assert audit.flush(5)
+    request = _otlp.spans(post.exports[0])[0]
+    assert request["attributes"]["lineage.principal.sub"] == "bob"
+
+
+def _verdict(findings=()):
+    from sentry.classification import Verdict
+
+    return Verdict(
+        sensitivity_level="CONFIDENTIAL",
+        regulatory_tags=[],
+        contains_identity_bundle=False,
+        is_personalized=False,
+        primary_domain=None,
+        findings=list(findings),
+        model_version=1,
+    )
+
+
+def test_a_finding_value_json_cannot_encode_is_undecided():
+    """A finding whose value is not JSON (a Decimal, a numpy int) fails httpx's json= encoding:
+    the call is refused, not raised."""
+    from decimal import Decimal
+
+    from sentry.decide import decide_classified
+
+    finding = {"entity_type": "EMAIL", "start": Decimal(0), "end": Decimal(5), "text": "a@b.c", "category": "person"}
+    decision = decide_classified(
+        _verdict([finding]), host="api.github.com", agent="qa-signoff", people=[], policy=POLICY,
+        catalogue=_probes.CATALOGUE, opa=FakeOpa().client,
+    )  # fmt: skip
+    assert decision.outcome == UNDECIDED and decision.reason == "no decision from OPA (TypeError)"
+    assert decision.labels == ("person",)
+
+
+def test_an_invalid_url_from_the_http_client_is_undecided():
+    fake = FakeOpa()
+    fake.fail = httpx.InvalidURL("Invalid URL")
+    decision = _decide(fake)
+    assert decision.outcome == UNDECIDED and decision.reason == "no decision from OPA (InvalidURL)"
+
+
+def test_a_programming_error_building_the_input_is_undecided_and_logged_with_its_type(monkeypatch, caplog):
+    import sentry.decide as decide_module
+
+    def broken(*args, **kwargs):
+        raise AttributeError("'NoneType' object has no attribute 'x'")
+
+    monkeypatch.setattr(decide_module, "request_input", broken)
+    fake = FakeOpa()
+    with caplog.at_level("WARNING", logger="sentry.decide"):
+        decision = _decide(fake)
+    assert decision.outcome == UNDECIDED and decision.reason == "OPA's input could not be built (AttributeError)"
+    assert fake.inputs == []
+    assert "AttributeError" in caplog.text and "NoneType" not in caplog.text  # the type, never the message
+
+
+def test_sentences_that_cannot_be_mapped_are_undecided():
+    class Broken:
+        def sentences(self, triggered_rules):
+            raise KeyError("org/R1")
+
+    fake = FakeOpa({"risk_level": "high", "enforcement_type": "allow", "triggered_rules": ["org/R1"]})
+    decision = _decide(fake, policy=Broken())
+    assert decision.outcome == UNDECIDED
+    assert decision.reason == "OPA's decision could not be mapped to its sentences (KeyError)"
+
+
+def test_any_other_failure_of_the_decision_is_undecided(monkeypatch):
+    import sentry.decide as decide_module
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("a bug")
+
+    monkeypatch.setattr(decide_module, "_decided", broken)
+    decision = _decide(FakeOpa())
+    assert decision.outcome == UNDECIDED and decision.reason == "the call could not be decided (RuntimeError)"
+
+
+@pytest.mark.parametrize("people", [[Person("bob", ("tester",))], "bob"])
+def test_an_audit_that_raises_changes_no_decision_on_any_path(people):
+    class Raising:
+        def record(self, **kwargs):
+            raise RuntimeError("encoding failed")
+
+    decision = _decide(FakeOpa(), people=people, audit=Raising())
+    assert decision.outcome == (ALLOW if not isinstance(people, str) else UNDECIDED) and decision.audit is None

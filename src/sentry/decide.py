@@ -29,7 +29,10 @@ seen on the wire:
 **Fails closed.** OPA unreachable, too slow or answering nonsense, a detector that
 fails, a live catalogue that cannot be read, or a decision with no enforcement type or
 one dg's vocabulary does not name, is the outcome :data:`UNDECIDED`, with a reason,
-never :data:`ALLOW`.
+never :data:`ALLOW`. So is every other failure of reading the people (of the wrong
+shape), classifying, building or sending OPA's input, and mapping the fired rules to
+their sentences, a programming error too (logged with its exception's type): neither
+:func:`decide` nor :func:`decide_classified` raises.
 
 **The audit span** (optional): with an *audit* sender (:class:`sentry.audit.AuditSender`,
 dg's receiver), a span of the decided call goes to dg on a background thread. Nothing it
@@ -200,14 +203,16 @@ def _audit(
     host: str,
     tool: str | None,
     arguments: Any,
-    principal: Principal | None,
+    people: Persons,
     refused: bool,
 ) -> tuple[str, str] | None:
+    """Send the decision's audit span, when there is a sender. Never raises: the people's
+    principal is made, and the span encoded, inside the one guard."""
     if audit is None:
         return None
     try:
         return audit.record(
-            agent=agent, host=host, tool=tool, arguments=arguments, principal=principal, refused=refused
+            agent=agent, host=host, tool=tool, arguments=arguments, principal=principal(people), refused=refused
         )
     except Exception as exc:  # noqa: BLE001 - the audit never changes a decision
         log.warning("audit: the decision's span was not sent (%s)", type(exc).__name__)
@@ -229,6 +234,14 @@ def _undecided(interaction_id: str, reason: str, labels: tuple[str, ...] = ()) -
     )
 
 
+def _failed(interaction_id: str, what: str, exc: Exception, labels: tuple[str, ...] = ()) -> Decision:
+    """:data:`UNDECIDED` because *what* failed with *exc*, logged with the exception's
+    type (never its message, which may quote the call's data). Whatever the error, also
+    a programming error, the call is refused, never allowed."""
+    log.warning("decide: %s (%s)", what, type(exc).__name__)
+    return _undecided(interaction_id, f"{what} ({type(exc).__name__})", labels)
+
+
 def _decided(
     verdict: Verdict,
     *,
@@ -241,19 +254,34 @@ def _decided(
     interaction_id: str,
     payload_hash: str | None,
 ) -> Decision:
-    labels = labels_of(verdict)
+    try:
+        labels = labels_of(verdict)
+    except Exception as exc:  # noqa: BLE001 - a verdict that cannot be read is no reason to allow
+        return _failed(interaction_id, "the verdict's labels could not be read", exc)
     try:
         resolved = _catalogue(catalogue)
     except Exception as exc:  # noqa: BLE001 - a destination not known is no reason to allow
-        log.warning("decide: the destination catalogue could not be read (%s)", type(exc).__name__)
-        return _undecided(interaction_id, f"the destination catalogue could not be read ({type(exc).__name__})", labels)
-    opa_input = request_input(
-        verdict, host=host, agent=agent, people=people, catalogue=resolved, payload_hash=payload_hash
-    )
+        return _failed(interaction_id, "the destination catalogue could not be read", exc, labels)
+    try:
+        opa_input = request_input(
+            verdict, host=host, agent=agent, people=people, catalogue=resolved, payload_hash=payload_hash
+        )
+    except Exception as exc:  # noqa: BLE001 - an input that cannot be built is no reason to allow
+        return _failed(interaction_id, "OPA's input could not be built", exc, labels)
     try:
         answer = opa.evaluate(interaction_id=interaction_id, opa_input=opa_input)
     except OpaError as exc:
         return _undecided(interaction_id, f"no decision from OPA ({type(exc).__name__}: {exc})", labels)
+    except Exception as exc:  # noqa: BLE001 - e.g. a value JSON cannot encode, or an invalid URL
+        return _failed(interaction_id, "no decision from OPA", exc, labels)
+    try:
+        return _answered(answer, policy=policy, labels=labels, interaction_id=interaction_id)
+    except Exception as exc:  # noqa: BLE001 - a decision that cannot be said is no reason to allow
+        return _failed(interaction_id, "OPA's decision could not be mapped to its sentences", exc, labels)
+
+
+def _answered(answer: Any, *, policy: ComposedPolicy, labels: tuple[str, ...], interaction_id: str) -> Decision:
+    """OPA's *answer* as a :class:`Decision`: its fired rules' sentences, and the caller's verdict."""
     sentences = tuple(policy.sentences(answer.triggered_rules))
     said = caller_verdict(answer.enforcement_type, list(sentences))
     if said["verdict"] == "undecided":
@@ -279,6 +307,21 @@ def _decided(
     )
 
 
+def _read_people(people: People | None, interaction_id: str) -> Persons | Decision:
+    """*people* read once (:func:`sentry.people.persons`), or the :data:`UNDECIDED`
+    decision for people of the wrong shape (a single person or mapping, a string, roles
+    that are not a list of strings)."""
+    try:
+        return persons(people)
+    except Exception as exc:  # noqa: BLE001 - people that cannot be read are no reason to allow
+        return _failed(interaction_id, "the people could not be read", exc)
+
+
+def _with_audit(decision: Decision, audit: AuditSender | None, *, people: Persons, **call: Any) -> Decision:
+    ids = _audit(audit, people=people, refused=not decision.allowed, **call)
+    return dataclasses.replace(decision, audit=ids) if ids else decision
+
+
 def decide_classified(
     verdict: Verdict,
     *,
@@ -297,28 +340,25 @@ def decide_classified(
     """:func:`decide` for arguments already classified: *verdict* is their
     :class:`~sentry.classification.Verdict`. *arguments* are only for the audit span."""
     interaction_id = interaction_id or uuid.uuid4().hex
-    everyone = persons(people)
-    decision = _decided(
-        verdict,
-        host=host,
-        agent=agent,
-        people=everyone,
-        policy=policy,
-        catalogue=catalogue,
-        opa=opa,
-        interaction_id=interaction_id,
-        payload_hash=payload_hash,
-    )
-    ids = _audit(
-        audit,
-        agent=agent,
-        host=host,
-        tool=tool,
-        arguments=arguments,
-        principal=principal(everyone),
-        refused=not decision.allowed,
-    )
-    return dataclasses.replace(decision, audit=ids) if ids else decision
+    call = {"agent": agent, "host": host, "tool": tool, "arguments": arguments}
+    everyone = _read_people(people, interaction_id)
+    if isinstance(everyone, Decision):
+        return _with_audit(everyone, audit, people=Persons(), **call)
+    try:
+        decision = _decided(
+            verdict,
+            host=host,
+            agent=agent,
+            people=everyone,
+            policy=policy,
+            catalogue=catalogue,
+            opa=opa,
+            interaction_id=interaction_id,
+            payload_hash=payload_hash,
+        )
+    except Exception as exc:  # noqa: BLE001 - the last guard: whatever failed, the call is refused
+        decision = _failed(interaction_id, "the call could not be decided", exc)
+    return _with_audit(decision, audit, people=everyone, **call)
 
 
 def decide(
@@ -355,21 +395,22 @@ def decide(
     - *tool*: the tool's name, for the audit span (``mcp.tool``) only.
     """
     interaction_id = interaction_id or uuid.uuid4().hex
+    call = {"agent": agent, "host": host, "tool": tool, "arguments": arguments}
+    everyone = _read_people(people, interaction_id)
+    if isinstance(everyone, Decision):
+        return _with_audit(everyone, audit, people=Persons(), **call)
     try:
         payload_hash = _content_hash(arguments)
         verdict = classify(payload_hash, arguments, detector)
     except Exception as exc:  # noqa: BLE001 - a call that cannot be classified is not allowed
-        log.warning("decide: the arguments could not be classified (%s)", type(exc).__name__)
-        decision = _undecided(interaction_id, f"the arguments could not be classified ({type(exc).__name__})")
-        ids = _audit(
-            audit, agent=agent, host=host, tool=tool, arguments=arguments, principal=principal(people), refused=True
+        return _with_audit(
+            _failed(interaction_id, "the arguments could not be classified", exc), audit, people=everyone, **call
         )
-        return dataclasses.replace(decision, audit=ids) if ids else decision
     return decide_classified(
         verdict,
         host=host,
         agent=agent,
-        people=people,
+        people=everyone,
         policy=policy,
         catalogue=catalogue,
         opa=opa,

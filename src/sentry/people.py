@@ -103,10 +103,22 @@ def persons(people: People | None) -> Persons:
     with no username is kept (as ``""``), so the roles they lack still count: an
     exception is never met because a person without a name was left out. People none of
     whom has a username are nobody, as a span whose ``lineage.principal.sub`` is blank is
-    to dg."""
+    to dg.
+
+    People of the wrong shape are refused with a :class:`TypeError`: a single
+    :class:`Person` or mapping, a string, anything that is not an iterable of persons
+    (each checked by :meth:`Person.of`). :func:`sentry.decide.decide` answers them
+    undecided."""
     if isinstance(people, Persons):
         return people
-    given = [Person.of(p) for p in people or ()]
+    if people is None:
+        people = ()
+    if isinstance(people, (str, bytes, Mapping, Person)) or not isinstance(people, Iterable):
+        raise TypeError(
+            f"people are a list of persons (each a Person or a {{'username', 'roles'}} mapping), "
+            f"not a single {type(people).__name__}"
+        )
+    given = [Person.of(p) for p in people]
     if not any(p.username for p in given):
         return Persons()
     roles: dict[str, set[str]] = {}
