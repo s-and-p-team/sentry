@@ -515,3 +515,68 @@ def test_one_contractor_cancels_an_allow_unless_contractor_ahead_of_a_block(opa,
     decision = opa.decide({"flows": {"request": {"event_type": "external_sharing", **_several(EMPLOYEE)}}})
     assert decision.triggered_rules == ["ALLOW-SHARING", "BLOCK-SHARING"]
     assert decision.enforcement_type == ("allow" if mode == "first_fires" else "block")
+
+
+# --- an exception for agents, read the stricter way for what the rule asks for ---------------
+
+SUPPORT, REVIEW = {"agent_name": "support-bot"}, {"agent_name": "review-bot"}
+_AGENT_CASES = [
+    ({"processing_agents": [SUPPORT]}, "support"),
+    ({"processing_agents": [REVIEW]}, "review"),
+    ({"processing_agents": [SUPPORT, REVIEW]}, "mixed"),
+    ({"processing_agents": [SUPPORT, {"agent_name": "support-bot-2"}]}, "supports"),
+    ({"processing_agents": []}, "an-empty-list"),
+    ({}, "no-agent"),
+]
+_LISTED = ["support-bot", "support-bot-2"]
+
+
+@pytest.mark.parametrize("mode", ["first_fires", "most_restrictive"])
+@pytest.mark.parametrize(("agents", "who"), _AGENT_CASES, ids=[who for _, who in _AGENT_CASES])
+def test_a_permissive_rules_exception_is_met_when_any_agent_is_listed(opa, mode, agents, who):
+    """ "Allow unless the support agent": the support agent among the agents cancels it, and
+    no agent cancels it too, so it never fails open."""
+    _two_rule_policy(
+        opa,
+        mode=mode,
+        first=("ALLOW-SHARING", "allow", {"event_type": "external_sharing", "unless": {"processing_agents": _LISTED}}),
+        second=("NEVER", "block", {"event_type": "never_sent"}),
+    )
+    fires = who == "review"
+    assert _fired(opa, {"event_type": "external_sharing", **agents}) == (
+        ["ALLOW-SHARING"] if fires else [FALLBACK_RULE_ID]
+    )
+
+
+@pytest.mark.parametrize("mode", ["first_fires", "most_restrictive"])
+@pytest.mark.parametrize(("agents", "who"), _AGENT_CASES, ids=[who for _, who in _AGENT_CASES])
+def test_a_restrictive_rules_exception_is_met_only_when_every_agent_is_listed(opa, mode, agents, who):
+    """ "Block unless the support agent": met only when every agent is listed; no agent does
+    not meet it, so the block applies."""
+    _two_rule_policy(
+        opa,
+        mode=mode,
+        first=("BLOCK-SHARING", "block", {"event_type": "external_sharing", "unless": {"processing_agents": _LISTED}}),
+        second=("NEVER", "allow", {"event_type": "never_sent"}),
+    )
+    met = who in ("support", "supports")
+    assert _fired(opa, {"event_type": "external_sharing", **agents}) == (
+        [FALLBACK_RULE_ID] if met else ["BLOCK-SHARING"]
+    )
+
+
+@pytest.mark.parametrize("mode", ["first_fires", "most_restrictive"])
+def test_the_support_agent_among_the_agents_cancels_an_allow_ahead_of_a_block(opa, mode):
+    _two_rule_policy(
+        opa,
+        mode=mode,
+        first=("ALLOW-SHARING", "allow", {"event_type": "external_sharing", "unless": {"processing_agents": _LISTED}}),
+        second=("BLOCK-SHARING", "block", {"event_type": "external_sharing"}),
+    )
+    decision = opa.decide(
+        {"flows": {"request": {"event_type": "external_sharing", "processing_agents": [SUPPORT, REVIEW]}}}
+    )
+    assert decision.triggered_rules == ["BLOCK-SHARING"] and decision.enforcement_type == "block"
+    decision = opa.decide({"flows": {"request": {"event_type": "external_sharing", "processing_agents": [REVIEW]}}})
+    assert decision.triggered_rules == ["ALLOW-SHARING", "BLOCK-SHARING"]
+    assert decision.enforcement_type == ("allow" if mode == "first_fires" else "block")

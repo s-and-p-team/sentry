@@ -332,9 +332,9 @@ def _accessing_user_clause(
       matches only when **every** person has them, so an allow for employees cannot fire
       for a contractor beside one, and win under ``first_fires``.
 
-    An exception for roles (:func:`_unless_block`) is read the stricter way too: met
-    when every person holds a role for a restrictive rule, when any person does for a
-    permissive one."""
+    An exception (:func:`_unless_block`, for roles or agents) is read the stricter way
+    too: met when every person holds a role (every agent is listed) for a restrictive
+    rule, when any one does for a permissive one."""
     _check_supported_fields(rule_id, user, {"username", "user_roles"}, path="accessing_user")
     # user_roles are each person's realm roles, as the gate validated them
     # (lineage.principal.roles); [] when the call names none.
@@ -392,8 +392,11 @@ def _unless_block(rule_id: str, unless: dict[str, Any], index: int, *, permissiv
     - ``accessing_user_roles``, for a **permissive** rule: **any** person holds one of the
       roles, so one contractor cancels "allow unless contractor". A flow naming nobody
       meets it: who is behind the call is not known, and the permission does not apply;
-    - ``processing_agents``: every processing agent the flow names is listed; a flow
-      naming no agent does not meet it."""
+    - ``processing_agents``, for a **restrictive** rule: **every** processing agent the
+      flow names is listed; a flow naming no agent does not meet it, so the rule applies;
+    - ``processing_agents``, for a **permissive** rule: **any** processing agent is
+      listed, so "allow unless the support agent" does not allow when the support agent
+      is among them; a flow naming no agent meets it, and the permission does not apply."""
     _check_supported_fields(
         rule_id,
         unless,
@@ -418,12 +421,17 @@ def _unless_block(rule_id: str, unless: dict[str, Any], index: int, *, permissiv
             )
     if unless.get("processing_agents"):
         agents = _lit(unless["processing_agents"])
-        blocks.append(
-            f"{name}(flow) if {{\n"
-            f"    count(flow.processing_agents) > 0\n"
-            f"    every a in flow.processing_agents {{ a.agent_name in {agents} }}\n"
-            f"}}"
-        )
+        if permissive:
+            named = 'object.get(flow, "processing_agents", [])'
+            blocks.append(f"{name}(flow) if {{\n    count({named}) == 0\n}}")
+            blocks.append(f"{name}(flow) if {{\n    some a in {named}\n    a.agent_name in {agents}\n}}")
+        else:
+            blocks.append(
+                f"{name}(flow) if {{\n"
+                f"    count(flow.processing_agents) > 0\n"
+                f"    every a in flow.processing_agents {{ a.agent_name in {agents} }}\n"
+                f"}}"
+            )
     return "\n\n".join(blocks)
 
 

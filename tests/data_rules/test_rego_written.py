@@ -137,6 +137,33 @@ def test_a_restrictive_or_unknown_rules_exception_for_roles_is_met_only_when_eve
     assert "count(people) == 0" not in rego and "some p in people" not in rego
 
 
+@pytest.mark.parametrize("enforcement", ["allow", "log_only", "audit", "notify", "warn"])
+def test_a_permissive_rules_exception_for_agents_is_met_when_any_agent_is_listed_or_none_is_named(
+    enforcement,
+) -> None:
+    rule = _written(unless={"processing_agents": ["support-bot"]})
+    rule["rule_decision"] = {**rule["rule_decision"], "enforcement_type": enforcement}
+    rego = _compile(rule)
+    named = 'object.get(flow, "processing_agents", [])'
+    assert f"_unless_0(flow) if {{\n    count({named}) == 0\n}}" in rego
+    assert f'_unless_0(flow) if {{\n    some a in {named}\n    a.agent_name in ["support-bot"]\n}}' in rego
+    assert "every a in flow.processing_agents" not in rego
+
+
+@pytest.mark.parametrize("enforcement", ["block", "mask", "require_approval", "quarantine", "new", None])
+def test_a_restrictive_or_unknown_rules_exception_for_agents_is_met_only_when_every_agent_is_listed(
+    enforcement,
+) -> None:
+    rule = _written(unless={"processing_agents": ["support-bot"]})
+    rule["rule_decision"] = {**rule["rule_decision"], "enforcement_type": enforcement}
+    rego = _compile(rule)
+    assert (
+        "_unless_0(flow) if {\n    count(flow.processing_agents) > 0\n"
+        '    every a in flow.processing_agents { a.agent_name in ["support-bot"] }\n}'
+    ) in rego
+    assert "some a in" not in rego
+
+
 @pytest.mark.parametrize("unless", [{"agents": ["a"]}])
 def test_an_unknown_exception_part_is_refused(unless) -> None:
     with pytest.raises(NotImplementedError, match="unless.agents"):
