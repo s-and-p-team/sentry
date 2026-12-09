@@ -1,0 +1,83 @@
+# CI: lint and the offline lane on every push and pull request; the marked lanes
+# (opa, postgres, llm) on demand (Actions -> CI -> Run workflow).
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      markers:
+        description: "pytest -m expression for the marked lanes"
+        required: true
+        default: "opa or postgres or llm"
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: lint
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e  # v10.3.2
+
+      - name: Lint with ruff
+        # Rule selection is in pyproject.toml [tool.ruff]; same pin as aiac.
+        run: |
+          uvx ruff@0.14.8 check .
+          uvx ruff@0.14.8 format --check .
+
+  offline:
+    name: offline lane (Python ${{ matrix.python-version }})
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.11 is the floor (dg's images); 3.13 is what development uses.
+        python-version: ["3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e  # v10.3.2
+
+      - name: Install sentry with its test extra
+        run: uv sync --frozen --extra test --python ${{ matrix.python-version }}
+
+      - name: Run the offline lane and the import guard
+        # pyproject addopts deselect llm, opa and postgres, so a bare pytest is the offline lane.
+        run: uv run --frozen pytest
+
+  marked:
+    name: marked lanes (${{ inputs.markers }})
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      # The llm lane skips cleanly when these secrets are not configured.
+      LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
+      LLM_MODEL: ${{ secrets.LLM_MODEL }}
+      LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e  # v10.3.2
+
+      - name: Install sentry with its test extra
+        run: uv sync --frozen --extra test --python 3.13
+
+      - name: Run the marked lanes
+        # The runner's docker answers on /var/run/docker.sock, where the opa and
+        # postgres fixtures look after DOCKER_HOST.
+        env:
+          MARKERS: ${{ inputs.markers }}
+        run: uv run --frozen pytest -m "$MARKERS"

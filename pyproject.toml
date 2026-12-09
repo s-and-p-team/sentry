@@ -1,0 +1,65 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "sentry"
+version = "0.1.0"
+description = "The platform-free core of Sentry: aiac (automated access control management) and dg (data governance)."
+readme = "README.md"
+# 3.11 is the floor: dg's images (Containerfile, Containerfile.classification) run
+# python:3.11, and aiac (>=3.12) sits above it. Code here must stay 3.11-compatible.
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+# Base dependencies stay minimal: `import sentry` must work, and pull in nothing
+# platform-specific, on a bare install. Later slices add only what the core itself
+# needs (for example jsonschema for the rule schema).
+dependencies = []
+
+[project.optional-dependencies]
+# The extras are declared now so integrations can name them; later slices fill them.
+# NER model detector (#8): torch (CPU build) + transformers.
+classifier = []
+# Keycloak realm-roles adapter, sentry.idp.keycloak (#7).
+keycloak = []
+# Postgres rule and destination stores, sentry.store.postgres (#11): psycopg.
+postgres = []
+# LLM client for the policy split and the rules builder (#4).
+llm = []
+# Test tooling. testcontainers is imported only by the opa/postgres fixtures, lazily.
+test = [
+    "pytest>=8.3",
+    "testcontainers>=4.15",
+]
+
+[tool.hatch.build.targets.wheel]
+# Every file under src/sentry/ that git tracks ships in the wheel, so package data
+# (src/sentry/data/: the rule schema, the entity table, the shipped catalogue,
+# generic_policy.md) needs no extra configuration.
+packages = ["src/sentry"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src/sentry", "tests", "README.md"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+force-exclude = true
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# Selection is marker-only. A bare `pytest` is the offline lane: the default `-m`
+# deselects every lane that needs a service. A command-line `-m` overrides it
+# (the last `-m` wins): `-m opa`, `-m postgres`, `-m llm`.
+addopts = ["-ra", "--strict-markers", "-m", "not llm and not opa and not postgres"]
+markers = [
+    "llm: calls a real LLM endpoint; skips unless LLM_BASE_URL, LLM_MODEL and LLM_API_KEY are set (-m llm)",
+    "opa: needs a real OPA container (podman or docker); skips when no container runtime is reachable (-m opa)",
+    "postgres: needs a real Postgres container (podman or docker); skips when no container runtime is reachable (-m postgres)",
+]
+filterwarnings = [
+    "ignore::DeprecationWarning:testcontainers.*",
+]
