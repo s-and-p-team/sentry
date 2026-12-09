@@ -9,10 +9,14 @@ between hops, :class:`sentry.data_rules.labels.Inherited`) and the destination c
 (:class:`sentry.data_rules.destinations.Catalogue`), and hands them to
 :func:`build_opa_input`; dg's ``evidence.py`` and ``compute.py`` are such callers.
 
-Severity ranking reuses :data:`sentry.severity.RISK_LEVEL_ORDER`/``ENFORCEMENT_ORDER``:
-same most-severe-first tuples, same "unranked values sort last, never raise" convention
-(:func:`severity_max`). The tier comparison (:func:`stricter`, :func:`strictest`) ranks
-an unranked enforcement type with ``allow`` instead, so neither replaces the other.
+Severity ranking reuses :data:`sentry.severity.RISK_LEVEL_ORDER`/``ENFORCEMENT_ORDER``,
+most severe first, and fails closed, never raising: an enforcement type the order does
+not rank is restrictive (:data:`sentry.severity.UNKNOWN_ENFORCEMENT_RANK`, after
+``escalate`` and before ``notify``), in :func:`severity_max`, :func:`stricter` and
+:func:`strictest` alike, as in the compiled Rego and its oracle; an unknown risk level is
+as severe as ``critical`` (:func:`severity_max`). Where a value is a decision's
+(:func:`stricter`, :func:`strictest`), ``None`` is an unknown type; in a roll-up
+(:func:`severity_max`) it is no value, and never wins.
 """
 
 from __future__ import annotations
@@ -27,7 +31,14 @@ from typing import Any, Final
 from sentry.classification.verdict import Verdict
 from sentry.data_rules import destinations, labels
 from sentry.people import People, persons, principal
-from sentry.severity import ENFORCEMENT_ORDER, ENFORCEMENT_RANK, RISK_LEVEL_ORDER, rank_map
+from sentry.severity import (
+    ENFORCEMENT_ORDER,
+    ENFORCEMENT_RANK,
+    RISK_LEVEL_ORDER,
+    RISK_LEVEL_RANK,
+    UNKNOWN_ENFORCEMENT_RANK,
+    rank_map,
+)
 
 __all__ = [
     "RISK_LEVEL_ORDER",
@@ -112,34 +123,49 @@ class PolicyDecision:
     policy_version: str | None
 
 
+#: The rank :func:`severity_max` gives a risk level :data:`RISK_LEVEL_ORDER` does not rank:
+#: as severe as ``critical`` (0), after it only so a known critical is kept on the tie.
+UNKNOWN_RISK_LEVEL_RANK: Final[float] = 0.5
+
+
+def _severity_rank(value: Any, order: tuple[str, ...], ranks: dict[str, int]) -> float:
+    """*value*'s rank on *order* for :func:`severity_max`, failing closed. ``None`` is no
+    value: after everything. Otherwise a value the order does not rank is, on
+    :data:`ENFORCEMENT_ORDER`, restrictive (:data:`UNKNOWN_ENFORCEMENT_RANK`); on
+    :data:`RISK_LEVEL_ORDER`, as severe as ``critical`` (:data:`UNKNOWN_RISK_LEVEL_RANK`);
+    on an order of the caller's own, after every ranked value (no meaning to fail closed to)."""
+    if value is None:
+        return len(order) + 1
+    rank = ranks.get(value) if isinstance(value, str) else None
+    if rank is not None:
+        return rank
+    if ranks is ENFORCEMENT_RANK:
+        return UNKNOWN_ENFORCEMENT_RANK
+    if ranks is RISK_LEVEL_RANK:
+        return UNKNOWN_RISK_LEVEL_RANK
+    return len(order)
+
+
 def severity_max(a: Any, b: Any, *, order: tuple[str, ...]) -> Any:
-    """The more severe of two values per *order* (most-severe-first).
-
-    A value absent from *order* (including ``None``) ranks after every
-    value present in *order* (``ranks.get(value, len(order))``) — mirroring
-    :func:`sentry.data_rules.catalog.list_rules`, which sorts an unranked value
-    after every ranked one, so a novel or missing
-    OPA-sourced value never raises here either. When both values are equally
-    (un)ranked, returns *a*.
-    """
+    """The more severe of two values per *order* (most-severe-first), failing closed
+    (:func:`_severity_rank`): an unknown enforcement type is restrictive, beating every
+    permissive type; an unknown risk level beats every level but ``critical``; ``None``
+    is no value and never wins. Never raises. When both rank the same, returns *a*."""
     ranks = rank_map(order)  # built once per order, never per call
-    rank_a = ranks.get(a, len(order))
-    rank_b = ranks.get(b, len(order))
-    return a if rank_a <= rank_b else b
+    return a if _severity_rank(a, order, ranks) <= _severity_rank(b, order, ranks) else b
 
 
-_ENFORCEMENT_RANK: Final[dict[str, int]] = ENFORCEMENT_RANK
-
-
-def _enforcement_rank(enforcement_type: str | None) -> int:
-    """Lower is stricter; an unranked value (or ``None``) ranks with ``allow``, the last ranked
-    value: neither is stricter than the other, and every other ranked value is stricter than both."""
-    return _ENFORCEMENT_RANK.get(enforcement_type, _ENFORCEMENT_RANK["allow"])
+def _enforcement_rank(enforcement_type: str | None) -> float:
+    """Lower is stricter. An enforcement type :data:`ENFORCEMENT_ORDER` does not rank, or
+    ``None`` (a decision with none), is restrictive: :data:`UNKNOWN_ENFORCEMENT_RANK`,
+    stricter than every permissive type and less strict than every restrictive one."""
+    rank = ENFORCEMENT_RANK.get(enforcement_type) if isinstance(enforcement_type, str) else None
+    return UNKNOWN_ENFORCEMENT_RANK if rank is None else rank
 
 
 def stricter(a: str | None, b: str | None) -> bool:
     """Whether enforcement *a* is strictly stricter than *b* on :data:`ENFORCEMENT_ORDER`
-    (an unranked value or ``None`` ranks with ``allow``)."""
+    (an unknown type or ``None`` is restrictive: :func:`_enforcement_rank`)."""
     return _enforcement_rank(a) < _enforcement_rank(b)
 
 
@@ -152,9 +178,9 @@ def strictest(decisions: list[PolicyDecision]) -> tuple[PolicyDecision, int]:
     The strictest on :data:`ENFORCEMENT_ORDER` wins; among equally strict decisions
     the highest tier's, so the record carries the full evidence's decision and rules
     whenever no lower tier was stricter. An enforcement type the order does not rank,
-    or none, ranks with ``allow``: a lower tier's allow never replaces it, a lower
-    tier's block or redact does. A block is decided at the first tier that blocks; any
-    other decision at the highest tier asked."""
+    or none, is restrictive (:func:`_enforcement_rank`): no tier's permissive decision
+    (allow, warn, ...) replaces it, a tier's block, redact or escalate does. A block is
+    decided at the first tier that blocks; any other decision at the highest tier asked."""
     best = min(range(len(decisions)), key=lambda k: (_enforcement_rank(decisions[k].enforcement_type), -k))
     if decisions[best].enforcement_type == "block":
         return decisions[best], next(k for k, d in enumerate(decisions) if d.enforcement_type == "block")

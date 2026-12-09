@@ -133,7 +133,9 @@ def aggregate_trace_risk(
     *risk_level_mode*/*enforcement_type_mode* (default: :data:`DEFAULT_MODE`). Today
     the only implemented mode for either param is ``"severity_max"`` — the
     highest/strictest value across *records*, via :func:`severity_max`, so an
-    unranked or missing value never raises. An empty *records* list (a trace
+    unranked or missing value never raises, and an unknown one fails closed (an
+    unknown enforcement type is restrictive, an unknown risk level as severe as
+    ``critical``). An empty *records* list (a trace
     with no interaction risk yet) rolls up to ``risk_level="none"``/no
     enforcement — the least-severe value, not an error.
 

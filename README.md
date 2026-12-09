@@ -549,6 +549,9 @@ flow["flows"]["request"]   # data_items, data_sources, data_destinations, event_
   to `opa_input.schema.json`. The catalogue is a required parameter; nothing reads a
   database. Also here: `AnchorFacts`, `LegEvidence`, `PolicyDecision`, `fingerprint` (the
   evidence digest dg caches decisions on), `strictest`, `classification_summary`.
+  `stricter`, `strictest` and `severity_max` fail closed: an enforcement type
+  `ENFORCEMENT_ORDER` does not rank (or none, for a decision) is restrictive, beaten only by a
+  restrictive type; `severity_max` ranks an unknown risk level as severe as `critical`.
 - Who the flow is for: the anchor's one principal (`AnchorFacts.principal_sub` and
   `principal_roles`, dg's span), as the flow's `accessing_user`; or `people=` (a list of
   `sentry.people.Person` or `{"username", "roles"}`, `roles` a list or a tuple of strings;

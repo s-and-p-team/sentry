@@ -94,10 +94,18 @@ def test_dg_008_dual_severity_scenario_reports_highest_across_trace():
     assert result.trace_enforcement_type == "block"
 
 
-def test_unranked_risk_level_never_raises_and_sorts_last():
+def test_an_unknown_risk_level_never_raises_and_fails_closed():
+    """Review round 5: an unknown risk level is as severe as critical (a known critical is
+    kept), and an unknown enforcement type is restrictive: neither is rolled up under a
+    known low or allow."""
     records = [_record(risk_level="low"), _record(risk_level="totally-unknown")]
-    result = trace.aggregate_trace_risk(records)
-    assert result.trace_risk_level == "low"
+    assert trace.aggregate_trace_risk(records).trace_risk_level == "totally-unknown"
+    records = [_record(risk_level="totally-unknown"), _record(risk_level="critical")]
+    assert trace.aggregate_trace_risk(records).trace_risk_level == "critical"
+    records = [_record(enforcement_type="teleport"), _record(enforcement_type="allow")]
+    assert trace.aggregate_trace_risk(records).trace_enforcement_type == "teleport"
+    records = [_record(enforcement_type="teleport"), _record(enforcement_type="block")]
+    assert trace.aggregate_trace_risk(records).trace_enforcement_type == "block"
 
 
 # --- aggregate_trace_risk: mode selection --------------------------------------

@@ -86,20 +86,39 @@ def test_severity_max_equal_values_returns_that_value():
     assert opa_input.severity_max("high", "high", order=opa_input.RISK_LEVEL_ORDER) == "high"
 
 
-def test_severity_max_unranked_value_sorts_after_every_ranked_value():
-    """A value absent from the order tuple (e.g. a novel OPA-sourced string)
-    must never raise — it sorts as least severe, per the catalog's existing
-    ``ranks.get(value, len(order))`` convention."""
-    assert opa_input.severity_max("low", "totally-unknown", order=opa_input.RISK_LEVEL_ORDER) == "low"
-    assert (
-        opa_input.severity_max("totally-unknown", "totally-unknown", order=opa_input.RISK_LEVEL_ORDER)
-        == "totally-unknown"
-    )
+def test_severity_max_an_unknown_risk_level_is_as_severe_as_critical():
+    """Review round 5: a risk level the order does not rank (a novel OPA-sourced string)
+    used to rank least severe, so any known level beat it. It now fails closed: as severe
+    as critical (a known critical is kept on the tie), never raising."""
+    order = opa_input.RISK_LEVEL_ORDER
+    for known in ("high", "medium", "low", "none", "unknown"):
+        assert opa_input.severity_max(known, "totally-unknown", order=order) == "totally-unknown", known
+        assert opa_input.severity_max("totally-unknown", known, order=order) == "totally-unknown", known
+    assert opa_input.severity_max("critical", "totally-unknown", order=order) == "critical"
+    assert opa_input.severity_max("totally-unknown", "critical", order=order) == "critical"
+    assert opa_input.severity_max("totally-unknown", "totally-unknown", order=order) == "totally-unknown"
 
 
-def test_severity_max_none_is_treated_as_unranked():
-    assert opa_input.severity_max("low", None, order=opa_input.RISK_LEVEL_ORDER) == "low"
+def test_severity_max_an_unknown_enforcement_type_is_restrictive():
+    order = opa_input.ENFORCEMENT_ORDER
+    for permissive in ("notify", "warn", "log_only", "audit", "allow"):
+        assert opa_input.severity_max(permissive, "teleport", order=order) == "teleport", permissive
+        assert opa_input.severity_max("teleport", permissive, order=order) == "teleport", permissive
+    for restrictive in ("block", "redact", "escalate"):
+        assert opa_input.severity_max("teleport", restrictive, order=order) == restrictive, restrictive
+
+
+def test_severity_max_none_is_no_value_and_never_wins():
+    """None is the absence of a value (a roll-up's start): every value beats it."""
+    for order, value in ((opa_input.RISK_LEVEL_ORDER, "none"), (opa_input.ENFORCEMENT_ORDER, "allow")):
+        assert opa_input.severity_max(value, None, order=order) == value
+        assert opa_input.severity_max(None, value, order=order) == value
+        assert opa_input.severity_max(None, "novel", order=order) == "novel"
     assert opa_input.severity_max(None, None, order=opa_input.RISK_LEVEL_ORDER) is None
+
+
+def test_severity_max_an_order_of_ones_own_ranks_an_unranked_value_last():
+    assert opa_input.severity_max("b", "zzz", order=("a", "b")) == "b"
 
 
 def test_severity_max_works_for_enforcement_order_too():

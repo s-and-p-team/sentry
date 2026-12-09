@@ -158,7 +158,8 @@ def _parse_decision(body: Any) -> OpaDecision:
     (at most 256 characters), or the database write would fail the same
     way. Values are not checked against a vocabulary: ``risk_level`` /
     ``enforcement_type`` are open, policy-owned text (migration 0017), and
-    the engine ranks an unknown value last. ``confidence`` may arrive as an
+    the engine ranks an unknown value as it fails closed (an unknown enforcement type is
+    restrictive, :mod:`sentry.data_rules.opa_input`). ``confidence`` may arrive as an
     integer: JSON has one number type."""
     result = body.get("result") if isinstance(body, dict) else None
     if not isinstance(result, dict):

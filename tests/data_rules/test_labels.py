@@ -352,11 +352,15 @@ def _d(enforcement: str | None, rule: str = "R") -> opa_input.PolicyDecision:
         (["block", "block", "block"], "block", 0),
         (["redact", "allow"], "redact", 1),  # only a block is decided early
         (["allow", "warn", "redact"], "redact", 2),
-        ([None, "allow"], "allow", 1),  # an unranked value ranks with allow: the highest tier's is carried
-        (["unknown-to-the-catalog", "allow"], "allow", 1),
+        # An unknown type, or none, is restrictive (UNKNOWN_ENFORCEMENT_RANK): a later
+        # permissive tier never replaces it; a restrictive one does (review round 5).
+        ([None, "allow"], None, 1),
+        (["unknown-to-the-catalog", "allow"], "unknown-to-the-catalog", 1),
+        (["unknown-to-the-catalog", "warn", "notify"], "unknown-to-the-catalog", 2),
         (["allow", None], None, 1),
         (["allow", "unknown-to-the-catalog"], "unknown-to-the-catalog", 1),
         (["redact", None], "redact", 1),
+        ([None, "escalate"], "escalate", 1),
         (["block", "unknown-to-the-catalog"], "block", 0),
     ],
 )
@@ -385,11 +389,16 @@ def test_stricter_follows_the_catalog_order() -> None:
         opa_input.stricter("block", "allow") and opa_input.stricter("redact", None) and opa_input.stricter("block", "x")
     )
     assert not opa_input.stricter("allow", "block") and not opa_input.stricter("block", "block")
-    assert (
-        not opa_input.stricter("allow", None)
-        and not opa_input.stricter(None, "allow")
-        and not opa_input.stricter("x", "allow")
-    )
+    # An unknown type, or none, is restrictive: stricter than every permissive type, less
+    # strict than every restrictive one, and as strict as another unknown.
+    from sentry.severity import PERMISSIVE_ENFORCEMENT, RESTRICTIVE_ENFORCEMENT
+
+    for unknown in (None, "x", ""):
+        for permissive in PERMISSIVE_ENFORCEMENT:
+            assert opa_input.stricter(unknown, permissive) and not opa_input.stricter(permissive, unknown)
+        for restrictive in RESTRICTIVE_ENFORCEMENT:
+            assert opa_input.stricter(restrictive, unknown) and not opa_input.stricter(unknown, restrictive)
+        assert not opa_input.stricter(unknown, "y") and not opa_input.stricter("y", unknown)
 
 
 # --- what each tier hands the policy ----------------------------------------------------------------

@@ -21,9 +21,12 @@ unknown value never breaks a sort.
 - ``PERMISSIVE_ENFORCEMENT`` (``notify`` to ``allow``): the outcomes that let it go as it is.
 
 A value in neither is unknown: a reader that must decide treats it as restrictive, never as
-permissive. Combining ranks it :data:`UNKNOWN_ENFORCEMENT_RANK`, after every restrictive type
-and before every permissive one, so a permissive rule never beats it (its rank after
-``allow``, ``len(order)``, is only for sorting).
+permissive. Combining (the Rego and its oracle) and the comparisons of
+:mod:`sentry.data_rules.opa_input` (``severity_max``, ``stricter``, ``strictest``) rank it
+:data:`UNKNOWN_ENFORCEMENT_RANK`, after every restrictive type and before every permissive
+one, so a permissive decision never beats it; ``severity_max`` ranks an unknown risk level
+as severe as ``critical``. The rank after ``allow``, ``len(order)``, is only for sorting
+(the catalogue's ``list_rules``).
 """
 
 RISK_LEVEL_ORDER: tuple[str, ...] = (
