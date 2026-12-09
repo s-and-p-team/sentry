@@ -31,7 +31,13 @@ CONFINED = {"psycopg": "sentry.store.postgres", "psycopg_pool": "sentry.store.po
 # Optional modules: they need an extra, so the core never imports them and the
 # import-time guard does not import them either. A slice that adds an optional
 # module (for example the classifier's model detector) adds it here.
-OPTIONAL_MODULES = ("sentry.idp.keycloak", "sentry.store.postgres", "sentry.llm")
+OPTIONAL_MODULES = (
+    "sentry.idp.keycloak",
+    "sentry.store.postgres",
+    "sentry.llm",
+    "sentry.rules_builder",
+    "sentry.policy_digester",
+)
 # Must not be loaded by `import sentry` plus every core module.
 NOT_AT_IMPORT_TIME = (
     "torch",
@@ -40,6 +46,7 @@ NOT_AT_IMPORT_TIME = (
     "langchain_core",
     "langchain_openai",
     "tenacity",
+    "langgraph",
     *OPTIONAL_MODULES,
     *BANNED,
     *CONFINED,
@@ -106,10 +113,16 @@ _IMPORT_CORE = """
 import importlib, json, pkgutil, sys
 optional = tuple(json.loads(sys.argv[1]))
 import sentry
-for info in pkgutil.walk_packages(sentry.__path__, "sentry."):
-    if any(info.name == o or info.name.startswith(o + ".") for o in optional):
-        continue
-    importlib.import_module(info.name)
+# A manual walk: pkgutil.walk_packages imports every package it recurses into, so it would
+# import an optional package (sentry.rules_builder) just to list its modules.
+def walk(path, prefix):
+    for info in pkgutil.iter_modules(path, prefix):
+        if any(info.name == o or info.name.startswith(o + ".") for o in optional):
+            continue
+        module = importlib.import_module(info.name)
+        if info.ispkg:
+            walk(module.__path__, info.name + ".")
+walk(sentry.__path__, "sentry.")
 print(json.dumps(sorted(sys.modules)))
 """
 

@@ -34,6 +34,12 @@ llm = [
     "langchain-openai>=1.4.1",
     "tenacity>=9.1.4",
 ]
+# The rules builder and its diagnostics, sentry.rules_builder (#6): the LLM client plus
+# langgraph for the propose/audit graph. Floor: the version aiac's uv.lock resolves.
+rules-builder = [
+    "sentry[llm]",
+    "langgraph>=1.2.10",
+]
 # Test tooling. testcontainers is imported only by the opa/postgres fixtures, lazily.
 test = [
     "pytest>=8.3",
