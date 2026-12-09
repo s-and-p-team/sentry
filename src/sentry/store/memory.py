@@ -67,9 +67,13 @@ class MemoryRuleStore:
         with self._lock:
             org, agents = replace_scope(*self._load(), new)
             composed = compose_policy(org, agents, source=self._rules_source)
+            # The copies kept are made before before_commit: once it has published, the
+            # keep is an assignment, which cannot fail, so OPA never serves a policy that
+            # is not kept.
+            kept = copy.deepcopy(org), copy.deepcopy(agents)
             if before_commit is not None:
                 before_commit(composed)
-            self._org, self._agents = copy.deepcopy(org), copy.deepcopy(agents)
+            self._org, self._agents = kept
         return composed
 
 

@@ -167,3 +167,108 @@ def test_publish_takes_a_client_or_a_base_url(opa):
     publish(rego, opa.client)
     publish(rego, opa.base_url + "/")
     assert opa.decide(flow(types=("slack",))).triggered_rules == ["DG-001"]
+
+
+# --- a commit that fails after OPA took the policy (review round 5) -----------------------
+
+
+_FAIL_AT_COMMIT = """
+CREATE FUNCTION fail_at_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN RAISE EXCEPTION 'commit refused'; END $$;
+CREATE CONSTRAINT TRIGGER fail_at_commit AFTER INSERT OR UPDATE ON written_rules
+DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION fail_at_commit();
+"""
+
+
+def _fail_commits(pool) -> None:
+    """Every later commit that wrote written_rules fails at COMMIT, after the upsert and
+    after before_commit ran: a deferred constraint trigger that raises."""
+    with pool.connection() as conn, conn.transaction():
+        conn.execute(_FAIL_AT_COMMIT)
+
+
+@pytest.mark.postgres
+def test_a_commit_that_fails_after_the_put_puts_the_stored_policy_back(postgres_pool, caplog):
+    import psycopg
+
+    from sentry.store.postgres import PostgresRuleStore
+
+    store = PostgresRuleStore(postgres_pool)
+    write_and_publish(store, write(rule()), scope_kind=ORGANISATION, opa=_mock_opa(200, []))
+    _fail_commits(postgres_pool)
+    seen: list[httpx.Request] = []
+    with caplog.at_level("WARNING", logger="sentry.store.postgres.rules"):
+        with pytest.raises(psycopg.Error, match="commit refused"):
+            write_and_publish(store, write(rule("R2"), version="v2"), scope_kind=ORGANISATION, opa=_mock_opa(200, seen))
+    puts = [r.content.decode() for r in seen]
+    assert len(puts) == 2 and "org/R2" in puts[0]
+    assert puts[1] == store.composed().rego  # the policy stored before, published again
+    assert store.stored(ORGANISATION).policy["version"] == "v1"
+    assert any("commit" in r.getMessage() for r in caplog.records if r.name == "sentry.store.postgres.rules")
+
+
+@pytest.mark.postgres
+def test_a_failed_put_back_is_logged_and_the_commit_failure_raised(postgres_pool, caplog):
+    import psycopg
+
+    from sentry.store.postgres import PostgresRuleStore
+
+    store = PostgresRuleStore(postgres_pool)
+    write_and_publish(store, write(rule()), scope_kind=ORGANISATION, opa=_mock_opa(200, []))
+    _fail_commits(postgres_pool)
+    calls: list[str] = []
+
+    def before_commit(composed):
+        calls.append(composed.rego)
+        if len(calls) > 1:
+            raise PublishFailed("OPA could not be reached")
+
+    with caplog.at_level("WARNING", logger="sentry.store.postgres.rules"):
+        with pytest.raises(psycopg.Error, match="commit refused"):
+            store.replace(write(rule("R2"), version="v2"), scope_kind=ORGANISATION, before_commit=before_commit)
+    assert len(calls) == 2
+    assert any("PublishFailed" in r.getMessage() for r in caplog.records if r.name == "sentry.store.postgres.rules")
+
+
+@pytest.mark.postgres
+@pytest.mark.opa
+def test_after_a_failed_commit_opa_serves_the_stored_policy(postgres_pool, opa):
+    from sentry.store.postgres import PostgresRuleStore
+
+    store = PostgresRuleStore(postgres_pool)
+    write_and_publish(store, write(rule()), scope_kind=ORGANISATION, opa=opa.base_url)
+    _fail_commits(postgres_pool)
+    with pytest.raises(Exception, match="commit refused"):
+        write_and_publish(
+            store,
+            write(rule("R2", data_items=[{"list_of_entities": ["SSN"]}]), version="v2"),
+            scope_kind=ORGANISATION,
+            opa=opa.base_url,
+        )
+    assert opa.decide(flow()).triggered_rules == ["org/R1"]
+    assert opa.decide(flow(entity="SSN")).triggered_rules == [FALLBACK_RULE_ID]
+
+
+def test_the_memory_store_keeps_nothing_it_cannot_copy_and_publishes_nothing(monkeypatch):
+    """The memory store's keep is an assignment: whatever can fail (the copies it keeps)
+    happens before before_commit, so OPA never takes a policy the store did not keep."""
+    from sentry.store import MemoryRuleStore, memory
+
+    store = MemoryRuleStore()
+    write_and_publish(store, write(rule()), scope_kind=ORGANISATION, opa=_mock_opa(200, []))
+    real = memory.copy.deepcopy
+    seen: list[httpx.Request] = []
+
+    def deepcopy(value, *args, **kwargs):
+        # The store's load copies are its own (one Write or a list); the keep's copy
+        # of the new organisation's write is the one that fails.
+        if getattr(value, "policy", {}).get("version") == "v2":
+            raise MemoryError("no room")
+        return real(value, *args, **kwargs)
+
+    monkeypatch.setattr(memory.copy, "deepcopy", deepcopy)
+    with pytest.raises(MemoryError):
+        write_and_publish(store, write(rule("R2"), version="v2"), scope_kind=ORGANISATION, opa=_mock_opa(200, seen))
+    monkeypatch.undo()
+    assert seen == []
+    assert store.stored(ORGANISATION).policy["version"] == "v1"

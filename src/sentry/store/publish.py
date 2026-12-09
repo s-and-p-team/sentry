@@ -6,7 +6,9 @@ These helpers join them as dg's ``written.write`` and ``publish_stored`` do:
 - :func:`write_and_publish` replaces one scope's write and PUTs the policy it composes
   to, inside the store's transaction. If OPA does not take it (unreachable, or any
   answer but 200), :class:`PublishFailed` is raised and nothing is stored; OPA keeps
-  what it had.
+  what it had. If OPA took it but the store then fails to keep it (Postgres's COMMIT),
+  the policy stored before is PUT again (best effort, logged) and the store's error
+  raised.
 - :func:`publish_stored` composes, compiles and PUTs what is stored: at start, so OPA
   serves the written rules after either side restarts.
 

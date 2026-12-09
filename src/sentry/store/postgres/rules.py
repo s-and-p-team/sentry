@@ -5,11 +5,18 @@ A replace runs in one transaction under a transaction-level advisory lock
 (:data:`LOCK_KEY`, dg's key), so two writers compose from what the other kept:
 lock, load every write, put the new one in its scope, compose and compile, upsert, run
 *before_commit*, commit. Any error rolls the transaction back.
+
+*before_commit* (OPA's PUT) runs before the COMMIT, so OPA's refusal rolls the write
+back. A COMMIT that fails after it returned would leave OPA serving a policy that is not
+stored, so *before_commit* is called once more, with the policy composed from the
+writes stored before (best effort: a failure of that call is logged), and the commit's
+error is raised.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any
 
 import psycopg
@@ -28,6 +35,8 @@ from sentry.data_rules.written import (
 from sentry.store.interfaces import BeforeCommit
 
 __all__ = ["LOCK_KEY", "PostgresRuleStore"]
+
+log = logging.getLogger(__name__)
 
 #: dg's key (``written._LOCK_KEY``), so dg and sentry writing one database serialise.
 LOCK_KEY = 394_0001
@@ -94,22 +103,52 @@ class PostgresRuleStore:
         before_commit: BeforeCommit | None = None,
     ) -> ComposedPolicy:
         new = check_write(body, scope_kind=scope_kind, agent_name=agent_name)
-        with self._pool.connection() as conn, conn.transaction():
-            conn.execute("SELECT pg_advisory_xact_lock(%s)", (LOCK_KEY,))
-            org, agents = replace_scope(*_load(conn), new)
-            composed = compose_policy(org, agents, source=self._rules_source)
-            conn.execute(
-                _UPSERT_SQL,
-                (
-                    new.scope_kind,
-                    new.agent_name,
-                    new.policy["name"],
-                    new.policy["version"],
-                    new.writer,
-                    json.dumps(new.rules),
-                    json.dumps(new.unclear),
-                ),
-            )
-            if before_commit is not None:
-                before_commit(composed)
+        with self._pool.connection() as conn:
+            # The writes stored before, once before_commit has taken the new policy: what
+            # to put back if the COMMIT then fails.
+            published: tuple[Write | None, list[Write]] | None = None
+            try:
+                with conn.transaction():
+                    conn.execute("SELECT pg_advisory_xact_lock(%s)", (LOCK_KEY,))
+                    stored = _load(conn)
+                    org, agents = replace_scope(*stored, new)
+                    composed = compose_policy(org, agents, source=self._rules_source)
+                    conn.execute(
+                        _UPSERT_SQL,
+                        (
+                            new.scope_kind,
+                            new.agent_name,
+                            new.policy["name"],
+                            new.policy["version"],
+                            new.writer,
+                            json.dumps(new.rules),
+                            json.dumps(new.unclear),
+                        ),
+                    )
+                    if before_commit is not None:
+                        before_commit(composed)
+                        published = stored
+            except BaseException as exc:
+                if published is not None and before_commit is not None:
+                    self._put_back(published, before_commit, exc)
+                raise
         return composed
+
+    def _put_back(
+        self, stored: tuple[Write | None, list[Write]], before_commit: BeforeCommit, exc: BaseException
+    ) -> None:
+        """The COMMIT failed after *before_commit* took the new policy: call it again with
+        the policy *stored* composes to, so OPA serves what is stored. Best effort: its
+        failure is logged, never raised over the commit's error."""
+        log.warning(
+            "written rules: the commit failed (%s) after the policy was published; publishing the stored policy again",
+            type(exc).__name__,
+        )
+        try:
+            before_commit(compose_policy(*stored, source=self._rules_source))
+        except Exception as again:
+            log.error(
+                "written rules: publishing the stored policy again failed (%s); "
+                "OPA may serve a policy that is not stored until it is published again",
+                type(again).__name__,
+            )

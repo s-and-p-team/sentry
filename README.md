@@ -602,7 +602,9 @@ catalogue = CachedCatalogue(dests, ttl=5, internal_patterns=["*.svc.cluster.loca
   another writer of the table) is skipped with a warning naming its scope and rule ids,
   so it is never enforced and never blocks another scope's `replace()`.
 - **Store, then publish.** `write_and_publish` passes OPA's `PUT` as `before_commit`: if OPA
-  does not take the policy, `PublishFailed` is raised and nothing is stored. It returns the
+  does not take the policy, `PublishFailed` is raised and nothing is stored. If OPA took it
+  but the COMMIT then fails, the policy stored before is published again (best effort,
+  logged) and the commit's error is raised. It returns the
   `ComposedPolicy` now served, which the decision path holds. `publish_stored` publishes
   what is stored (at start, or after OPA restarts: OPA keeps policies in memory only). `opa`
   is an `OpaClient` or a base URL. How often to publish, and whether to retry, is the
@@ -1031,6 +1033,9 @@ slice issues it names hold the detail.
   `written_rules` row that `check_write` refuses stays in the table, unenforced, until its
   scope is written again. The check is `check_write`'s, not the compiler's: a row that
   passes it but does not compile still refuses every write until it is rewritten.
+- **A failed COMMIT's re-publish is best effort.** It runs after the transaction (and its
+  lock) ended: if OPA cannot be reached, or another writer commits and publishes in
+  between, OPA may serve a policy that is not the stored one until `publish_stored` runs.
 - **The classifier's tokenizer** is fetched from the Hugging Face Hub unless it is baked
   into a cache and the offline switches are set.
 
