@@ -24,8 +24,13 @@ classifier = []
 keycloak = []
 # Postgres rule and destination stores, sentry.store.postgres (#11): psycopg.
 postgres = []
-# LLM client for the policy split and the rules builder (#4).
-llm = []
+# LLM client for the policy split and the rules builder, sentry.llm (#4). tenacity also
+# backs sentry.util.upstream's retry loop. Floors: the versions aiac's uv.lock resolves.
+llm = [
+    "langchain-core>=1.5.2",
+    "langchain-openai>=1.4.1",
+    "tenacity>=9.1.4",
+]
 # Test tooling. testcontainers is imported only by the opa/postgres fixtures, lazily.
 test = [
     "pytest>=8.3",
