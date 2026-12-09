@@ -253,3 +253,44 @@ def test_the_memory_store_refuses_a_row_the_tables_checks_refuse(monkeypatch):
             store.replace(write(rule()), scope_kind=ORGANISATION)
     composed = store.composed()
     assert composed.organisation is None and composed.agents == ()
+
+
+# --- rows stored before the write check are held to it when read (review round 5) ---------
+
+
+def _insert_row(pool, kind, agent, rules):
+    with pool.connection() as conn, conn.transaction():
+        conn.execute(
+            "INSERT INTO written_rules (scope_kind, agent_name, policy_name, policy_version, writer, rules, unclear) "
+            "VALUES (%s, %s, 'Old policy', 'v0', 'old-writer', %s::jsonb, '[]'::jsonb)",
+            (kind, agent, json.dumps(rules)),
+        )
+
+
+@pytest.mark.postgres
+def test_a_stored_row_that_fails_the_write_check_is_skipped_when_read(postgres_pool, caplog):
+    """An organisation row asking for allow (a rule from text never may) and an agent row
+    whose enforcement type does not compile, inserted directly as an earlier writer of the
+    table could have: neither is enforced, each is skipped with a warning naming its scope
+    and rule ids only, and another scope's replace still composes and keeps."""
+    from sentry.store.postgres import PostgresRuleStore
+
+    allow = rule("OLD-ALLOW", rule_decision={"enforcement_type": "allow"})
+    teleport = rule("OLD-TELEPORT", rule_decision={"enforcement_type": "teleport"})
+    _insert_row(postgres_pool, ORGANISATION, "", [allow])
+    _insert_row(postgres_pool, AGENT, "old-bot", [teleport])
+    store = PostgresRuleStore(postgres_pool)
+
+    with caplog.at_level("WARNING", logger="sentry.data_rules.written"):
+        composed = store.composed()
+    assert composed.organisation is None and composed.agents == ()
+    assert "OLD-ALLOW" not in composed.rego and "OLD-TELEPORT" not in composed.rego
+    assert store.stored(ORGANISATION) is None and store.stored(AGENT, "old-bot") is None
+    messages = [r.getMessage() for r in caplog.records if r.name == "sentry.data_rules.written"]
+    assert any("'organisation'" in m and "'OLD-ALLOW'" in m for m in messages)
+    assert any("'agent'" in m and "'old-bot'" in m and "'OLD-TELEPORT'" in m for m in messages)
+    assert not any("Email addresses" in m or "old-writer" in m for m in messages)
+
+    kept = store.replace(write(rule(), scope=agent_scope("bot")), scope_kind=AGENT, agent_name="bot")
+    assert [a.agent_name for a in kept.agents] == ["bot"]
+    assert store.stored(AGENT, "bot") is not None

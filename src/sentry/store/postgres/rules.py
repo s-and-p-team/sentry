@@ -22,6 +22,7 @@ from sentry.data_rules.written import (
     Write,
     check_write,
     compose_policy,
+    read_stored,
     replace_scope,
 )
 from sentry.store.interfaces import BeforeCommit
@@ -45,9 +46,14 @@ _UPSERT_SQL = (
 
 
 def _load(conn: psycopg.Connection[Any]) -> tuple[Write | None, list[Write]]:
+    """Every stored write, each held to the write check when read
+    (:func:`~sentry.data_rules.written.read_stored`): a row that fails it is skipped
+    with a warning, never enforced."""
     org, agents = None, []
     for kind, agent, name, version, writer, rules, unclear in conn.execute(_SELECT_SQL).fetchall():
-        w = Write(kind, agent, {"name": name, "version": version}, writer, list(rules), list(unclear))
+        w = read_stored(kind, agent, {"name": name, "version": version}, writer, rules, unclear)
+        if w is None:
+            continue
         if kind == ORGANISATION:
             org = w
         else:

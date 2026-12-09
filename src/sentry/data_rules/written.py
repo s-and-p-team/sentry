@@ -24,6 +24,7 @@ import copy
 import dataclasses
 import functools
 import json
+import logging
 import re
 from typing import Any
 
@@ -32,6 +33,8 @@ import jsonschema
 from sentry.data_rules import catalog
 from sentry.data_rules.opa import _MAX_IDENTIFIER
 from sentry.data_rules.rego import compile_policy
+
+log = logging.getLogger(__name__)
 
 __all__ = [
     "ORGANISATION",
@@ -46,6 +49,7 @@ __all__ = [
     "WriteRefused",
     "check_scope",
     "check_write",
+    "read_stored",
     "compose",
     "compile_composed",
     "ComposedPolicy",
@@ -278,6 +282,47 @@ def check_write(body: Any, *, scope_kind: str, agent_name: str = "") -> Write:
     if errors:
         raise WriteRefused(errors)
     return Write(scope_kind, agent_name, dict(policy), body["writer"], copy.deepcopy(rules), list(unclear))
+
+
+def read_stored(
+    scope_kind: Any,
+    agent_name: Any,
+    policy: Any,
+    writer: Any,
+    rules: Any,
+    unclear: Any,
+) -> Write | None:
+    """One stored write as a store reads it, held to :func:`check_write` (and so to
+    :func:`check_scope`) as if it were written today, fail closed: the :class:`Write`,
+    or ``None`` for a row the check refuses (stored before the check, or by another
+    writer of the table), with a warning naming its scope and rule ids only. A row
+    skipped is never enforced, and never blocks another scope's replace."""
+    if scope_kind == ORGANISATION:
+        scope: Any = {"kind": ORGANISATION}
+    else:
+        scope = {"kind": scope_kind, "processing_agents": [agent_name]}
+    body = {"policy": policy, "scope": scope, "writer": writer, "rules": rules, "unclear": unclear}
+    try:
+        return check_write(body, scope_kind=scope_kind, agent_name=agent_name)
+    except WriteRefused:
+        ids = [r.get("rule_id") for r in rules if isinstance(r, dict)] if isinstance(rules, list) else []
+        log.warning(
+            "written rules: stored write of scope %r agent %r (rule ids %s) fails the write check; ignored",
+            _clip(scope_kind),
+            _clip(agent_name),
+            ", ".join(repr(_clip(i)) for i in ids) or "none",
+        )
+        return None
+
+
+def _clip(value: Any, limit: int = MAX_AGENT_NAME) -> Any:
+    """*value* for a log line: a string cut to *limit* characters, anything else as it is
+    when it is a scalar, else its type's name."""
+    if isinstance(value, str):
+        return value if len(value) <= limit else value[:limit] + "..."
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    return type(value).__name__
 
 
 def compose(org: Write | None, agents: list[Write], *, source: catalog.Source = None) -> dict[str, Any]:

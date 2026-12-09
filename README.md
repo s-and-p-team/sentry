@@ -597,7 +597,10 @@ catalogue = CachedCatalogue(dests, ttl=5, internal_patterns=["*.svc.cluster.loca
 - **A rule store** (`RuleStore`): `replace(body, scope_kind=, agent_name=, before_commit=)`
   checks the write, composes and compiles the whole policy with it, runs `before_commit`
   and only then keeps it. Any error keeps nothing. `composed()` and `stored(scope_kind,
-  agent_name)` read what is kept.
+  agent_name)` read what is kept. The Postgres store holds each row it reads to the write
+  check (`written.read_stored`): a row that fails it (stored before the check, or by
+  another writer of the table) is skipped with a warning naming its scope and rule ids,
+  so it is never enforced and never blocks another scope's `replace()`.
 - **Store, then publish.** `write_and_publish` passes OPA's `PUT` as `before_commit`: if OPA
   does not take the policy, `PublishFailed` is raised and nothing is stored. It returns the
   `ComposedPolicy` now served, which the decision path holds. `publish_stored` publishes
@@ -1024,6 +1027,10 @@ slice issues it names hold the detail.
   `UNTRUSTED_EXTERNAL`, and drop a row whose pattern is too broad (`*`), with a warning
   naming its source and pattern. The rows themselves stay in the table until their writer
   rewrites them; no migration changes them.
+- **Written rules stored before the write check are skipped when read, not deleted.** A
+  `written_rules` row that `check_write` refuses stays in the table, unenforced, until its
+  scope is written again. The check is `check_write`'s, not the compiler's: a row that
+  passes it but does not compile still refuses every write until it is rewritten.
 - **The classifier's tokenizer** is fetched from the Hugging Face Hub unless it is baked
   into a cache and the offline switches are set.
 
