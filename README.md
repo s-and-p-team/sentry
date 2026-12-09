@@ -213,6 +213,7 @@ from sentry import vocabulary
 vocabulary.schema()                 # policy.schema.json (JSON Schema 2020-12), with source_text and unless
 vocabulary.entity_types()           # {"entity_types": [{tag, entity_type, category, domain, data_type,
                                     #                    regulatory_tags, description, detail}]}
+vocabulary.entity_records()         # the same rows, each with is_personalized: the classifier's metadata
 vocabulary.shipped_rules()          # rules_source.json, the whole envelope
 vocabulary.operator_destinations()  # destinations.json
 vocabulary.classification_config()  # classification_config.json

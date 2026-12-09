@@ -45,3 +45,56 @@ def test_load_entity_metadata_parses_tags_into_the_logic_shape() -> None:
 
     # A CREDENTIALS-tagged entity keeps both of its regulatory tags.
     assert meta["PW"]["regulatory_tags"] == ["PI", "CREDENTIALS"]
+
+
+def _clear_entity_caches() -> None:
+    from sentry import vocabulary
+
+    for name in ("_entity_table", "_entity_rows"):
+        cached = getattr(vocabulary, name, None)
+        if cached is not None:
+            cached.cache_clear()
+    config.load_entity_metadata.cache_clear()
+
+
+def test_entity_metadata_is_the_vocabularys_parse_and_survives_short_rows(monkeypatch) -> None:
+    """The metadata comes from the vocabulary's one parse of the table (never a second
+    parser of its own), and a row shorter than the header (``csv`` gives ``None`` for its
+    missing cells) is read as empty cells, not an ``AttributeError``."""
+    from sentry import vocabulary
+
+    real = vocabulary._text
+    header = real(vocabulary.ENTITY_TABLE).splitlines()[0]
+    table = "\n".join(
+        [
+            header,
+            'Short Thing,SHORT,person.contact,person,data,PII,"[""PII""]",,,1',  # ends after Is Personalized
+            "Shorter Thing,SHORTER,person.contact",  # no Data Type, no regulatory_tags, nothing after
+        ]
+    )
+    monkeypatch.setattr(vocabulary, "_text", lambda name: table if name == vocabulary.ENTITY_TABLE else real(name))
+    _clear_entity_caches()
+    try:
+        meta = config.load_entity_metadata()
+        served = vocabulary.entity_types()["entity_types"]
+    finally:
+        monkeypatch.undo()
+        _clear_entity_caches()
+    assert meta == {
+        "SHORT": {
+            "domain": "person",
+            "data_type": "data",
+            "category": "person.contact",
+            "regulatory_tags": ["PII"],
+            "is_personalized": True,
+        },
+        "SHORTER": {
+            "domain": "",
+            "data_type": "",
+            "category": "person.contact",
+            "regulatory_tags": [],
+            "is_personalized": False,
+        },
+    }
+    assert [row["tag"] for row in served] == ["SHORT", "SHORTER"]
+    assert "is_personalized" not in served[0]

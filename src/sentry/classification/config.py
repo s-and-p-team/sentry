@@ -3,8 +3,9 @@
 The reference batch tool (``process_entities_enhanced.py`` in dg's ``classification/``)
 loaded its config by CLI file-path argument and called ``sys.exit`` on any read failure.
 Here they are plain library loaders over the two files sentry ships in ``sentry.data``
-(:data:`sentry.vocabulary.CLASSIFICATION_CONFIG` and :data:`sentry.vocabulary.ENTITY_TABLE`):
-no CLI, no ``print``, no ``sys.exit``, no caller-supplied path.
+(:data:`sentry.vocabulary.CLASSIFICATION_CONFIG`, and the entity table through
+:func:`sentry.vocabulary.entity_records`, the vocabulary's own parse of it): no CLI, no
+``print``, no ``sys.exit``, no caller-supplied path.
 
 ``load_entity_metadata`` returns the metadata keyed by NER **tag**, the detected type of
 a **Finding** (never an **Entity**, the interaction participant). The parsed shape
@@ -15,14 +16,13 @@ finding; :mod:`.logic` maps ``data_type`` to the schema's ``PID`` / ``OPID`` / `
 
 from __future__ import annotations
 
-import csv
 import functools
-import io
 import json
 from importlib import resources
 from typing import Any
 
-from sentry.vocabulary import CLASSIFICATION_CONFIG, ENTITY_TABLE
+from sentry import vocabulary
+from sentry.vocabulary import CLASSIFICATION_CONFIG
 
 
 def _read(name: str) -> str:
@@ -43,28 +43,22 @@ def load_config() -> dict[str, Any]:
 
 @functools.lru_cache(maxsize=1)
 def load_entity_metadata() -> dict[str, dict[str, Any]]:
-    """The NER-tag metadata, keyed by TAG.
+    """The NER-tag metadata, keyed by TAG (a tag listed twice: its last row).
 
-    Each entry carries the ``domain``, ``data_type``, ``category``, ``regulatory_tags``
-    (parsed from the CSV's JSON column into a list; malformed JSON falls back to an empty
-    list, as in the reference tool), and ``is_personalized`` (the ``Is Personalized``
-    column coerced to a bool).
+    Derived from the vocabulary's one parse of the entity table
+    (:func:`sentry.vocabulary.entity_records`), never a second parser. Each entry carries
+    the ``domain``, ``data_type``, ``category``, ``regulatory_tags`` (parsed from the CSV's
+    JSON column into a list; malformed JSON falls back to an empty list, as in the
+    reference tool), and ``is_personalized`` (the ``Is Personalized`` column coerced to a
+    bool). A cell a short row lacks reads as empty.
     """
-    metadata: dict[str, dict[str, Any]] = {}
-    for row in csv.DictReader(io.StringIO(_read(ENTITY_TABLE))):
-        tag = row.get("TAG", "").strip()
-        if not tag:
-            continue
-        regulatory_tags_str = row.get("regulatory_tags", "[]").strip()
-        try:
-            regulatory_tags = json.loads(regulatory_tags_str)
-        except json.JSONDecodeError:
-            regulatory_tags = []
-        metadata[tag] = {
-            "domain": row.get("Domain", "").strip(),
-            "data_type": row.get("Data Type", "").strip(),
-            "category": row.get("Category", "").strip(),
-            "regulatory_tags": regulatory_tags,
-            "is_personalized": row.get("Is Personalized", "").strip() == "1",
+    return {
+        record["tag"]: {
+            "domain": record["domain"],
+            "data_type": record["data_type"],
+            "category": record["category"],
+            "regulatory_tags": record["regulatory_tags"],
+            "is_personalized": record["is_personalized"],
         }
-    return metadata
+        for record in vocabulary.entity_records()
+    }

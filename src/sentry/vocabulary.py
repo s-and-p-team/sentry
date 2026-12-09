@@ -39,6 +39,7 @@ __all__ = [
     "POLICY_SCHEMA",
     "SHIPPED_RULES",
     "classification_config",
+    "entity_records",
     "entity_types",
     "operator_destinations",
     "schema",
@@ -46,8 +47,7 @@ __all__ = [
 ]
 
 # The file names under ``sentry/data/``, as dg names them. A reader that needs the raw
-# file (for example the classifier's CSV loader) opens
-# ``importlib.resources.files("sentry.data") / ENTITY_TABLE``.
+# file opens ``importlib.resources.files("sentry.data") / ENTITY_TABLE``.
 POLICY_SCHEMA = "policy.schema.json"
 SHIPPED_RULES = "rules_source.json"
 OPERATOR_DESTINATIONS = "destinations.json"
@@ -64,33 +64,49 @@ def _json(name: str) -> Any:
     return json.loads(_text(name))
 
 
+def _cell(row: dict[str | None, Any], column: str) -> str:
+    """A cell, stripped; ``""`` when the row is too short to have it (``csv`` gives ``None``)."""
+    value = row.get(column)
+    return value.strip() if isinstance(value, str) else ""
+
+
 @functools.cache
-def _entity_rows() -> list[dict[str, Any]]:
-    """The entity table, one object per ``TAG``, parsed as dg's ``/risk/rules/entity-types``
-    route parses it: blank tags are skipped and an unparsable ``regulatory_tags`` cell is
-    an empty list."""
+def _entity_table() -> tuple[dict[str, Any], ...]:
+    """The entity table parsed once, one record per row with a ``TAG``, as dg's
+    ``/risk/rules/entity-types`` route parses it: blank tags are skipped, a missing cell
+    is ``""``, and an unparsable ``regulatory_tags`` cell is an empty list. Each record
+    holds the fields dg serves and ``is_personalized`` (the ``Is Personalized`` column is
+    ``1``), which the classifier reads. Read only: :func:`entity_types` and :func:`entity_records` copy it."""
     out = []
     for row in csv.DictReader(io.StringIO(_text(ENTITY_TABLE))):
-        tag = (row.get("TAG") or "").strip()
+        tag = _cell(row, "TAG")
         if not tag:
             continue
         try:
-            tags = json.loads((row.get("regulatory_tags") or "[]").strip() or "[]")
+            tags = json.loads(_cell(row, "regulatory_tags") or "[]")
         except json.JSONDecodeError:
             tags = []
         out.append(
             {
                 "tag": tag,
-                "entity_type": (row.get("Entity Type") or "").strip(),
-                "category": (row.get("Category") or "").strip(),
-                "domain": (row.get("Domain") or "").strip(),
-                "data_type": (row.get("Data Type") or "").strip(),
+                "entity_type": _cell(row, "Entity Type"),
+                "category": _cell(row, "Category"),
+                "domain": _cell(row, "Domain"),
+                "data_type": _cell(row, "Data Type"),
                 "regulatory_tags": tags,
-                "description": (row.get("Entity type description") or "").strip(),
-                "detail": (row.get("Description") or "").strip(),
+                "description": _cell(row, "Entity type description"),
+                "detail": _cell(row, "Description"),
+                "is_personalized": _cell(row, "Is Personalized") == "1",
             }
         )
-    return out
+    return tuple(out)
+
+
+@functools.cache
+def _entity_rows() -> list[dict[str, Any]]:
+    """The entity table's records with the fields dg serves, in its order."""
+    served = ("tag", "entity_type", "category", "domain", "data_type", "regulatory_tags", "description", "detail")
+    return [{field: record[field] for field in served} for record in _entity_table()]
 
 
 def schema() -> dict[str, Any]:
@@ -103,6 +119,13 @@ def entity_types() -> dict[str, list[dict[str, Any]]]:
     ``{"entity_types": [{tag, entity_type, category, domain, data_type, regulatory_tags,
     description, detail}]}``, in the table's order."""
     return {"entity_types": copy.deepcopy(_entity_rows())}
+
+
+def entity_records() -> list[dict[str, Any]]:
+    """The entity table's records as :func:`entity_types` gives them, each with
+    ``is_personalized`` too (a bool): what the classifier reads
+    (:func:`sentry.classification.config.load_entity_metadata`), from the same parse."""
+    return copy.deepcopy(list(_entity_table()))
 
 
 def shipped_rules() -> dict[str, Any]:
