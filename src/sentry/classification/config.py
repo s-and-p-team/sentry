@@ -2,9 +2,9 @@
 
 The reference batch tool (``process_entities_enhanced.py`` in dg's ``classification/``)
 loaded its config by CLI file-path argument and called ``sys.exit`` on any read failure.
-Here they are plain library loaders over the two files sentry ships in ``sentry.data``
-(:data:`sentry.vocabulary.CLASSIFICATION_CONFIG`, and the entity table through
-:func:`sentry.vocabulary.entity_records`, the vocabulary's own parse of it): no CLI, no
+Here they are plain library loaders over the two files sentry ships in ``sentry.data``,
+through the vocabulary's own parse of each (:func:`sentry.vocabulary.classification_config`
+and :func:`sentry.vocabulary.entity_records`): no CLI, no
 ``print``, no ``sys.exit``, no caller-supplied path.
 
 ``load_entity_metadata`` returns the metadata keyed by NER **tag**, the detected type of
@@ -17,16 +17,9 @@ finding; :mod:`.logic` maps ``data_type`` to the schema's ``PID`` / ``OPID`` / `
 from __future__ import annotations
 
 import functools
-import json
-from importlib import resources
 from typing import Any
 
 from sentry import vocabulary
-from sentry.vocabulary import CLASSIFICATION_CONFIG
-
-
-def _read(name: str) -> str:
-    return (resources.files("sentry.data") / name).read_text(encoding="utf-8")
 
 
 # Both loaders are memoized for the process lifetime: the files are immutable package
@@ -37,8 +30,10 @@ def _read(name: str) -> str:
 def load_config() -> dict[str, Any]:
     """The classification config: the identity-bundle patterns and the
     ``PUBLIC < INTERNAL < CONFIDENTIAL < RESTRICTED`` sensitivity hierarchy the
-    document-level aggregation ranks against."""
-    return json.loads(_read(CLASSIFICATION_CONFIG))
+    document-level aggregation ranks against. The vocabulary's one parse of
+    :data:`sentry.vocabulary.CLASSIFICATION_CONFIG` (:func:`sentry.vocabulary.classification_config`,
+    a copy of it), never a second read of the file."""
+    return vocabulary.classification_config()
 
 
 @functools.lru_cache(maxsize=1)

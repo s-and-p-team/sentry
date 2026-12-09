@@ -98,3 +98,31 @@ def test_entity_metadata_is_the_vocabularys_parse_and_survives_short_rows(monkey
     }
     assert [row["tag"] for row in served] == ["SHORT", "SHORTER"]
     assert "is_personalized" not in served[0]
+
+
+def test_the_config_is_the_vocabularys_parse_read_once(monkeypatch) -> None:
+    """Review round 3: ``load_config`` re-read and re-parsed the file itself. It is the
+    vocabulary's one parse (:func:`sentry.vocabulary.classification_config`), memoised."""
+    from sentry import vocabulary
+
+    real = vocabulary._text
+    reads = []
+
+    def text(name):
+        if name == vocabulary.CLASSIFICATION_CONFIG:
+            reads.append(name)
+            return '{"classification_hierarchy": ["PUBLIC"], "identity_bundle_patterns": []}'
+        return real(name)
+
+    monkeypatch.setattr(vocabulary, "_text", text)
+    vocabulary._json.cache_clear()
+    config.load_config.cache_clear()
+    try:
+        first, second = config.load_config(), config.load_config()
+        served = vocabulary.classification_config()
+    finally:
+        monkeypatch.undo()
+        vocabulary._json.cache_clear()
+        config.load_config.cache_clear()
+    assert first == served == {"classification_hierarchy": ["PUBLIC"], "identity_bundle_patterns": []}
+    assert second is first and reads == [vocabulary.CLASSIFICATION_CONFIG]
