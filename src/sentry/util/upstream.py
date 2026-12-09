@@ -5,7 +5,8 @@
 backoff (the LLM client, ``sentry.llm``, uses it). It is deliberately transport-agnostic: it
 retries then **re-raises the original exception**, leaving each caller to map the failure at its
 own boundary. The retry budget is read from ``UPSTREAM_MAX_RETRIES`` (default 3) at call time, so
-tests can tune it via the environment.
+tests can tune it via the environment: N is N retries after the first attempt (N + 1 attempts),
+and 0 is no retry.
 
 The checks (``is_transient``, ``http_status``, ``retry_after``) are duck-typed: they read the status,
 headers and error codes that ``requests``, ``httpx`` / openai, Kubernetes and IdP client errors carry,
@@ -43,13 +44,19 @@ _QUOTA_ERROR_CODES = frozenset(
 
 
 def max_retries() -> int:
-    """Retry budget from ``UPSTREAM_MAX_RETRIES`` (default 3), tolerant of an unset or
-    non-numeric value — a bad value must not crash the request, it falls back to the default."""
+    """Retry budget from ``UPSTREAM_MAX_RETRIES`` (default 3): how many times a transient failure
+    is retried after the first attempt; ``0`` is no retry. Tolerant of an unset, non-numeric or
+    negative value — a bad value must not crash the request, it falls back to the default."""
     try:
         value = int(os.getenv("UPSTREAM_MAX_RETRIES", str(_DEFAULT_MAX_RETRIES)))
     except (TypeError, ValueError):
         return _DEFAULT_MAX_RETRIES
-    return value if value > 0 else _DEFAULT_MAX_RETRIES
+    return value if value >= 0 else _DEFAULT_MAX_RETRIES
+
+
+def attempts(retries: int) -> int:
+    """The attempts a retry budget makes: the first, then *retries* more (a negative is none)."""
+    return max(retries, 0) + 1
 
 
 def http_status(exc: BaseException) -> int | None:
@@ -157,7 +164,8 @@ def is_transient(exc: BaseException) -> bool:
 
 
 def upstream_retrying(*, attempts: int, backoff_min: float, backoff_max: float) -> Retrying:
-    """A tenacity ``Retrying`` that makes at most ``attempts`` attempts and retries **only transient
+    """A tenacity ``Retrying`` that makes at most ``attempts`` attempts (the first included: a retry
+    budget of N is ``attempts(N)``, N + 1) and retries **only transient
     failures** (``is_transient``). Between attempts it waits the error's ``Retry-After``
     (``retry_after``) when there is one, else the exponential backoff from ``backoff_min``; each wait
     is at most ``backoff_max``. ``reraise=True``: after the last attempt the ORIGINAL error is raised
@@ -179,12 +187,13 @@ def upstream_retrying(*, attempts: int, backoff_min: float, backoff_max: float) 
 
 
 def run_upstream(fn: Callable[[], T]) -> T:
-    """Run ``fn`` with bounded retries (``UPSTREAM_MAX_RETRIES``, default 3) and exponential
+    """Run ``fn`` once, then retry it up to ``UPSTREAM_MAX_RETRIES`` times (default 3; 0 is no
+    retry), with exponential
     backoff (1 s, 2 s, 4 s, … at most 30 s between attempts; a ``Retry-After`` replaces the backoff,
     up to the same 30 s), retrying **only transient failures** (``is_transient``) and reraising the
     last error so the caller can convert it to a 502. Returns whatever ``fn`` returns (the return
     type is preserved for callers)."""
     retryer = upstream_retrying(
-        attempts=max_retries(), backoff_min=_DEFAULT_BACKOFF_MIN, backoff_max=_DEFAULT_BACKOFF_MAX
+        attempts=attempts(max_retries()), backoff_min=_DEFAULT_BACKOFF_MIN, backoff_max=_DEFAULT_BACKOFF_MAX
     )
     return retryer(fn)

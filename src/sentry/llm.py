@@ -28,10 +28,11 @@ from langchain_core.messages import BaseMessage
 from langchain_openai import ChatOpenAI
 from pydantic import SecretStr
 
-from sentry.util.upstream import http_status, is_transient, upstream_retrying
+from sentry.util.upstream import attempts, http_status, is_transient, upstream_retrying
 
 _DEFAULT_LLM_REQUEST_TIMEOUT = 120.0
-_DEFAULT_LLM_MAX_RETRIES = 3
+# Retries after the first attempt: three attempts in all, as the default has always made.
+_DEFAULT_LLM_MAX_RETRIES = 2
 _DEFAULT_LLM_RETRY_BACKOFF_MIN = 1.0
 _DEFAULT_LLM_RETRY_BACKOFF_MAX = 30.0
 
@@ -67,7 +68,8 @@ _CREDENTIALS_STATUSES = frozenset({401, 403})
 @dataclass(frozen=True)
 class LLMSettings:
     """A single LLM consumer's fully-resolved parameter set — client params (endpoint, model, key,
-    per-request timeout) and the dedicated retry cadence (attempt count + backoff bounds). Each
+    per-request timeout) and the dedicated retry cadence (``max_retries``, the retries after the
+    first attempt, 0 for none; and the backoff bounds). Each
     consumer gets its OWN ``LLMSettings`` (built by the caller, or ``load_llm_settings`` from the
     environment) so consumers can differ on every knob.
 
@@ -105,17 +107,18 @@ def _raw(namespace: str, suffix: str) -> str | None:
     return os.getenv(f"LLM_{suffix}")
 
 
-def _num(raw: str | None, default: _N, cast: type[_N]) -> _N:
+def _num(raw: str | None, default: _N, cast: type[_N], *, zero_ok: bool = False) -> _N:
     """Parse ``raw`` with ``cast`` (int/float), tolerant of a missing or non-numeric value — a bad
     value must not crash the request, it falls back to ``default``. A non-positive value also falls
-    back, so a knob can never disable retries or set a zero/negative backoff/timeout."""
+    back, so a knob can never set a zero/negative backoff/timeout. With *zero_ok* (the retry
+    budget) zero is kept: it means no retry."""
     if raw is None:
         return default
     try:
         value = cast(raw)
     except (TypeError, ValueError):
         return default
-    return value if value > 0 else default
+    return value if value > 0 or (zero_ok and value == 0) else default
 
 
 def load_llm_settings(namespace: str = "") -> LLMSettings:
@@ -133,7 +136,7 @@ def load_llm_settings(namespace: str = "") -> LLMSettings:
         model=_raw(namespace, "MODEL") or "",
         api_key=_raw(namespace, "API_KEY") or "",
         request_timeout=_num(_raw(namespace, "REQUEST_TIMEOUT"), _DEFAULT_LLM_REQUEST_TIMEOUT, float),
-        max_retries=_num(_raw(namespace, "MAX_RETRIES"), _DEFAULT_LLM_MAX_RETRIES, int),
+        max_retries=_num(_raw(namespace, "MAX_RETRIES"), _DEFAULT_LLM_MAX_RETRIES, int, zero_ok=True),
         backoff_min=_num(_raw(namespace, "RETRY_BACKOFF_MIN"), _DEFAULT_LLM_RETRY_BACKOFF_MIN, float),
         backoff_max=_num(_raw(namespace, "RETRY_BACKOFF_MAX"), _DEFAULT_LLM_RETRY_BACKOFF_MAX, float),
     )
@@ -162,7 +165,8 @@ def call_with_retry(runnable: Any, messages: list[BaseMessage], *, settings: LLM
     what the runnable is (a structured-output binding, or a bare chat model) and what its result
     means.
 
-    The retry loop is the shared ``sentry.util.upstream.upstream_retrying`` on the LLM knobs. Only
+    The retry loop is the shared ``sentry.util.upstream.upstream_retrying`` on the LLM knobs: one
+    attempt, then up to ``settings.max_retries`` retries (0: none). Only
     transient failures (``is_transient``: connection errors / timeouts / 5xx / HTTP 408 and 429) are
     retried; a 429 for an exhausted quota (``insufficient_quota``) and other permanent failures (bad
     request, validation error) fail identically on every attempt, so they surface immediately. A
@@ -175,7 +179,7 @@ def call_with_retry(runnable: Any, messages: list[BaseMessage], *, settings: LLM
     if settings is None:
         settings = load_llm_settings()
     retryer = upstream_retrying(
-        attempts=settings.max_retries, backoff_min=settings.backoff_min, backoff_max=settings.backoff_max
+        attempts=attempts(settings.max_retries), backoff_min=settings.backoff_min, backoff_max=settings.backoff_max
     )
     return retryer(runnable.invoke, messages)
 

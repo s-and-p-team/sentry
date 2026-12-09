@@ -66,7 +66,8 @@ def test_settings_defaults_when_unset(monkeypatch: pytest.MonkeyPatch) -> None:
     s = load_llm_settings()  # default profile (bare LLM_*)
     assert s.base_url is None
     assert s.model == ""
-    assert (s.request_timeout, s.max_retries, s.backoff_min, s.backoff_max) == (120.0, 3, 1.0, 30.0)
+    # Two retries: the three attempts the default has always made.
+    assert (s.request_timeout, s.max_retries, s.backoff_min, s.backoff_max) == (120.0, 2, 1.0, 30.0)
 
 
 def test_default_profile_reads_bare_llm_env(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -118,7 +119,7 @@ def test_settings_tolerate_non_numeric(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("LLM_MAX_RETRIES", "not-a-number")
     monkeypatch.setenv("LLM_REQUEST_TIMEOUT", "")
     s = load_llm_settings()
-    assert s.max_retries == 3  # bad value falls back to default, never crashes the request
+    assert s.max_retries == 2  # bad value falls back to default, never crashes the request
     assert s.request_timeout == 120.0
 
 
@@ -193,7 +194,7 @@ def test_call_with_retry_retries_transient_then_reraises_original(monkeypatch: p
     with pytest.raises(TimeoutError) as ei:  # reraise=True hands back the ORIGINAL, never RetryError
         call_with_retry(runnable, ["msg"], settings=replace(_SETTINGS, max_retries=3))
     assert ei.value is boom
-    assert runnable.invoke.call_count == 3  # settings.max_retries
+    assert runnable.invoke.call_count == 4  # one attempt and settings.max_retries retries
 
 
 def test_call_with_retry_without_settings_reads_the_llm_environment(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -204,7 +205,7 @@ def test_call_with_retry_without_settings_reads_the_llm_environment(monkeypatch:
     runnable.invoke.side_effect = TimeoutError("stalled")
     with pytest.raises(TimeoutError):
         call_with_retry(runnable, ["msg"])
-    assert runnable.invoke.call_count == 5  # LLM_MAX_RETRIES
+    assert runnable.invoke.call_count == 6  # one attempt and LLM_MAX_RETRIES retries
 
 
 def test_call_with_retry_passed_settings_win_over_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -215,7 +216,27 @@ def test_call_with_retry_passed_settings_win_over_the_environment(monkeypatch: p
     runnable.invoke.side_effect = TimeoutError("stalled")
     with pytest.raises(TimeoutError):
         call_with_retry(runnable, ["msg"], settings=replace(_SETTINGS, max_retries=2))
-    assert runnable.invoke.call_count == 2
+    assert runnable.invoke.call_count == 3
+
+
+@pytest.mark.parametrize(("retries", "attempts"), [(0, 1), (1, 2), (-1, 1)])
+def test_call_with_retry_makes_one_attempt_and_max_retries_retries(
+    monkeypatch: pytest.MonkeyPatch, retries: int, attempts: int
+) -> None:
+    monkeypatch.setattr("time.sleep", lambda _s: None)
+    runnable = MagicMock()
+    runnable.invoke.side_effect = TimeoutError("stalled")
+    with pytest.raises(TimeoutError):
+        call_with_retry(runnable, ["msg"], settings=replace(_SETTINGS, max_retries=retries))
+    assert runnable.invoke.call_count == attempts
+
+
+def test_llm_max_retries_of_zero_disables_the_retry(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear(monkeypatch)
+    monkeypatch.setenv("LLM_MAX_RETRIES", "0")
+    assert load_llm_settings().max_retries == 0
+    monkeypatch.setenv("LLM_MAX_RETRIES", "-2")
+    assert load_llm_settings().max_retries == 2  # a negative falls back to the default
 
 
 def test_call_with_retry_does_not_retry_permanent() -> None:
@@ -299,7 +320,7 @@ def test_exhausted_request_timeout_and_rate_limit_give_access_error(
     with pytest.raises(openai.APIStatusError) as raw:
         call_with_retry(runnable, ["msg"], settings=replace(_SETTINGS, max_retries=3))
     assert raw.value is cause
-    assert runnable.invoke.call_count == 3
+    assert runnable.invoke.call_count == 4
     with pytest.raises(LLMAccessError) as ei:
         raise_sanitized(raw.value)
     assert not isinstance(ei.value, UnparseableLLMResponseError)

@@ -15,7 +15,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from sentry.util.upstream import is_transient, retry_after, run_upstream, upstream_retrying
+from sentry.util.upstream import is_transient, max_retries, retry_after, run_upstream, upstream_retrying
 
 needs_tenacity = pytest.mark.skipif(
     importlib.util.find_spec("tenacity") is None, reason="the retry loop needs tenacity (the llm extra)"
@@ -250,7 +250,7 @@ def test_no_usable_retry_after_is_none(exc):
 def waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     recorded: list[float] = []
     monkeypatch.setattr("time.sleep", recorded.append)  # tenacity sleeps via time.sleep at run time
-    monkeypatch.setenv("UPSTREAM_MAX_RETRIES", "3")
+    monkeypatch.setenv("UPSTREAM_MAX_RETRIES", "2")  # two retries: three attempts
     return recorded
 
 
@@ -300,3 +300,31 @@ def test_upstream_retrying_uses_its_own_budget_and_cap(waits):
     retryer = upstream_retrying(attempts=5, backoff_min=2.0, backoff_max=10.0)
     assert retryer(fn) == "ok"
     assert waits == [10.0, 2.0]  # Retry-After capped at backoff_max, then the backoff from backoff_min
+
+
+# ---------------------------------------------------------------------------
+# UPSTREAM_MAX_RETRIES is a retry budget: N retries after the first attempt
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("value", "budget"), [(None, 3), ("0", 0), ("1", 1), ("4", 4), ("-1", 3), ("many", 3)])
+def test_max_retries_reads_the_budget(monkeypatch, value, budget):
+    if value is None:
+        monkeypatch.delenv("UPSTREAM_MAX_RETRIES", raising=False)
+    else:
+        monkeypatch.setenv("UPSTREAM_MAX_RETRIES", value)
+    assert max_retries() == budget
+
+
+@needs_tenacity
+@pytest.mark.parametrize(("value", "attempts"), [("0", 1), ("1", 2), ("3", 4), (None, 4)])
+def test_run_upstream_makes_one_attempt_and_n_retries(monkeypatch, value, attempts):
+    monkeypatch.setattr("time.sleep", lambda _s: None)
+    if value is None:
+        monkeypatch.delenv("UPSTREAM_MAX_RETRIES", raising=False)
+    else:
+        monkeypatch.setenv("UPSTREAM_MAX_RETRIES", value)
+    fn = MagicMock(side_effect=TimeoutError("stalled"))
+    with pytest.raises(TimeoutError):
+        run_upstream(fn)
+    assert fn.call_count == attempts

@@ -805,17 +805,18 @@ fall back to the environment, read at call time, never at import.
 |---|---|---|---|
 | `LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY` | none, `""`, `""` | `load_llm_settings()`, when `split`, `quoted`, `written`, `build_role_rules`, `build_scope_rules`, `run_*_diagnostic`, `enrich_report`, `build_llm` or `call_with_retry` get no `settings` | `settings=LLMSettings(...)` |
 | `LLM_REQUEST_TIMEOUT` | `120` (seconds) | the same | `LLMSettings.request_timeout` |
-| `LLM_MAX_RETRIES` | `3` (attempts) | the same | `LLMSettings.max_retries` |
+| `LLM_MAX_RETRIES` | `2` (retries after the first attempt, so 3 attempts; `0` is no retry) | the same | `LLMSettings.max_retries` |
 | `LLM_RETRY_BACKOFF_MIN`, `LLM_RETRY_BACKOFF_MAX` | `1`, `30` (seconds) | the same | `LLMSettings.backoff_min`, `backoff_max` |
 | `DIGEST_LLM_*` | each key falls back to `LLM_*` | `digest_policy` with no `settings` | `settings=` |
 | `<NS>_LLM_*` | each key falls back to `LLM_*` | `load_llm_settings("<NS>")`, for a consumer with its own profile | |
 | `AIAC_POLICY_FILE` | `/etc/aiac/policy.md` | the rules builder, outside a `policy_text(...)` block | `policy_text(text)` |
 | `CLASSIFICATION_MODEL_DIR` | `/app/model` | `ModelDetector()` with no `model_dir` | `ModelDetector(model_dir=...)` |
-| `UPSTREAM_MAX_RETRIES` | `3` | `sentry.util.upstream.run_upstream` (offered to callers; no core path uses it) | |
+| `UPSTREAM_MAX_RETRIES` | `3` (retries after the first attempt, so 4 attempts; `0` is no retry) | `sentry.util.upstream.run_upstream` (offered to callers; no core path uses it) | |
 | `LOG_LEVEL` | `INFO` | `sentry.util.logging.configure_logging()`, which a service entrypoint calls | |
 | `<NAME>_FILE`, `<NAME>` | | `sentry.util.secrets.secret_from_env("<NAME>")`: the file when set, else the value | |
 
-A numeric value that is missing, not a number or not positive falls back to its default.
+A numeric value that is missing, not a number or not positive falls back to its default; a
+retry budget (`*_MAX_RETRIES`) of `0` is kept, and means one attempt with no retry.
 `HF_HOME`, `HF_HUB_OFFLINE` and `TRANSFORMERS_OFFLINE` are read by transformers, not by sentry.
 
 ### Parameters only

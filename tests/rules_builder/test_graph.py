@@ -206,7 +206,7 @@ def test_auditor_rejects_past_budget_raises():
 
 # --------------------------------------------------------------------------- #
 # Slice 9 — a persistently-unavailable LLM is transport-retried LLM_MAX_RETRIES  #
-# times (#166 gave the LLM seam its own knob, decoupled from UPSTREAM_MAX_        #
+# times after its first attempt (#166 gave the LLM seam its own knob, decoupled from UPSTREAM_MAX_        #
 # RETRIES), then #165 surfaces a TYPED LLMAccessError (not the raw transport      #
 # error) whose __cause__ chains back to the original ConnectionError.            #
 # time.sleep is patched so tenacity's backoff waits are skipped.               #
@@ -228,7 +228,7 @@ def test_llm_unavailable_raises_after_llm_max_retries(monkeypatch):
         with pytest.raises(LLMAccessError) as exc:
             build_role_rules(_role(), [_scope("s-write", "write")])
 
-    assert invoke.call_count == 2  # retry cadence unchanged
+    assert invoke.call_count == 3  # one attempt and LLM_MAX_RETRIES retries
     assert exc.value.__cause__ is original  # original transient chained, not swallowed
 
 
@@ -265,7 +265,7 @@ def test_openai_timeout_and_connection_errors_are_transient(exc):
 
 def test_llm_timeout_is_retried_then_reraised(monkeypatch):
     """A never-returning LLM that raises APITimeoutError is retried LLM_MAX_RETRIES
-    times and then surfaces as a TYPED LLMAccessError (#165) — proving the timeout path
+    times after its first attempt and then surfaces as a TYPED LLMAccessError (#165) — proving the timeout path
     self-heals rather than wedging, while the original timeout stays chained on __cause__."""
     monkeypatch.setenv("LLM_MAX_RETRIES", "2")
 
@@ -283,7 +283,7 @@ def test_llm_timeout_is_retried_then_reraised(monkeypatch):
         with pytest.raises(LLMAccessError) as exc:
             build_role_rules(_role(), [_scope("s-write", "write")])
 
-    assert invoke.call_count == 2
+    assert invoke.call_count == 3
     assert exc.value.__cause__ is original
 
 
@@ -859,7 +859,7 @@ def test_shared_scope_decision_gives_one_rule_for_each_owner_copy(selection, eff
 # =========================================================================== #
 # #166 — the PRB LLM seam (_structured_call) gets its OWN retry cadence,        #
 # independent of the shared UPSTREAM_MAX_RETRIES that governs the IdP/MCP/K8s   #
-# transport seams. Knobs: LLM_MAX_RETRIES (default 3), LLM_RETRY_BACKOFF_MIN    #
+# transport seams. Knobs: LLM_MAX_RETRIES (default 2 retries), LLM_RETRY_BACKOFF_MIN #
 # (default 1), LLM_RETRY_BACKOFF_MAX (default 30), each read at call time via    #
 # the shared sentry.llm.load_llm_settings() and tolerant of unset /          #
 # non-numeric values. Exercised at the same seam the transport slices use: set   #
@@ -879,7 +879,7 @@ def _failing_llm(error):
 
 
 def test_structured_call_honors_llm_max_retries(monkeypatch):
-    # The LLM loop's attempt count comes from LLM_MAX_RETRIES; UPSTREAM_MAX_RETRIES is set high on
+    # The LLM loop's retry count comes from LLM_MAX_RETRIES; UPSTREAM_MAX_RETRIES is set high on
     # purpose and must be ignored here (proves the loop reads the dedicated knob, not the shared one).
     monkeypatch.setenv("LLM_MAX_RETRIES", "2")
     monkeypatch.setenv("UPSTREAM_MAX_RETRIES", "5")
@@ -893,12 +893,12 @@ def test_structured_call_honors_llm_max_retries(monkeypatch):
         with pytest.raises(LLMAccessError):
             build_role_rules(_role(), [_scope("s-write", "write")])
 
-    assert invoke.call_count == 2  # LLM_MAX_RETRIES, not UPSTREAM_MAX_RETRIES (=5)
+    assert invoke.call_count == 3  # 1 + LLM_MAX_RETRIES, not UPSTREAM_MAX_RETRIES (=5)
 
 
 def test_structured_call_backoff_bounds_from_env(monkeypatch):
     # The exponential-backoff bounds flow from LLM_RETRY_BACKOFF_MIN / _MAX into the retry wait. The
-    # waits are recorded (no real sleep): 1, 2, 4, 8 s clamped to [3, 5].
+    # waits are recorded (no real sleep): 1, 2, 4, 8, 16 s clamped to [3, 5].
     monkeypatch.setenv("LLM_MAX_RETRIES", "5")
     monkeypatch.setenv("LLM_RETRY_BACKOFF_MIN", "3")
     monkeypatch.setenv("LLM_RETRY_BACKOFF_MAX", "5")
@@ -913,17 +913,18 @@ def test_structured_call_backoff_bounds_from_env(monkeypatch):
         with pytest.raises(LLMAccessError):
             build_role_rules(_role(), [_scope("s-write", "write")])
 
-    assert waits == [3, 3, 4, 5]
+    assert waits == [3, 3, 4, 5, 5]
 
 
 def test_structured_call_decoupled_from_upstream_max_retries(monkeypatch):
-    # Decoupling proof (#166): with LLM_MAX_RETRIES UNSET, the LLM loop uses its OWN default (3) and
+    # Decoupling proof (#166): with LLM_MAX_RETRIES UNSET, the LLM loop uses its OWN default (2
+    # retries, 3 attempts) and
     # ignores UPSTREAM_MAX_RETRIES entirely -- while the shared max_retries() STILL reads
     # UPSTREAM_MAX_RETRIES for the IdP/MCP/K8s seams.
     monkeypatch.delenv("LLM_MAX_RETRIES", raising=False)
-    monkeypatch.setenv("UPSTREAM_MAX_RETRIES", "2")
+    monkeypatch.setenv("UPSTREAM_MAX_RETRIES", "4")
 
-    assert max_retries() == 2  # the shared knob is untouched -- other seams keep honoring it
+    assert max_retries() == 4  # the shared knob is untouched -- other seams keep honoring it
 
     llm, invoke = _failing_llm(ConnectionError("down"))
 
@@ -934,7 +935,7 @@ def test_structured_call_decoupled_from_upstream_max_retries(monkeypatch):
         with pytest.raises(LLMAccessError):
             build_role_rules(_role(), [_scope("s-write", "write")])
 
-    assert invoke.call_count == 3  # LLM default, NOT UPSTREAM_MAX_RETRIES (=2) -> decoupled
+    assert invoke.call_count == 3  # LLM default, NOT 1 + UPSTREAM_MAX_RETRIES (=5) -> decoupled
 
 
 # --------------------------------------------------------------------------- #
