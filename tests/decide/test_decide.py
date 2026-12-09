@@ -217,6 +217,31 @@ def test_an_outcome_this_version_does_not_carry_out_is_refused_with_a_note(outco
     assert decision.carries == f"personal contact details, and {asked}, which is not done yet"
 
 
+@pytest.mark.parametrize("outcome", ["quarantine", "anonymize", "encrypt"])
+def test_another_restrictive_outcome_is_refused_with_a_note(outcome):
+    fake = FakeOpa({"risk_level": "high", "enforcement_type": outcome, "triggered_rules": ["agent/qa-signoff/R1"]})
+    decision = _decide(fake)
+    assert decision.outcome == BLOCK and not decision.allowed
+    assert decision.verdict == {"verdict": "block", "note": f"the policy asks to {outcome}", "quotes": [AGENT_SENTENCE]}
+    assert decision.carries.endswith("which is not done yet")
+
+
+@pytest.mark.parametrize("outcome", [None, "throttle", "something-new"])
+def test_no_enforcement_type_or_an_unknown_one_is_undecided(outcome):
+    fake = FakeOpa({"risk_level": "high", "enforcement_type": outcome, "triggered_rules": ["org/R1"]})
+    decision = _decide(fake)
+    assert decision.outcome == UNDECIDED and not decision.allowed
+    assert decision.verdict is None and decision.carries is None
+    assert "enforcement type" in decision.reason
+    assert decision.enforcement_type == outcome and decision.triggered_rules == ("org/R1",)
+
+
+@pytest.mark.parametrize("outcome", ["notify", "warn", "log_only", "audit"])
+def test_a_permissive_outcome_lets_the_call_through(outcome):
+    fake = FakeOpa({"risk_level": "low", "enforcement_type": outcome, "triggered_rules": ["org/R1"]})
+    assert _decide(fake).outcome == ALLOW
+
+
 def test_an_allow_lets_the_call_through_and_says_nothing():
     decision = _decide(FakeOpa())
     assert decision.outcome == ALLOW and decision.allowed

@@ -32,3 +32,11 @@ def test_enforcement_most_severe_first() -> None:
     assert ENFORCEMENT_ORDER[-1] == "allow"
     assert "throttle" not in ENFORCEMENT_ORDER
     assert len(ENFORCEMENT_ORDER) == 13
+
+
+def test_restrictive_and_permissive_split_the_order_at_notify() -> None:
+    from sentry.severity import PERMISSIVE_ENFORCEMENT, RESTRICTIVE_ENFORCEMENT
+
+    assert RESTRICTIVE_ENFORCEMENT + PERMISSIVE_ENFORCEMENT == ENFORCEMENT_ORDER
+    assert RESTRICTIVE_ENFORCEMENT[-1] == "escalate"
+    assert set(PERMISSIVE_ENFORCEMENT) == {"notify", "warn", "log_only", "audit", "allow"}

@@ -69,6 +69,9 @@ ASKED_FOR: dict[str, str] = {
     "redact": "the policy asks to redact it",
     "require_approval": "the policy asks for an approval first",
     "escalate": "the policy asks to escalate it",
+    "quarantine": "the policy asks to quarantine it",
+    "anonymize": "the policy asks to anonymize it",
+    "encrypt": "the policy asks to encrypt it",
 }
 
 #: The regulatory tags that make a category decisive: a finding with none of them is PI only.

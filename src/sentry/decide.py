@@ -22,12 +22,13 @@ seen on the wire:
 5. **Return** a :class:`Decision`: the outcome, OPA's enforcement type and risk level,
    the fired rules, their sentences, the data's labels, what the data carries in plain
    words (:mod:`sentry.carries`), and the caller's verdict
-   (:func:`sentry.data_rules.policy_text.caller_verdict`: a block, and mask, redact,
-   require approval and escalate, refused with a note; anything else allowed).
+   (:func:`sentry.data_rules.policy_text.caller_verdict`: a block, and every other
+   restrictive outcome, refused with a note; a permissive one allowed).
 
 **Fails closed.** OPA unreachable, too slow or answering nonsense, a detector that
-fails, or a live catalogue that cannot be read, is the outcome :data:`UNDECIDED`, with a
-reason, never :data:`ALLOW`.
+fails, a live catalogue that cannot be read, or a decision with no enforcement type or
+one dg's vocabulary does not name, is the outcome :data:`UNDECIDED`, with a reason,
+never :data:`ALLOW`.
 
 **The audit span** (optional): with an *audit* sender (:class:`sentry.audit.AuditSender`,
 dg's receiver), a span of the decided call goes to dg on a background thread. Nothing it
@@ -73,7 +74,9 @@ __all__ = [
 log = logging.getLogger(__name__)
 
 #: The outcomes. A block is the caller's verdict ``block``: OPA's ``block``, or one of the
-#: four soft outcomes this version refuses (:data:`~sentry.data_rules.policy_text.SOFT_OUTCOMES`).
+#: restrictive outcomes this version refuses (:data:`~sentry.data_rules.policy_text.REFUSED_OUTCOMES`).
+#: An allow is a permissive outcome (:data:`sentry.severity.PERMISSIVE_ENFORCEMENT`); anything
+#: else is undecided.
 ALLOW = "allow"
 BLOCK = "block"
 UNDECIDED = "undecided"
@@ -96,7 +99,8 @@ class Decision:
     """What :func:`decide` decided for one tool call.
 
     - ``outcome``: :data:`ALLOW`, :data:`BLOCK` or :data:`UNDECIDED` (no decision: OPA
-      or the detector failed; ``reason`` says why, for a log).
+      or the detector failed, or OPA's enforcement type is missing or unknown; ``reason``
+      says why, for a log).
     - ``enforcement_type``, ``risk_level``, ``triggered_rules``: OPA's decision, as the
       compiled policy gives it (``triggered_rules`` keyed ``org/<id>`` or
       ``agent/<agent>/<id>``, and the policy's fallback rule when nothing else fired).
@@ -255,6 +259,15 @@ def _decided(
         return _undecided(interaction_id, f"no decision from OPA ({type(exc).__name__}: {exc})", labels)
     sentences = tuple(policy.sentences(answer.triggered_rules))
     said = caller_verdict(answer.enforcement_type, list(sentences))
+    if said["verdict"] == "undecided":
+        log.warning("decide: %s", said["reason"])
+        return dataclasses.replace(
+            _undecided(interaction_id, said["reason"], labels),
+            enforcement_type=answer.enforcement_type,
+            risk_level=answer.risk_level,
+            triggered_rules=tuple(answer.triggered_rules),
+            sentences=sentences,
+        )
     outcome = BLOCK if said["verdict"] == "block" else ALLOW
     return Decision(
         outcome=outcome,

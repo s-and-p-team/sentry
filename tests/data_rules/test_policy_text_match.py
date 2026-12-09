@@ -233,6 +233,29 @@ def test_the_caller_refuses_the_four_outcomes_and_names_them(outcome, note):
     assert policy_text.caller_verdict(outcome, ["s"]) == {"verdict": "block", "note": note, "quotes": ["s"]}
 
 
-def test_the_caller_refuses_a_block_quoting_and_lets_the_rest_through():
+def test_the_caller_refuses_a_block_quoting_and_lets_an_allow_through():
     assert policy_text.caller_verdict("block", ["b", "a"]) == {"verdict": "block", "quotes": ["a", "b"]}
     assert policy_text.caller_verdict("allow", []) == {"verdict": "allow"}
+
+
+@pytest.mark.parametrize("outcome", ["quarantine", "anonymize", "encrypt"])
+def test_the_caller_refuses_every_other_restrictive_outcome_and_names_it(outcome):
+    said = policy_text.caller_verdict(outcome, ["s"])
+    assert said == {"verdict": "block", "note": f"the policy asks to {outcome}", "quotes": ["s"]}
+
+
+def test_every_restrictive_outcome_but_a_block_has_a_note():
+    from sentry.severity import RESTRICTIVE_ENFORCEMENT
+
+    assert set(policy_text.REFUSED_OUTCOMES) == set(RESTRICTIVE_ENFORCEMENT) - {"block"}
+
+
+@pytest.mark.parametrize("outcome", ["notify", "warn", "log_only", "audit"])
+def test_the_caller_lets_a_permissive_outcome_through(outcome):
+    assert policy_text.caller_verdict(outcome, ["s"]) == {"verdict": "allow"}
+
+
+@pytest.mark.parametrize("outcome", [None, "", "throttle", "ALLOW", "deny"])
+def test_no_outcome_or_an_unknown_one_is_undecided_never_allowed(outcome):
+    said = policy_text.caller_verdict(outcome, ["s"])
+    assert said["verdict"] == "undecided" and said["reason"]

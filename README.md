@@ -86,7 +86,7 @@ aiac, dg and the integrations depend on sentry. sentry never depends on any of t
 | **Finding** | One sensitive item the classifier found in a payload's text: a region and its entity type (`EMAIL`, `SSN`, ...). |
 | **Verdict** | The classification of one payload: sensitivity level, regulatory tags, identity bundle, findings (`sentry.classification.Verdict`). |
 | **Label** | A finding's category in the entity table (`person.contact`, `finance.pci`). |
-| **Outcome** | What a data rule asks for: `rule_decision.enforcement_type`, one of `block`, `mask`, `redact`, `require_approval`, `escalate`. `decide()` answers `allow`, `block` or `undecided`. |
+| **Outcome** | What a data rule asks for: `rule_decision.enforcement_type`, one of `block`, `mask`, `redact`, `require_approval`, `escalate`. `decide()` answers `allow` (a permissive type), `block` (a restrictive one) or `undecided` (none, or an unknown one). |
 | **Soft outcomes** | `mask`, `redact`, `require_approval` and `escalate`. The first version does not carry them out: the caller refuses them like a block and names what the policy asked for. |
 | **Principal** | The people a call is made for, combined into one name for the audit span: their usernames joined, and the roles every one of them holds. The flow names each person. |
 | **Policy rule** | aiac's rules builder output: a `(Role, Scope)` pair with an effect, `Allow` or `Deny` (`sentry.models.PolicyRule`). |
@@ -468,7 +468,14 @@ from sentry.data_rules.policy_text import caller_verdict
 caller_verdict("block", ["S."])   # {"verdict": "block", "quotes": ["S."]}
 caller_verdict("mask", ["S."])    # {"verdict": "block", "note": "the policy asks to mask", "quotes": ["S."]}
 caller_verdict("allow", [])       # {"verdict": "allow"}
+caller_verdict(None, [])          # {"verdict": "undecided", "reason": "the decision names no enforcement type"}
 ```
+
+It fails closed. A block and every other restrictive outcome (`sentry.severity.RESTRICTIVE_ENFORCEMENT`:
+the soft outcomes, and `quarantine`, `anonymize`, `encrypt`, each named in `REFUSED_OUTCOMES`)
+are refused; a permissive one (`PERMISSIVE_ENFORCEMENT`: `notify`, `warn`, `log_only`,
+`audit`, `allow`) lets the call through; no outcome, or one dg's vocabulary does not name, is
+`undecided`.
 
 #### Destination catalogue
 
@@ -636,9 +643,12 @@ The `Decision`:
 | `audit` | the audit span's `(trace id, exchange id)`, hex, when one was sent |
 
 - **Fails closed.** OPA unreachable, too slow or answering nonsense, a detector that raises,
-  or a live catalogue that cannot be read is `undecided` with a `reason`, never `allow`.
-- **Soft outcomes are blocks.** OPA's `mask`, `redact`, `require_approval` or `escalate` is
-  outcome `block` with a note; `decision.enforcement_type` keeps what the policy asked for.
+  a live catalogue that cannot be read, or a decision with no enforcement type or an unknown
+  one is `undecided` with a `reason`, never `allow`.
+- **Soft outcomes are blocks.** OPA's `mask`, `redact`, `require_approval` or `escalate`
+  (and any other restrictive type: `quarantine`, `anonymize`, `encrypt`) is outcome `block`
+  with a note; `decision.enforcement_type` keeps what the policy asked for. Only a
+  permissive type (`allow`, `notify`, `warn`, `log_only`, `audit`) is `allow`.
 - **Only the request leg.** The call has not been made, so there is no response to decide.
 - `decide_classified(verdict, ...)` is steps 2 to 5 for a caller that classified the
   arguments itself. `request_input(...)` builds step 2's OPA input alone.

@@ -35,6 +35,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from sentry.severity import PERMISSIVE_ENFORCEMENT
+
 __all__ = [
     "MatchResult",
     "normal_form",
@@ -47,6 +49,7 @@ __all__ = [
     "load_fixture",
     "caller_verdict",
     "SOFT_OUTCOMES",
+    "REFUSED_OUTCOMES",
 ]
 
 # What the caller refuses in the first version besides a block, and how it
@@ -56,6 +59,16 @@ SOFT_OUTCOMES = {
     "redact": "the policy asks to redact",
     "require_approval": "the policy asks to require approval",
     "escalate": "the policy asks to escalate",
+}
+
+# Every restrictive outcome but a block (sentry.severity.RESTRICTIVE_ENFORCEMENT), each
+# with its note: the four soft outcomes of the contract, and the other restrictive types
+# of dg's vocabulary, which no rule from text asks for but a catalogue may.
+REFUSED_OUTCOMES = {
+    **SOFT_OUTCOMES,
+    "quarantine": "the policy asks to quarantine",
+    "anonymize": "the policy asks to anonymize",
+    "encrypt": "the policy asks to encrypt",
 }
 
 _DATA_FIELDS = ("regulatory_tags", "list_of_entities", "classification_level", "entity_category")
@@ -227,14 +240,24 @@ def load_fixture(path: str | Path) -> dict[str, Any]:
 
 
 def caller_verdict(enforcement_type: str | None, sentences: list[str]) -> dict[str, Any]:
-    """What the caller does with dg's decision in the first version: refuse a
-    block and the four outcomes it does not carry out, naming the outcome and
-    quoting the sentences; let anything else through."""
+    """What the caller does with dg's decision in the first version. It fails closed:
+
+    - a block is refused, quoting the sentences;
+    - every other restrictive outcome (:data:`REFUSED_OUTCOMES`: the four soft outcomes,
+      and quarantine, anonymize and encrypt) is refused the same way, naming the outcome;
+    - a permissive outcome (:data:`sentry.severity.PERMISSIVE_ENFORCEMENT`: allow,
+      notify, warn, log_only, audit) lets the call through;
+    - no outcome, or one dg's vocabulary does not name, is ``{"verdict": "undecided",
+      "reason"}``: neither refused as a block nor let through."""
     if enforcement_type == "block":
         return {"verdict": "block", "quotes": sorted(set(sentences))}
-    if enforcement_type in SOFT_OUTCOMES:
-        return {"verdict": "block", "note": SOFT_OUTCOMES[enforcement_type], "quotes": sorted(set(sentences))}
-    return {"verdict": "allow"}
+    if enforcement_type in REFUSED_OUTCOMES:
+        return {"verdict": "block", "note": REFUSED_OUTCOMES[enforcement_type], "quotes": sorted(set(sentences))}
+    if enforcement_type in PERMISSIVE_ENFORCEMENT:
+        return {"verdict": "allow"}
+    if enforcement_type is None:
+        return {"verdict": "undecided", "reason": "the decision names no enforcement type"}
+    return {"verdict": "undecided", "reason": f"the enforcement type {enforcement_type!r} is not known"}
 
 
 def _main(argv: list[str]) -> int:

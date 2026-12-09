@@ -13,6 +13,15 @@ schema.
 
 A value outside a tuple ranks after every value in it (``len(order)``), so a missing or
 unknown value never breaks a sort.
+
+``ENFORCEMENT_ORDER`` splits in two at ``notify``:
+
+- ``RESTRICTIVE_ENFORCEMENT`` (``block`` to ``escalate``): the outcomes that stop the data
+  or change it before it goes;
+- ``PERMISSIVE_ENFORCEMENT`` (``notify`` to ``allow``): the outcomes that let it go as it is.
+
+A value in neither is unknown: a reader that must decide treats it as restrictive, never as
+permissive (its rank after ``allow`` is only for sorting).
 """
 
 RISK_LEVEL_ORDER: tuple[str, ...] = (
@@ -40,4 +49,8 @@ ENFORCEMENT_ORDER: tuple[str, ...] = (
     "allow",
 )
 
-__all__ = ["ENFORCEMENT_ORDER", "RISK_LEVEL_ORDER"]
+RESTRICTIVE_ENFORCEMENT: tuple[str, ...] = ENFORCEMENT_ORDER[: ENFORCEMENT_ORDER.index("notify")]
+
+PERMISSIVE_ENFORCEMENT: tuple[str, ...] = ENFORCEMENT_ORDER[ENFORCEMENT_ORDER.index("notify") :]
+
+__all__ = ["ENFORCEMENT_ORDER", "PERMISSIVE_ENFORCEMENT", "RESTRICTIVE_ENFORCEMENT", "RISK_LEVEL_ORDER"]
