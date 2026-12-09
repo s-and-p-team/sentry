@@ -14,7 +14,7 @@ import time
 import pytest
 
 from sentry.data_rules.destinations import OPERATOR, EntryRefused
-from sentry.store import CachedCatalogue, DestinationStore, MemoryDestinationStore, live_catalogue
+from sentry.store import CachedCatalogue, CatalogueUnavailable, DestinationStore, MemoryDestinationStore, live_catalogue
 from tests.store._writes import entry
 
 
@@ -235,8 +235,9 @@ def test_the_operators_entries_are_read_and_checked_once_not_on_every_refresh(mo
 def test_an_operators_file_that_cannot_be_read_is_tried_again_once_the_failure_ttl_passes(tmp_path):
     path, clock = tmp_path / "destinations.json", _Clock()
     cache = CachedCatalogue(MemoryDestinationStore(), path=path, failure_ttl=1.0, clock=clock)
-    with pytest.raises(OSError):
+    with pytest.raises(CatalogueUnavailable) as raised:
         cache.get()
+    assert isinstance(raised.value.__cause__, OSError)
     path.write_text(json.dumps({"entries": [entry("only.example")]}))
     clock.now = 1.0
     assert [e.host_pattern for e in cache.get().entries] == ["only.example"]
@@ -298,18 +299,19 @@ def test_concurrent_callers_share_the_leaders_failure_and_do_not_repeat_the_read
         caller.join(10)
     elapsed = time.monotonic() - started
     assert store.reads == 1  # one read for all six
-    assert len(errors) == 6 and all(isinstance(e, TimeoutError) for e in errors)
+    assert len(errors) == 6 and all(isinstance(e, CatalogueUnavailable) for e in errors)
+    assert all(isinstance(e.__cause__, TimeoutError) for e in errors)
     assert elapsed < 2 * store.delay  # the waiters were answered at once, not one slow read each
 
 
 def test_a_failure_is_remembered_for_the_failure_ttl_then_the_store_is_read_again():
     store, clock = _FailingStore(delay=0), _Clock()
     cache = CachedCatalogue(store, ttl=5, failure_ttl=1.0, clock=clock)
-    with pytest.raises(TimeoutError):
+    with pytest.raises(CatalogueUnavailable):
         cache.get()
     store.fail = False
     clock.now = 0.9
-    with pytest.raises(TimeoutError):
+    with pytest.raises(CatalogueUnavailable):
         cache.get()  # remembered: no read
     assert store.reads == 1
     clock.now = 1.0
@@ -320,9 +322,81 @@ def test_a_failure_is_remembered_for_the_failure_ttl_then_the_store_is_read_agai
 def test_clearing_forgets_a_failure():
     store, clock = _FailingStore(delay=0), _Clock()
     cache = CachedCatalogue(store, failure_ttl=60, clock=clock)
-    with pytest.raises(TimeoutError):
+    with pytest.raises(CatalogueUnavailable):
         cache.get()
     store.fail = False
     cache.clear()
     cache.get()
     assert store.reads == 2
+
+
+# --- a remembered failure keeps no caller's frames (review round 3) ------------------------
+
+
+def _tb_depth(exc: BaseException) -> int:
+    depth, tb = 0, exc.__traceback__
+    while tb is not None:
+        depth, tb = depth + 1, tb.tb_next
+    return depth
+
+
+def _get_through(cache, levels: int) -> BaseException:
+    if levels:
+        return _get_through(cache, levels - 1)
+    try:
+        cache.get()
+    except Exception as exc:  # noqa: BLE001 - the test inspects it
+        return exc
+    raise AssertionError("the read did not fail")
+
+
+def test_every_caller_of_a_remembered_failure_gets_a_fresh_error_whose_traceback_does_not_grow():
+    store, clock = _FailingStore(delay=0), _Clock()
+    cache = CachedCatalogue(store, failure_ttl=60, clock=clock)
+    errors, depths = [], []
+    for _ in range(5):
+        errors.append(_get_through(cache, 3))
+        depths.append(_tb_depth(errors[-1]))  # as the caller sees it, before the next call
+    assert store.reads == 1
+    assert len(set(depths[1:])) == 1  # no growth across calls
+    assert len({id(e) for e in errors}) == 5  # a fresh error per call
+    assert all(isinstance(e, CatalogueUnavailable) for e in errors)
+    (_,) = {id(e.__cause__) for e in errors}  # all from the one cached cause
+    assert isinstance(errors[0].__cause__, TimeoutError)
+    assert errors[0].__cause__.__traceback__ is None  # it keeps no frames
+
+
+def test_a_remembered_failure_keeps_no_callers_findings_alive():
+    import gc
+    import weakref
+
+    from sentry.classification import Verdict
+
+    store, clock = _FailingStore(delay=0), _Clock()
+    cache = CachedCatalogue(store, failure_ttl=60, clock=clock)
+
+    def decide_like():
+        verdict = Verdict(
+            sensitivity_level="RESTRICTED",
+            regulatory_tags=["PII"],
+            contains_identity_bundle=False,
+            is_personalized=False,
+            primary_domain=None,
+            findings=[{"entity_type": "SSN", "text": "123-45-6789"}],
+            model_version=1,
+        )
+        try:
+            cache.get()
+        except Exception:  # noqa: BLE001, S110 - decide() answers undecided
+            pass
+        return weakref.ref(verdict)
+
+    refs = [decide_like() for _ in range(3)]  # the leader and two callers in the failure window
+    threads = [threading.Thread(target=lambda: refs.append(decide_like())) for _ in range(3)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(5)
+    gc.collect()
+    assert store.reads == 1
+    assert len(refs) == 6 and all(ref() is None for ref in refs)

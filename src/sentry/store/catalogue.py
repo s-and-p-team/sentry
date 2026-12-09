@@ -8,9 +8,12 @@ another process within that time. The cache is the caller's, never the store's: 
 that writes through its own store can :meth:`CachedCatalogue.clear` it.
 
 A read that fails is remembered for *failure_ttl* seconds (1 by default): every caller
-that waited for it, and every caller in that time, is given the same error at once rather
+that waited for it, and every caller in that time, is given its error at once rather
 than repeat a read that may take as long to fail, so :func:`sentry.decide.decide`
-answers undecided fast while the store is down.
+answers undecided fast while the store is down. Each caller is raised a fresh
+:class:`CatalogueUnavailable` from the remembered cause, whose traceback is cleared: one
+exception raised again would grow its traceback on every call and keep every caller's
+frames alive, with the data in them.
 """
 
 from __future__ import annotations
@@ -23,12 +26,41 @@ from collections.abc import Callable, Sequence
 from sentry.data_rules.destinations import Catalogue, Entry, load_operator_entries
 from sentry.store.interfaces import DestinationStore
 
-__all__ = ["DEFAULT_FAILURE_TTL_SECONDS", "DEFAULT_TTL_SECONDS", "CachedCatalogue", "live_catalogue"]
+__all__ = [
+    "DEFAULT_FAILURE_TTL_SECONDS",
+    "DEFAULT_TTL_SECONDS",
+    "CachedCatalogue",
+    "CatalogueUnavailable",
+    "live_catalogue",
+]
 
 #: dg's default ``RISK_DESTINATIONS_TTL_SECONDS``.
 DEFAULT_TTL_SECONDS = 5.0
 #: How long a failed read is given to every caller before the store is read again.
 DEFAULT_FAILURE_TTL_SECONDS = 1.0
+
+
+class CatalogueUnavailable(Exception):
+    """The store could not be read, now or within the failure TTL; ``__cause__`` is why."""
+
+
+def _unavailable(cause: BaseException) -> CatalogueUnavailable:
+    return CatalogueUnavailable(f"the destination catalogue could not be read ({type(cause).__name__})")
+
+
+def _without_frames(exc: BaseException) -> BaseException:
+    """*exc*, its traceback and those of its chain cleared, so that, remembered, it keeps
+    no frame (nor any caller's frame that one links to) alive."""
+    seen: set[int] = set()
+    pending: list[BaseException | None] = [exc]
+    while pending:
+        link = pending.pop()
+        if link is None or id(link) in seen:
+            continue
+        seen.add(id(link))
+        link.__traceback__ = None
+        pending += [link.__cause__, link.__context__]
+    return exc
 
 
 def live_catalogue(
@@ -50,8 +82,10 @@ class CachedCatalogue:
     the first :meth:`get` that succeeds; a change to the operator's file takes a new
     ``CachedCatalogue``. A refresh is single-flight: when the catalogue held has expired,
     one caller reads the store and the others wait for its result. When that read fails,
-    they and every caller for the next *failure_ttl* seconds get its error at once (the
-    same exception), with no read of their own; then the store is read again."""
+    it and every caller for the next *failure_ttl* seconds are raised
+    :class:`CatalogueUnavailable` at once, a fresh one each, from the read's error (with
+    no traceback), with no read of their own; then the store is read again. The caller
+    whose read failed gets the read's traceback on its own exception."""
 
     def __init__(
         self,
@@ -74,7 +108,7 @@ class CachedCatalogue:
         self._operator: tuple[Entry, ...] | None = None
         self._value: tuple[float, Catalogue] | None = None
         # The last read's failure, and when: given to every caller until failure_ttl passes.
-        self._failure: tuple[float, Exception] | None = None
+        self._failure: tuple[float, BaseException] | None = None
         # Bumped by clear(): a read that started before it is not kept.
         self._generation = 0
 
@@ -92,7 +126,7 @@ class CachedCatalogue:
             return self._value[1]
         return None
 
-    def _failed(self) -> Exception | None:
+    def _failed(self) -> BaseException | None:
         if self._failure is not None and self._clock() - self._failure[0] < self._failure_ttl:
             return self._failure[1]
         return None
@@ -102,7 +136,7 @@ class CachedCatalogue:
         if (held := self._held()) is not None:
             return held
         if (failure := self._failed()) is not None:
-            raise failure
+            raise _unavailable(failure) from failure
         return None
 
     def get(self) -> Catalogue:
@@ -120,10 +154,15 @@ class CachedCatalogue:
                     self._operator = tuple(load_operator_entries(self._path, self._internal_patterns))
                 catalogue = Catalogue([*self._operator, *self._store.written_entries()])
             except Exception as exc:
+                traceback = exc.__traceback__
+                cause = _without_frames(exc)
                 with self._lock:
                     if self._generation == generation:
-                        self._failure = (self._clock(), exc)
-                raise
+                        self._failure = (self._clock(), cause)
+                try:
+                    raise _unavailable(cause).with_traceback(traceback) from cause
+                finally:
+                    del traceback, cause
             with self._lock:
                 if self._generation == generation:
                     self._value = (self._clock(), catalogue)

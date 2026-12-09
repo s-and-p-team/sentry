@@ -18,7 +18,13 @@ The verdict path reads no store: it holds the
 
 from __future__ import annotations
 
-from sentry.store.catalogue import DEFAULT_FAILURE_TTL_SECONDS, DEFAULT_TTL_SECONDS, CachedCatalogue, live_catalogue
+from sentry.store.catalogue import (
+    DEFAULT_FAILURE_TTL_SECONDS,
+    DEFAULT_TTL_SECONDS,
+    CachedCatalogue,
+    CatalogueUnavailable,
+    live_catalogue,
+)
 from sentry.store.interfaces import BeforeCommit, DestinationStore, RuleStore, check_entries, check_writer
 from sentry.store.memory import MemoryDestinationStore, MemoryRuleStore
 from sentry.store.publish import PublishFailed, publish, publish_stored, write_and_publish
@@ -28,6 +34,7 @@ __all__ = [
     "DEFAULT_TTL_SECONDS",
     "BeforeCommit",
     "CachedCatalogue",
+    "CatalogueUnavailable",
     "DestinationStore",
     "MemoryDestinationStore",
     "MemoryRuleStore",

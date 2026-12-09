@@ -593,7 +593,9 @@ catalogue = CachedCatalogue(dests, ttl=5, internal_patterns=["*.svc.cluster.loca
   time. A refresh is single-flight: one expired caller reads, the others wait for it. A
   read that fails is remembered for `failure_ttl` seconds (default 1): the callers that
   waited for it, and every caller in that time, get its error at once with no read of
-  their own, so `decide()` answers undecided fast while the store is down.
+  their own, so `decide()` answers undecided fast while the store is down. Each is raised
+  a fresh `CatalogueUnavailable` from the read's error, which is remembered with no
+  traceback, so it keeps no caller's frames (and the data in them) alive.
   `clear()` drops what it holds (a failure too), and a read already under way when it is
   called is not kept.
 - **Postgres** (`sentry.store.postgres`, the `postgres` extra) is dg's storage code: a
