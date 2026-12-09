@@ -48,7 +48,7 @@ Extras (some filled by later slices):
 | `classifier` | the NER model detector, `sentry.classification.model` (torch, CPU build, and transformers) |
 | `keycloak` | the Keycloak realm-roles adapter, `sentry.idp.keycloak` |
 | `postgres` | the Postgres rule and destination stores, `sentry.store.postgres` |
-| `llm` | the LLM client for the policy split and the rules builder, `sentry.llm` (langchain-openai, tenacity) |
+| `llm` | the LLM client for the policy split and the rules builder, `sentry.llm` (langchain-openai, tenacity), and the policy split, `sentry.policy_split` (httpx for its readers of a running dg) |
 | `test` | pytest and testcontainers |
 
 ```bash

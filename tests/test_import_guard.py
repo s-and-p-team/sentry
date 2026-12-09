@@ -38,6 +38,8 @@ OPTIONAL_MODULES = (
     "sentry.llm",
     # The NER model detector: the classifier extra (torch, transformers).
     "sentry.classification.model",
+    # The policy split: the llm extra.
+    "sentry.policy_split",
 )
 # Must not be loaded by `import sentry` plus every core module.
 NOT_AT_IMPORT_TIME = (
@@ -113,10 +115,15 @@ _IMPORT_CORE = """
 import importlib, json, pkgutil, sys
 optional = tuple(json.loads(sys.argv[1]))
 import sentry
-for info in pkgutil.walk_packages(sentry.__path__, "sentry."):
-    if any(info.name == o or info.name.startswith(o + ".") for o in optional):
-        continue
-    importlib.import_module(info.name)
+# Not pkgutil.walk_packages: it imports every package it finds, optional ones included.
+def walk(path, prefix):
+    for info in pkgutil.iter_modules(path, prefix):
+        if any(info.name == o or info.name.startswith(o + ".") for o in optional):
+            continue
+        module = importlib.import_module(info.name)
+        if info.ispkg:
+            walk(module.__path__, info.name + ".")
+walk(sentry.__path__, "sentry.")
 print(json.dumps(sorted(sys.modules)))
 """
 
