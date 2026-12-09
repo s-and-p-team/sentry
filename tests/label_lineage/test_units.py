@@ -101,3 +101,20 @@ def test_at_its_origin_a_unit_holds_its_whole_value_at_its_extent() -> None:
     occ = at_origin(u)
     assert occ.at == SITE and occ.span == (u.value.start, u.value.end)
     assert occ.held == "123-45-6789" and occ.source is None
+
+
+# --- the highest level fails closed on an unknown one (review round 5 follow-up) --------------
+
+
+def test_the_highest_level_counts_an_unknown_level_as_restricted():
+    """An unknown level ranked lowest, so PUBLIC beat it and a rule on RESTRICTED data never
+    saw it. It now counts as RESTRICTED, the top of the ladder, and the answer is that
+    ladder value, which a rule can match."""
+    from sentry.label_lineage.summary import LEVELS, highest
+
+    for known in LEVELS:
+        assert highest([known, "TOP_SECRET"]) == "RESTRICTED", known
+        assert highest(["TOP_SECRET", known]) == "RESTRICTED", known
+    assert highest(["TOP_SECRET"]) == "RESTRICTED"
+    assert highest(["PUBLIC", "CONFIDENTIAL", "INTERNAL"]) == "CONFIDENTIAL"
+    assert highest([]) is None

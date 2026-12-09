@@ -123,10 +123,16 @@ class Derivation:
     sends: tuple[tuple[str, LegKey, dt.datetime], ...] = ()
 
 
+_LEVEL_RANK: dict[str, int] = {lv: i for i, lv in enumerate(LEVELS)}
+
+
 def highest(levels: Sequence[str]) -> str | None:
-    """The highest of *levels* on the ladder; an unknown level ranks lowest."""
-    rank = {lv: i for i, lv in enumerate(LEVELS)}
-    return max(levels, key=lambda lv: rank.get(lv, -1), default=None)
+    """The highest of *levels* on the ladder (``None`` for none), failing closed: a level
+    the ladder does not know counts as its top, ``RESTRICTED``, and the answer is that
+    ladder value, so a rule on the classification level still sees it."""
+    top = len(LEVELS) - 1
+    best = max((_LEVEL_RANK.get(lv, top) for lv in levels), default=None)
+    return None if best is None else LEVELS[best]
 
 
 def summarize(
