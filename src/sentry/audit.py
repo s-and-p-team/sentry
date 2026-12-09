@@ -155,10 +155,12 @@ def principal_attributes(principal: Principal | None) -> dict[str, Any]:
 
 def arguments_json(arguments: Any) -> str:
     """A tool call's arguments as one JSON text: keys sorted, non-ASCII kept, and a value
-    JSON has no form for (a date, an object) as its ``str``. The decision hashes this text
-    (:func:`sentry.decide.decide`'s payload hash) and the request span carries it as
-    ``input.value``, so the two always agree and odd arguments never lose their span."""
-    return json.dumps(arguments, sort_keys=True, ensure_ascii=False, default=str)
+    JSON has no form for (a date, an object) as its ``str``. No arguments (``None``) are
+    the empty object ``{}``, as a ``tools/call`` without ``arguments`` has. The decision
+    hashes this text (:func:`sentry.decide.decide`'s payload hash) and the request span
+    carries it as ``input.value``, so the two always agree and odd arguments never lose
+    their span."""
+    return json.dumps({} if arguments is None else arguments, sort_keys=True, ensure_ascii=False, default=str)
 
 
 def request_span(
@@ -176,7 +178,7 @@ def request_span(
     """The contract's outbound MCP request span for one tool call, its arguments as
     ``input.value`` (:func:`arguments_json`, cut at *max_payload_bytes*)."""
     now = time.time_ns()
-    value = arguments_json(arguments if arguments is not None else {})
+    value = arguments_json(arguments)
     size = len(value.encode())
     if size > max_payload_bytes:
         value = value.encode()[:max_payload_bytes].decode("utf-8", errors="ignore") + "…[truncated]"

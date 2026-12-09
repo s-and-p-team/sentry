@@ -291,3 +291,16 @@ def test_a_real_receiver_gets_the_export_as_otlp_protobuf():
 def test_the_namespace_is_a_dns_label(namespace):
     with pytest.raises(ValueError):
         AuditSender("http://receiver.test", namespace=namespace)
+
+
+def test_no_arguments_are_on_the_span_as_the_decision_hashed_them():
+    """None arguments: the span's input.value and the payload hash are of one text ({})."""
+    import hashlib
+
+    from sentry.audit import arguments_json, export_request, request_span
+    from sentry.decide import _content_hash
+
+    span = request_span(b"\0" * 16, b"\0" * 8, agent="a", namespace="dam", host="h", tool=None, arguments=None)
+    value = _otlp.spans(export_request([span]))[0]["attributes"]["input.value"]
+    assert value == arguments_json(None) == "{}"
+    assert hashlib.sha256(value.encode()).hexdigest() == _content_hash(None)
