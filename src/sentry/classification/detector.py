@@ -41,6 +41,10 @@ class Detector(Protocol):
 
     The one method a real NER model or any fake must implement. Nothing else in
     classification depends on *how* findings are detected, only on this shape.
+
+    A detector may also carry ``model_version``, the generation of its verdicts
+    (``ModelDetector``'s is 2); :func:`sentry.classification.detector_model_version` reads
+    it, the no-model generation (1) when there is none.
     """
 
     def detect(self, text: str) -> list[Annotation]:

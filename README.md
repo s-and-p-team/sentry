@@ -383,7 +383,7 @@ from sentry.classification import classify
 from sentry.classification.model import ModelDetector   # needs sentry[classifier] and the weights
 
 detector = ModelDetector()          # loads the weights once; reuse it
-verdict = classify(content_hash, content, detector=detector, model_version=2)
+verdict = classify(content_hash, content, detector=detector, model_version=detector.model_version)  # 2
 verdict.sensitivity_level, verdict.regulatory_tags, verdict.findings
 ```
 
@@ -400,7 +400,10 @@ verdict.sensitivity_level, verdict.regulatory_tags, verdict.findings
   `ModelDetector`, the fine-tuned NER model, lives in `sentry.classification.model`, which
   the core never imports.
 - `classify` stamps `model_version` (default `STUB_MODEL_VERSION`, 1) on the verdict; pass
-  it with the detector so a verdict's findings and its generation agree.
+  it with the detector so a verdict's findings and its generation agree. A detector carries
+  its generation as `model_version` (`ModelDetector`'s is `MODEL_VERSION`, 2, or its
+  `model_version=` argument); `detector_model_version(detector)` reads it, 1 for a detector
+  with none, and `decide()` passes it to `classify`.
 
 ### Data rules
 
@@ -891,7 +894,7 @@ environment. Their settings are:
 | How long a failed read is remembered | `CachedCatalogue(failure_ttl=)` | 1 s |
 | Postgres | `migrate(dsn)`, `create_pool(dsn, min_size=, max_size=, timeout=)` | pool 1 to 4, 30 s |
 | dg's receiver | `AuditSender(url, namespace=, timeout=, max_pending=, max_payload_bytes=)` | 3 s, 1000, 4096 bytes |
-| The classifier's generation | `classify(model_version=)` | 1 |
+| The classifier's generation | `classify(model_version=)`; `decide()` reads the detector's `model_version` | 1 (`ModelDetector`: 2) |
 | The split's vocabulary and catalogue | `split(vocabulary=, catalogue=)` | sentry's shipped ones |
 
 ## Tests

@@ -54,7 +54,7 @@ from typing import Any, Protocol
 
 from sentry import carries as _carries
 from sentry.audit import AuditSender, arguments_json, utf8
-from sentry.classification import Detector, Verdict, classify, is_projectable
+from sentry.classification import Detector, Verdict, classify, detector_model_version, is_projectable
 from sentry.data_rules import destinations
 from sentry.data_rules.opa import OpaClient, OpaError
 from sentry.data_rules.opa_input import AnchorFacts, LegEvidence, build_opa_input
@@ -511,7 +511,8 @@ def decide(
       one of them, of a permissive rule when any one does.
     - *policy*: the :class:`~sentry.data_rules.written.ComposedPolicy` whose Rego *opa*
       serves.
-    - *detector*: finds the arguments' findings (``None``: the no-op detector).
+    - *detector*: finds the arguments' findings (``None``: the no-op detector); the
+      verdict's ``model_version`` is the detector's (:func:`~sentry.classification.detector_model_version`).
     - *interaction_id*: the id OPA is asked under; one is generated when none is given.
     - *audit*: dg's receiver, to send a span of the decision to, without waiting.
     - *tool*: the tool's name, for the audit span (``mcp.tool``) only.
@@ -537,7 +538,13 @@ def decide(
                 people=everyone,
                 **call,
             )
-        verdict = classify(payload_hash, arguments, detector, text=_classifiable_text(arguments, text))
+        verdict = classify(
+            payload_hash,
+            arguments,
+            detector,
+            detector_model_version(detector),
+            text=_classifiable_text(arguments, text),
+        )
     except Exception as exc:  # noqa: BLE001 - a call that cannot be classified is not allowed
         return _with_audit(
             _failed(interaction_id, "the arguments could not be classified", exc), audit, people=everyone, **call

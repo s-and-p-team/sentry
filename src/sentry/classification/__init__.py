@@ -22,7 +22,7 @@ from __future__ import annotations
 from .detector import Annotation, Detector, NullDetector
 from .logic import Classification, classify_text
 from .projection import is_projectable, project
-from .verdict import STUB_MODEL_VERSION, Verdict, classify
+from .verdict import STUB_MODEL_VERSION, Verdict, classify, detector_model_version
 
 __all__ = [
     "STUB_MODEL_VERSION",
@@ -32,6 +32,7 @@ __all__ = [
     "NullDetector",
     "Verdict",
     "classify",
+    "detector_model_version",
     "classify_text",
     "is_projectable",
     "project",

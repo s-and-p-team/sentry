@@ -639,3 +639,60 @@ def test_the_text_decide_passes_to_the_classification_is_its_projection_or_none(
     text = _classifiable_text(arguments, arguments_json(arguments))
     assert text is None or text == project(arguments)
     assert classify("h", arguments, EMAIL_FINDING, text=text) == classify("h", arguments, EMAIL_FINDING)
+
+
+# --- the verdict's generation is the detector's (review round 4) ---------------------------
+
+
+class _VersionedFindings(_probes.Findings):
+    def __init__(self, annotations, model_version):
+        super().__init__(annotations)
+        self.model_version = model_version
+
+
+def _verdicts_decided(monkeypatch) -> list:
+    import sentry.decide as decide_module
+
+    seen = []
+    real = decide_module._request_input
+
+    def spy(verdict, **kwargs):
+        seen.append(verdict)
+        return real(verdict, **kwargs)
+
+    monkeypatch.setattr(decide_module, "_request_input", spy)
+    return seen
+
+
+def test_the_verdict_carries_the_detectors_model_version(monkeypatch):
+    # decide() called classify() without model_version: a real model's verdicts were
+    # stamped with the stub's generation, 1.
+    seen = _verdicts_decided(monkeypatch)
+    _decide(FakeOpa(), detector=_VersionedFindings(EMAIL_FINDING.annotations, 7))
+    (verdict,) = seen
+    assert verdict.model_version == 7 and verdict.findings
+
+
+@pytest.mark.parametrize("detector", [None, NullDetector(), EMAIL_FINDING])
+def test_a_detector_with_no_model_version_is_the_stubs_generation(monkeypatch, detector):
+    from sentry.classification import STUB_MODEL_VERSION
+
+    seen = _verdicts_decided(monkeypatch)
+    _decide(FakeOpa(), detector=detector)
+    assert [v.model_version for v in seen] == [STUB_MODEL_VERSION]
+
+
+@pytest.mark.parametrize("version", ["2", 2.0, True, None])
+def test_a_model_version_that_is_not_an_integer_is_undecided(version):
+    fake = FakeOpa()
+    decision = _decide(fake, detector=_VersionedFindings(EMAIL_FINDING.annotations, version))
+    assert decision.outcome == UNDECIDED and fake.inputs == []
+
+
+def test_the_model_detectors_generation_is_dgs():
+    # The class attribute only: building a ModelDetector loads torch and the weights.
+    from sentry.classification import detector_model_version
+    from sentry.classification.model import MODEL_VERSION, ModelDetector
+
+    assert ModelDetector.model_version == MODEL_VERSION == 2
+    assert detector_model_version(ModelDetector.__new__(ModelDetector)) == 2

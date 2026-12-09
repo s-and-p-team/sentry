@@ -29,6 +29,17 @@ STUB_MODEL_VERSION = 1
 _DEFAULT_DETECTOR: Detector = NullDetector()
 
 
+def detector_model_version(detector: Detector | None) -> int:
+    """The generation of *detector*'s verdicts: its ``model_version`` attribute
+    (``ModelDetector``'s is ``MODEL_VERSION``, 2), else :data:`STUB_MODEL_VERSION`, as for
+    the no-op detector or ``None``. A ``model_version`` that is not an integer raises
+    ``TypeError``: a verdict's generation is never a guess."""
+    version = getattr(detector, "model_version", STUB_MODEL_VERSION)
+    if isinstance(version, bool) or not isinstance(version, int):
+        raise TypeError(f"a detector's model_version is an integer, not {type(version).__name__}")
+    return version
+
+
 @dataclasses.dataclass(frozen=True)
 class Verdict:
     """The document-level **Classification** verdict over one payload, plus its

@@ -45,6 +45,11 @@ BASE_TOKENIZER = "ibm-granite/granite-embedding-125m-english"
 MAX_LENGTH = 512
 STRIDE = 32
 
+# The fine-tuned model's generation, stamped on its verdicts: the one dg passes for it
+# (the no-model generation, STUB_MODEL_VERSION, is 1). A new model's weights, entity
+# table and config move together, and so does this number.
+MODEL_VERSION = 2
+
 
 # ---------------------------------------------------------------------------
 # Pure token-grouping (torch-free) — ported from the reference harness.
@@ -344,14 +349,21 @@ class ModelDetector:
     ``torch`` and ``transformers`` (the ``classifier`` extra) are imported in
     :meth:`_load` and :func:`predict_entities`, so only building a ``ModelDetector``
     pulls them in. To load with no network, bake the tokenizer into an HF cache and set
-    ``HF_HUB_OFFLINE=1`` (see the README).
+    ``HF_HUB_OFFLINE=1`` (see the README). *model_version* is the weights' generation
+    (default :data:`MODEL_VERSION`), stamped on the verdicts of a decision that uses it.
     """
+
+    #: The generation :func:`sentry.classification.classify` stamps on this detector's
+    #: verdicts (:func:`sentry.classification.detector_model_version`).
+    model_version: int = MODEL_VERSION
 
     def __init__(
         self,
         model_dir: str | os.PathLike[str] | None = None,
         base_tokenizer: str | None = None,
+        model_version: int = MODEL_VERSION,
     ) -> None:
+        self.model_version = model_version
         resolved_dir = str(model_dir) if model_dir is not None else default_model_dir()
         resolved_tokenizer = base_tokenizer or BASE_TOKENIZER
         # Load once, here: the hot path must not pay it per payload. ``_load`` also
