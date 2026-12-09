@@ -59,7 +59,7 @@ Source = str | os.PathLike[str] | None
 SORT_KEYS: frozenset[str] = frozenset({"risk_level", "enforcement", "rule_id", "rule_name", "event_type"})
 
 # Sortable fields with a severity ranking rather than a lexicographic one. Unranked
-# or missing values sort last (``ranks.get(value, len(order))``).
+# or missing values sort last, ascending or descending.
 _RANKED_FIELDS: dict[str, tuple[str, ...]] = {
     "risk_level": RISK_LEVEL_ORDER,
     "enforcement": ENFORCEMENT_ORDER,
@@ -162,15 +162,13 @@ def _accepts(value: Any, criterion: str | frozenset[str] | None) -> bool:
 
 
 def _sort_key(field: str) -> Callable[[dict[str, Any]], Any]:
-    """The ordering key for one sortable field: severity for the ranked fields,
-    lexicographic otherwise; missing or unrecognised values last either way."""
+    """The ordering key for one sortable field: its severity rank for the ranked fields,
+    the value itself otherwise; ``None`` for a missing or unranked value, which
+    :func:`list_rules` keeps after every present one."""
     if field in _RANKED_FIELDS:
-        order = _RANKED_FIELDS[field]
-        ranks, last = rank_map(order), len(order)  # the order's ranks, built once
-        return lambda rule: ranks.get(rule.get(field), last)
-    # (0, value) for present values, (1, "") for missing: absent values after every
-    # present one, ascending or reversed.
-    return lambda rule: (0, rule[field]) if rule.get(field) is not None else (1, "")
+        ranks = rank_map(_RANKED_FIELDS[field])  # the order's ranks, built once
+        return lambda rule: ranks.get(rule.get(field))
+    return lambda rule: rule.get(field)
 
 
 def list_rules(
@@ -190,7 +188,8 @@ def list_rules(
     matches a rule whose ``categories`` contains it. ``sort_by`` is one of
     :data:`SORT_KEYS` (an unknown key raises ``ValueError``); ``risk_level`` and
     ``enforcement`` sort most severe first, the rest lexicographically;
-    ``descending`` reverses. The sort is stable.
+    ``descending`` reverses the present values. A missing or unranked value sorts
+    after every present one in both directions. The sort is stable.
     """
     if sort_by is not None and sort_by not in SORT_KEYS:
         raise ValueError(f"sort_by must be one of {sorted(SORT_KEYS)}, got {sort_by!r}")
@@ -207,7 +206,12 @@ def list_rules(
         and (category is None or any(_accepts(c, category) for c in rule["categories"]))
     ]
     if sort_by is not None:
-        rules.sort(key=_sort_key(sort_by), reverse=descending)
+        # The present values sorted (reversed when descending), then the missing or
+        # unranked ones in file order: last in both directions.
+        key = _sort_key(sort_by)
+        present = [rule for rule in rules if key(rule) is not None]
+        present.sort(key=key, reverse=descending)
+        rules = present + [rule for rule in rules if key(rule) is None]
     return rules
 
 

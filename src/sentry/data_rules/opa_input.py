@@ -116,9 +116,9 @@ def severity_max(a: Any, b: Any, *, order: tuple[str, ...]) -> Any:
     """The more severe of two values per *order* (most-severe-first).
 
     A value absent from *order* (including ``None``) ranks after every
-    value present in *order* — mirroring
-    :func:`sentry.data_rules.catalog._sort_key`'s
-    ``ranks.get(value, len(order))`` fallback, so a novel or missing
+    value present in *order* (``ranks.get(value, len(order))``) — mirroring
+    :func:`sentry.data_rules.catalog.list_rules`, which sorts an unranked value
+    after every ranked one, so a novel or missing
     OPA-sourced value never raises here either. When both values are equally
     (un)ranked, returns *a*.
     """

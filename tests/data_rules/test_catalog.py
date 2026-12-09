@@ -455,7 +455,7 @@ def test_sort_by_risk_level_is_severity_ordered_not_alphabetical(_varied):
 
 def test_sort_by_risk_level_descending_reverses_severity(_varied):
     result = _ids(catalog.list_rules(source=_VARIED, sort_by="risk_level", descending=True))
-    assert result[-4:] == [
+    assert result[:4] == [
         "FX-LOW-ALLOW",
         "FX-MED-ESC",
         "FX-HIGH-BLOCK",
@@ -527,15 +527,37 @@ def test_risk_order_covers_every_documented_level():
     }
 
 
-def test_descending_sort_puts_unranked_first(_varied):
-    """``descending`` reverses the whole ordering, so the rule with no
-    ``rule_decision`` leads rather than staying pinned last. Documented
-    because "unranked last" and "reverse everything" pull in opposite
-    directions and a caller paging descending needs to know which wins.
-    """
+def test_descending_sort_keeps_unranked_and_absent_last(_varied):
+    """Review round 5, finding 6: ``descending`` reverses the present, ranked values
+    only; the rule with no ``rule_decision`` (no risk level, no enforcement) stays
+    last, as it does ascending."""
     for field in ("risk_level", "enforcement"):
         result = _ids(catalog.list_rules(source=_VARIED, sort_by=field, descending=True))
-        assert result[0] == "FX-NO-DECISION", field
+        assert result[-1] == "FX-NO-DECISION", field
+    result = _ids(catalog.list_rules(source=_VARIED, sort_by="risk_level", descending=True))
+    assert result == ["FX-LOW-ALLOW", "FX-MED-ESC", "FX-HIGH-BLOCK", "FX-CRIT-BLOCK", "FX-NO-DECISION"]
+
+
+def test_an_unknown_ranked_value_sorts_last_in_both_directions(tmp_path):
+    """A value outside the order (an unknown enforcement type) is unranked: last
+    ascending and descending, after every known one."""
+    path = tmp_path / "rules.json"
+    rules = [
+        {"rule_id": "U", "rule_decision": {"enforcement_type": "teleport"}},
+        {"rule_id": "B", "rule_decision": {"enforcement_type": "block"}},
+        {"rule_id": "A", "rule_decision": {"enforcement_type": "allow"}},
+    ]
+    path.write_text(json.dumps({"rules": rules}), encoding="utf-8")
+    assert _ids(catalog.list_rules(source=path, sort_by="enforcement")) == ["B", "A", "U"]
+    assert _ids(catalog.list_rules(source=path, sort_by="enforcement", descending=True)) == ["A", "B", "U"]
+
+
+def test_an_absent_lexicographic_value_sorts_last_in_both_directions(tmp_path):
+    path = tmp_path / "rules.json"
+    rules = [{"rule_id": "N"}, {"rule_id": "X", "rule_name": "b"}, {"rule_id": "Y", "rule_name": "a"}]
+    path.write_text(json.dumps({"rules": rules}), encoding="utf-8")
+    assert _ids(catalog.list_rules(source=path, sort_by="rule_name")) == ["Y", "X", "N"]
+    assert _ids(catalog.list_rules(source=path, sort_by="rule_name", descending=True)) == ["X", "Y", "N"]
 
 
 def test_ties_keep_file_order_even_when_descending(_varied):
@@ -605,8 +627,7 @@ def test_both_ranked_fields_share_the_same_unranked_contract(_varied):
     for descending in (False, True):
         risk_order = _ids(catalog.list_rules(source=_VARIED, sort_by="risk_level", descending=descending))
         enforcement_order = _ids(catalog.list_rules(source=_VARIED, sort_by="enforcement", descending=descending))
-        expected_position = 0 if descending else -1
-        assert risk_order[expected_position] == enforcement_order[expected_position] == "FX-NO-DECISION"
+        assert risk_order[-1] == enforcement_order[-1] == "FX-NO-DECISION"
 
 
 @pytest.mark.parametrize("field", ["risk_level", "enforcement"])
