@@ -27,7 +27,7 @@ import dataclasses
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-__all__ = ["Person", "Principal", "persons", "principal"]
+__all__ = ["People", "Person", "Persons", "Principal", "persons", "principal"]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -54,26 +54,42 @@ class Principal:
     roles: tuple[str, ...]
 
 
-def persons(people: Iterable[Person | Mapping[str, Any]] | None) -> tuple[Person, ...]:
+#: The people a call is made for, as a caller gives them: each a :class:`Person` or a
+#: ``{"username", "roles"}`` mapping. The one alias every module uses.
+People = Iterable[Person | Mapping[str, Any]]
+
+
+class Persons(tuple[Person, ...]):
+    """What :func:`persons` returns: the people already read, so a second :func:`persons`
+    (or :func:`principal`) of it takes it as it is, with no second pass."""
+
+    __slots__ = ()
+
+
+def persons(people: People | None) -> Persons:
     """Every person of *people*, once each, sorted by username, their roles distinct and
-    sorted: what the flow names. Empty for nobody.
+    sorted: what the flow names. Empty for nobody. *people* that are already this
+    function's result are returned as they are: a decision reads its people once and
+    passes the result down.
 
     A username given twice is one person, holding the roles both entries hold. A person
     with no username is kept (as ``""``), so the roles they lack still count: an
     exception is never met because a person without a name was left out. People none of
     whom has a username are nobody, as a span whose ``lineage.principal.sub`` is blank is
     to dg."""
+    if isinstance(people, Persons):
+        return people
     given = [Person.of(p) for p in people or ()]
     if not any(p.username for p in given):
-        return ()
+        return Persons()
     roles: dict[str, set[str]] = {}
     for person in given:
         held = set(person.roles)
         roles[person.username] = roles[person.username] & held if person.username in roles else held
-    return tuple(Person(username, tuple(sorted(roles[username]))) for username in sorted(roles))
+    return Persons(Person(username, tuple(sorted(roles[username]))) for username in sorted(roles))
 
 
-def principal(people: Iterable[Person | Mapping[str, Any]] | None) -> Principal | None:
+def principal(people: People | None) -> Principal | None:
     """The principal *people* make together (the module docstring), or ``None`` for nobody."""
     everyone = persons(people)
     if not everyone:

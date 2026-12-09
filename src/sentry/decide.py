@@ -46,7 +46,6 @@ import dataclasses
 import hashlib
 import logging
 import uuid
-from collections.abc import Iterable, Mapping
 from typing import Any, Protocol
 
 from sentry import carries as _carries
@@ -57,7 +56,7 @@ from sentry.data_rules.opa import OpaClient, OpaError
 from sentry.data_rules.opa_input import AnchorFacts, LegEvidence, build_opa_input
 from sentry.data_rules.policy_text import caller_verdict
 from sentry.data_rules.written import ComposedPolicy
-from sentry.people import Person, Principal, persons, principal
+from sentry.people import People, Persons, Principal, persons, principal
 
 __all__ = [
     "ALLOW",
@@ -88,9 +87,6 @@ _REQUEST = "request"
 
 class _CatalogueSource(Protocol):
     def get(self) -> destinations.Catalogue: ...
-
-
-People = Iterable[Person | Mapping[str, Any]] | None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -163,7 +159,7 @@ def request_input(
     host: str,
     agent: str,
     catalogue: destinations.Catalogue,
-    people: People = None,
+    people: People | None = None,
     principal: Principal | None = None,
     payload_hash: str | None = None,
 ) -> dict[str, Any]:
@@ -237,7 +233,7 @@ def _decided(
     *,
     host: str,
     agent: str,
-    people: tuple[Person, ...],
+    people: Persons,
     policy: ComposedPolicy,
     catalogue: destinations.Catalogue | _CatalogueSource,
     opa: OpaClient,
@@ -287,7 +283,7 @@ def decide_classified(
     *,
     host: str,
     agent: str,
-    people: People,
+    people: People | None,
     policy: ComposedPolicy,
     catalogue: destinations.Catalogue | _CatalogueSource,
     opa: OpaClient,
@@ -329,7 +325,7 @@ def decide(
     *,
     host: str,
     agent: str,
-    people: People,
+    people: People | None,
     policy: ComposedPolicy,
     catalogue: destinations.Catalogue | _CatalogueSource,
     detector: Detector | None,

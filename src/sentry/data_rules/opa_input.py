@@ -22,13 +22,13 @@ import fnmatch
 import hashlib
 import ipaddress
 import json
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Final
 
 from sentry.classification.verdict import Verdict
 from sentry.data_rules import destinations, labels
-from sentry.people import Person, persons, principal
+from sentry.people import People, persons, principal
 from sentry.severity import ENFORCEMENT_ORDER, RISK_LEVEL_ORDER
 
 __all__ = [
@@ -441,9 +441,6 @@ def _event_type(source: _Endpoint | None, destination: _Endpoint | None) -> str 
     if source is not None and source.category == "external":
         return "data_import"
     return "internal_sharing"
-
-
-People = Iterable[Person | Mapping[str, Any]]
 
 
 def _user(username: str, roles: Iterable[str]) -> dict[str, Any]:

@@ -663,7 +663,9 @@ The `Decision`:
 
 `sentry.people` names the people a call is made for the same way in every integration.
 
-`persons(people)` is every person, for the flow:
+`persons(people)` is every person, for the flow. It returns a `Persons` tuple, which a
+second `persons()` or `principal()` takes as it is, so a decision reads its people once and
+passes them down. `People` is the one alias for the people as a caller gives them:
 
 - each person once, sorted by username, with their own roles (a username given twice is one
   person, holding the roles both entries hold);
