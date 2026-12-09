@@ -14,7 +14,10 @@ license = { text = "Apache-2.0" }
 # Base dependencies stay minimal: `import sentry` must work, and pull in nothing
 # platform-specific, on a bare install. Later slices add only what the core itself
 # needs (for example jsonschema for the rule schema).
-dependencies = []
+dependencies = [
+    # The core access-control models (sentry.models).
+    "pydantic>=2.7",
+]
 
 [project.optional-dependencies]
 # The extras are declared now so integrations can name them; later slices fill them.
