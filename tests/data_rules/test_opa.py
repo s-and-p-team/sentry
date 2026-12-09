@@ -282,6 +282,33 @@ def test_no_retries_configured_raises_on_first_failure():
     assert calls["n"] == 1
 
 
+@pytest.mark.parametrize("max_retries", [-1, -5])
+def test_a_negative_retry_budget_is_no_retry_and_opa_is_still_asked(max_retries):
+    # Review round 3: a negative max_retries made no attempt, so OPA was never called.
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        return httpx.Response(500)
+
+    client = _client(handler, max_retries=max_retries)
+    with pytest.raises(OpaRequestError, match="after 1 attempt"):
+        client.evaluate(interaction_id="ix1", opa_input=_opa_input())
+    assert calls["n"] == 1
+    calls["n"] = 0
+
+    def answers(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        return httpx.Response(200, json=_full_decision_body())
+
+    assert _client(answers, max_retries=max_retries).evaluate(interaction_id="ix1", opa_input=_opa_input())
+    assert calls["n"] == 1
+
+
+def test_create_opa_client_clamps_a_negative_retry_budget():
+    assert create_opa_client(base_url="http://opa:8181", max_retries=-3)._max_retries == 0
+
+
 # --- create_opa_client factory --------------------------------------------------
 
 

@@ -27,6 +27,8 @@ from typing import Any
 
 import httpx
 
+from sentry.util.upstream import attempts
+
 __all__ = [
     "DEFAULT_DECISION_PATH",
     "DEFAULT_MAX_RETRIES",
@@ -199,7 +201,8 @@ class OpaClient:
     ) -> None:
         self._http_client = http_client
         self._decision_path = decision_path
-        self._max_retries = max_retries
+        # Clamped as the LLM client and upstream clamp theirs: a negative is no retry, never no attempt.
+        self._max_retries = attempts(max_retries) - 1
 
     def evaluate(
         self,
@@ -218,8 +221,8 @@ class OpaClient:
         dict it was given.
 
         Retries up to ``max_retries`` additional times (so ``max_retries=2``
-        means at most 3 attempts total) on a timeout, connection error, or
-        non-2xx status. A response-parsing failure (malformed JSON, missing
+        means at most 3 attempts total, and a negative is 0: one attempt) on a
+        timeout, connection error, or non-2xx status. A response-parsing failure (malformed JSON, missing
         required field) is NOT retried — retrying an unparseable response
         from a reachable, responding OPA would not help.
         """
@@ -232,8 +235,8 @@ class OpaClient:
 
         last_timeout: httpx.TimeoutException | None = None
         last_request_error: Exception | None = None
-        attempts = self._max_retries + 1
-        for attempt in range(attempts):
+        tries = attempts(self._max_retries)
+        for _ in range(tries):
             try:
                 response = self._http_client.post(self._decision_path, json=payload)
             except httpx.TimeoutException as exc:
@@ -256,8 +259,8 @@ class OpaClient:
             return _parse_decision(body)
 
         if last_timeout is not None:
-            raise OpaTimeoutError(f"OPA did not respond after {attempts} attempt(s)") from last_timeout
-        raise OpaRequestError(f"OPA request failed after {attempts} attempt(s)") from last_request_error
+            raise OpaTimeoutError(f"OPA did not respond after {tries} attempt(s)") from last_timeout
+        raise OpaRequestError(f"OPA request failed after {tries} attempt(s)") from last_request_error
 
     def put_policy(self, rego: str, *, policy_id: str = DEFAULT_POLICY_ID) -> None:
         """PUT *rego* as the policy *policy_id* (OPA's policy API), once, with no retry:
@@ -289,4 +292,4 @@ def create_opa_client(
     the caller passes its own settings. Tests that need control over the transport
     construct an :class:`OpaClient` directly."""
     http_client = httpx.Client(base_url=base_url, timeout=timeout_seconds)
-    return OpaClient(http_client=http_client, decision_path=decision_path, max_retries=max_retries)
+    return OpaClient(http_client=http_client, decision_path=decision_path, max_retries=attempts(max_retries) - 1)
