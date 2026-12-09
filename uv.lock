@@ -1099,11 +1099,13 @@ name = "sentry"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "jsonschema" },
     { name = "pydantic" },
 ]
 
 [package.optional-dependencies]
 llm = [
+    { name = "httpx" },
     { name = "langchain-core" },
     { name = "langchain-openai" },
     { name = "tenacity" },
@@ -1116,6 +1118,8 @@ test = [
 
 [package.metadata]
 requires-dist = [
+    { name = "httpx", marker = "extra == 'llm'", specifier = ">=0.28.1" },
+    { name = "jsonschema", specifier = ">=4.26" },
     { name = "jsonschema", marker = "extra == 'test'", specifier = ">=4.18" },
     { name = "langchain-core", marker = "extra == 'llm'", specifier = ">=1.5.2" },
     { name = "langchain-openai", marker = "extra == 'llm'", specifier = ">=1.4.1" },

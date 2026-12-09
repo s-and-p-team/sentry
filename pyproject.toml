@@ -17,6 +17,10 @@ license = { text = "Apache-2.0" }
 dependencies = [
     # The core access-control models (sentry.models).
     "pydantic>=2.7",
+    # Checking a rule against dg's rule schema (sentry.data/policy.schema.json): the policy
+    # split checks each data rule it writes (sentry.policy_split.dg_rules), and the schema is
+    # the core's own contract, so the check belongs in base. Floor: aiac's uv.lock.
+    "jsonschema>=4.26",
 ]
 
 [project.optional-dependencies]
@@ -30,6 +34,10 @@ postgres = []
 # LLM client for the policy split and the rules builder, sentry.llm (#4). tenacity also
 # backs sentry.util.upstream's retry loop. Floors: the versions aiac's uv.lock resolves.
 llm = [
+    # The policy split (sentry.policy_split) needs this extra too. httpx serves only its
+    # optional readers of a running dg (fetch_dg_catalogue, fetch_dg_vocabulary from a URL);
+    # langchain-openai already pulls it in, so naming it costs nothing.
+    "httpx>=0.28.1",
     "langchain-core>=1.5.2",
     "langchain-openai>=1.4.1",
     "tenacity>=9.1.4",
