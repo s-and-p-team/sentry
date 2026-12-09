@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from sentry import carries
+from sentry.data_rules.policy_text import REFUSED_OUTCOMES, caller_verdict
 
 
 def test_the_words_name_only_the_entity_tables_categories():
@@ -48,10 +49,10 @@ def test_labels_in_words(labels, words):
 @pytest.mark.parametrize(
     ("outcome", "asked"),
     [
-        ("mask", "the policy asks to mask it"),
-        ("redact", "the policy asks to redact it"),
-        ("require_approval", "the policy asks for an approval first"),
-        ("escalate", "the policy asks to escalate it"),
+        ("mask", "the policy asks to mask"),
+        ("redact", "the policy asks to redact"),
+        ("require_approval", "the policy asks to require approval"),
+        ("escalate", "the policy asks to escalate"),
     ],
 )
 def test_an_outcome_not_carried_out_is_named(outcome, asked):
@@ -68,3 +69,18 @@ def test_the_context_only_labels_are_computed_once():
     # Review round 3: recomputed on every refusal; the entity table is immutable.
     assert carries.context_only_labels() is carries.context_only_labels()
     assert carries.categories() is carries.categories()
+
+
+@pytest.mark.parametrize("outcome", sorted(REFUSED_OUTCOMES))
+def test_a_refusals_carries_says_what_its_note_says(outcome):
+    # Review round 4: ASKED_FOR repeated REFUSED_OUTCOMES in other words ("asks for an
+    # approval first" beside the note "asks to require approval").
+    note = caller_verdict(outcome, [])["note"]
+    assert (
+        carries.carries(["person.contact"], outcome) == f"personal contact details, and {note}, which is not done yet"
+    )
+    assert carries.ASKED_FOR[outcome] == note
+
+
+def test_asked_for_is_the_callers_notes_not_a_copy():
+    assert carries.ASKED_FOR is REFUSED_OUTCOMES

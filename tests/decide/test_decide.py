@@ -303,20 +303,20 @@ def test_a_block_quotes_the_sentences_and_says_what_the_data_carries():
 
 
 @pytest.mark.parametrize(
-    ("outcome", "note", "asked"),
+    ("outcome", "note"),
     [
-        ("mask", "the policy asks to mask", "the policy asks to mask it"),
-        ("redact", "the policy asks to redact", "the policy asks to redact it"),
-        ("require_approval", "the policy asks to require approval", "the policy asks for an approval first"),
-        ("escalate", "the policy asks to escalate", "the policy asks to escalate it"),
+        ("mask", "the policy asks to mask"),
+        ("redact", "the policy asks to redact"),
+        ("require_approval", "the policy asks to require approval"),
+        ("escalate", "the policy asks to escalate"),
     ],
 )
-def test_an_outcome_this_version_does_not_carry_out_is_refused_with_a_note(outcome, note, asked):
+def test_an_outcome_this_version_does_not_carry_out_is_refused_with_a_note(outcome, note):
     fake = FakeOpa({"risk_level": "medium", "enforcement_type": outcome, "triggered_rules": ["agent/qa-signoff/R1"]})
     decision = _decide(fake)
     assert decision.outcome == BLOCK
     assert decision.verdict == {"verdict": "block", "note": note, "quotes": [AGENT_SENTENCE]}
-    assert decision.carries == f"personal contact details, and {asked}, which is not done yet"
+    assert decision.carries == f"personal contact details, and {note}, which is not done yet"
 
 
 @pytest.mark.parametrize("outcome", ["quarantine", "anonymize", "encrypt"])

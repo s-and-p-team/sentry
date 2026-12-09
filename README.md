@@ -745,7 +745,8 @@ roles, and the intersection is the only one true of each person.
 
 - `sentry.carries`: `labels_in_words(labels)` says the labels as one phrase ("personal
   contact details and an address"); `carries(labels, enforcement_type)` adds what a soft
-  outcome asked for, "which is not done yet". Context-only labels (a category whose entity
+  outcome asked for, in the caller's note's words (`ASKED_FOR` is `REFUSED_OUTCOMES`): "...,
+  and the policy asks to mask, which is not done yet". Context-only labels (a category whose entity
   types carry only `PI`, which `context_only_labels()` reads from the entity table) are
   named only when nothing else is there.
 - `sentry.audit.AuditSender(url, namespace=, timeout=3.0, max_pending=1000,

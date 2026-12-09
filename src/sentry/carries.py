@@ -25,15 +25,17 @@ table's categories (a test holds every key to one: the DAM check's ``person.pers
 which no entity type has, is gone); a category it does not name reads as its second
 part, "``<part>`` information" (``person.device``: "device information").
 
-Standard library and the classifier's config only: nothing heavy.
+Standard library, the classifier's config and the caller's rule's notes
+(:mod:`sentry.data_rules.policy_text`) only: nothing heavy.
 """
 
 from __future__ import annotations
 
 import functools
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 
 from sentry.classification.config import load_entity_metadata
+from sentry.data_rules.policy_text import REFUSED_OUTCOMES
 
 __all__ = [
     "ASKED_FOR",
@@ -63,16 +65,11 @@ LABEL_WORDS: dict[str, str] = {
     "medical.codes": "medical codes",
 }
 
-#: How a refusal names what the policy asked for, for an outcome other than a block.
-ASKED_FOR: dict[str, str] = {
-    "mask": "the policy asks to mask it",
-    "redact": "the policy asks to redact it",
-    "require_approval": "the policy asks for an approval first",
-    "escalate": "the policy asks to escalate it",
-    "quarantine": "the policy asks to quarantine it",
-    "anonymize": "the policy asks to anonymize it",
-    "encrypt": "the policy asks to encrypt it",
-}
+#: How a refusal names what the policy asked for, for an outcome other than a block: the
+#: caller's own note (:data:`sentry.data_rules.policy_text.REFUSED_OUTCOMES`, the contract's
+#: wording), so a refusal's ``note`` and its ``carries`` say the same thing. The same map,
+#: not a copy: read-only by convention.
+ASKED_FOR: Mapping[str, str] = REFUSED_OUTCOMES
 
 #: The regulatory tags that make a category decisive: a finding with none of them is PI only.
 DECISIVE_TAGS = frozenset({"PII", "PHI", "PCI", "CREDENTIALS"})
