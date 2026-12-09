@@ -96,7 +96,7 @@ def test_each_rules_exception_is_its_own_function() -> None:
 
 def test_a_role_constraint_compiles() -> None:
     rego = _compile(_written(accessing_user={"user_roles": ["tester", "qa"]}))
-    assert 'every p in _people { count([r | some r in ["tester", "qa"]; r in p.user_roles]) > 0 }' in rego
+    assert 'some p in _people\n    count([r | some r in ["tester", "qa"]; r in p.user_roles]) > 0' in rego
 
 
 def test_unless_reads_every_person_the_flow_names() -> None:

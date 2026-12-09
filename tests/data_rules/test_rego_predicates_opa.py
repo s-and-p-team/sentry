@@ -251,46 +251,66 @@ def _users(*people):
 TESTER, ADMIN, DEVELOPER = ("bob", ["tester"]), ("dave", ["admin"]), ("alice", ["developer"])
 
 
+CONTRACTOR, EMPLOYEE = ("carl", ["contractor"]), ("erin", ["employee"])
+
+
 @pytest.mark.parametrize(
     ("people", "fires"),
     [
-        ({"accessing_user": _users(TESTER)[0]}, True),
+        ({"accessing_user": _users(CONTRACTOR)[0]}, True),
         (
             {
-                "accessing_user": {"username": "bob,carol", "user_roles": ["tester"]},
-                "accessing_users": _users(TESTER, ("carol", ["tester", "x"])),
+                "accessing_user": {"username": "carl,erin", "user_roles": []},
+                "accessing_users": _users(CONTRACTOR, EMPLOYEE),
             },
             True,
         ),
         (
             {
-                "accessing_user": {"username": "alice,bob", "user_roles": []},
-                "accessing_users": _users(TESTER, DEVELOPER),
+                "accessing_user": {"username": "erin,fred", "user_roles": ["employee"]},
+                "accessing_users": _users(EMPLOYEE, ("fred", ["employee"])),
             },
             False,
         ),
+        ({"accessing_user": _users(EMPLOYEE)[0]}, False),
         # accessing_users, when stated, is who the flow is for, over accessing_user.
-        ({"accessing_user": _users(TESTER)[0], "accessing_users": _users(TESTER, DEVELOPER)}, False),
-        ({"accessing_user": _users(TESTER)[0], "accessing_users": []}, False),
+        ({"accessing_user": _users(EMPLOYEE)[0], "accessing_users": _users(EMPLOYEE, CONTRACTOR)}, True),
+        ({"accessing_user": _users(CONTRACTOR)[0], "accessing_users": []}, False),
         ({}, False),
     ],
-    ids=["one-tester", "two-testers", "a-tester-and-a-developer", "the-list-first", "an-empty-list", "nobody"],
+    ids=[
+        "a-contractor",
+        "a-contractor-and-an-employee",
+        "employees-only",
+        "an-employee",
+        "the-list-first",
+        "an-empty-list",
+        "nobody",
+    ],
 )
-def test_a_role_constraint_holds_when_every_person_has_the_role(opa, people, fires):
+def test_a_role_constraint_holds_when_any_person_has_the_role(opa, people, fires):
+    """A rule's own condition on the user fires as soon as anyone behind the call matches
+    it (fails closed), unlike an exception, which every person must meet."""
     # The schema has a rule's accessing_user name a username too; the compiler takes
     # the roles alone, so the roles are checked alone here.
-    _put_rule(opa, validate=False, accessing_user={"user_roles": ["tester"]})
+    _put_rule(opa, validate=False, accessing_user={"user_roles": ["contractor"]})
     assert _fired(opa, people) == (["DG-001"] if fires else [FALLBACK_RULE_ID])
 
 
-def test_a_username_constraint_holds_only_for_that_one_person(opa):
+def _several(*people):
+    return {
+        "accessing_user": {"username": ",".join(sorted(n for n, _ in people)), "user_roles": []},
+        "accessing_users": _users(*people),
+    }
+
+
+def test_a_username_constraint_holds_when_that_person_is_among_the_people(opa):
     _put_rule(opa, accessing_user={"username": "bob", "user_roles": ["tester"]})
     assert _fired(opa, {"accessing_user": _users(TESTER)[0]}) == ["DG-001"]
-    several = {
-        "accessing_user": {"username": "alice,bob", "user_roles": []},
-        "accessing_users": _users(TESTER, DEVELOPER),
-    }
-    assert _fired(opa, several) == [FALLBACK_RULE_ID]
+    assert _fired(opa, _several(TESTER, DEVELOPER)) == ["DG-001"]
+    assert _fired(opa, _several(ADMIN, DEVELOPER)) == [FALLBACK_RULE_ID]
+    # One person must meet the whole condition: bob without tester, beside a tester, is not it.
+    assert _fired(opa, _several(("bob", ["developer"]), ("alice", ["tester"]))) == [FALLBACK_RULE_ID]
 
 
 @pytest.mark.parametrize(

@@ -497,7 +497,10 @@
                 "observed_business_intent_description": { "type": "string" },
                 "declared_operational_intent": { "type": "string" },
                 "observed_operational_intent": { "type": "string" },
-                "accessing_user": { "$ref": "#/$defs/accessingUser" },
+                "accessing_user": {
+                    "description": "A condition on who the flow is for: it holds when some one person the flow names (its accessing_users, else its accessing_user) has the username and the roles. A flow naming nobody does not meet it. The opposite of unless, which every person must meet: both fail closed.",
+                    "$ref": "#/$defs/accessingUser"
+                },
                 "processing_agents": {
                     "type": "array",
                     "items": { "$ref": "#/$defs/processingAgent" }

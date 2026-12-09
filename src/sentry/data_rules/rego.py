@@ -320,9 +320,11 @@ def _accessing_user_clause(
     *,
     any_of: bool = False,
 ) -> list[str]:
-    """``accessing_user``: matched when the flow names someone and **every** person it
-    names (:func:`_people`) has the username and the roles, as an exception for roles is
-    met only when every person holds one (:func:`_unless_block`)."""
+    """``accessing_user``: matched when **some** person the flow names (:func:`_people`)
+    has the username and the roles; a flow naming nobody does not match. The opposite
+    of an exception (:func:`_unless_block`, met only when every person meets it), and
+    deliberately so: both fail closed, a rule firing as soon as anyone matches it and
+    an exception holding only when no one falls outside it."""
     _check_supported_fields(rule_id, user, {"username", "user_roles"}, path="accessing_user")
     # user_roles are each person's realm roles, as the gate validated them
     # (lineage.principal.roles); [] when the call names none.
@@ -340,7 +342,7 @@ def _accessing_user_clause(
         )
     if not each:
         return []
-    return [_people("_people"), "count(_people) > 0", f"every p in _people {{ {'; '.join(each)} }}"]
+    return [_people("_people"), "some p in _people", *each]
 
 
 def _data_lineage_clause(rule_id: str, lineage: dict[str, Any], *, any_of: bool) -> list[str]:

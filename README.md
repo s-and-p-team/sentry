@@ -658,7 +658,10 @@ The `Decision`:
   `unless: {accessing_user_roles: [tester, admin]}` is met when **every** person holds at
   least one of the roles: a tester with an admin meets it, a developer beside them does not
   (dg's contract, and how DAM's access-control grants treat several people). A rule's own
-  `accessing_user` constraint holds when every person meets it;
+  `accessing_user` condition is the opposite: it holds when **any** person matches it, so
+  a contractor with an employee still fires "the user holds contractor". Both fail closed:
+  a rule fires as soon as anyone matches, an exception holds only when no one falls outside
+  it, as a DAM restriction refuses as soon as anyone lacks the role;
 - no people (or none with a username) is nobody: the flow names no person, and no role
   exception is met.
 

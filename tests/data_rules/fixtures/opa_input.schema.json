@@ -70,7 +70,7 @@
                     "$ref": "policy.schema.json#/$defs/accessingUser"
                 },
                 "accessing_users": {
-                    "description": "Every person behind the flow, when there are several (a call made for several people at once; sentry's decide() states it, dg's pipeline does not), sorted by username. When present, a rule reads it in place of accessing_user: an unless.accessing_user_roles exception is met when every person holds at least one of the listed roles, and a rule's accessing_user constraint when every person meets it. Absent: the people are [accessing_user] when that is present, else nobody. An empty list is nobody, and nobody never meets an exception for roles. An input-only field: no rule of policy.schema.json states it.",
+                    "description": "Every person behind the flow, when there are several (a call made for several people at once; sentry's decide() states it, dg's pipeline does not), sorted by username. When present, a rule reads it in place of accessing_user: an unless.accessing_user_roles exception is met when every person holds at least one of the listed roles, and a rule's accessing_user condition holds when any one person meets it (both fail closed: a rule fires as soon as anyone matches it, an exception holds only when no one falls outside it). Absent: the people are [accessing_user] when that is present, else nobody. An empty list is nobody, and nobody never meets an exception for roles. An input-only field: no rule of policy.schema.json states it.",
                     "type": "array",
                     "items": { "$ref": "policy.schema.json#/$defs/accessingUser" }
                 },
