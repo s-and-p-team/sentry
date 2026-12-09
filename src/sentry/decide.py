@@ -54,7 +54,7 @@ from typing import Any, Protocol
 
 from sentry import carries as _carries
 from sentry.audit import AuditSender, arguments_json
-from sentry.classification import Detector, Verdict, classify
+from sentry.classification import Detector, Verdict, classify, is_projectable
 from sentry.data_rules import destinations
 from sentry.data_rules.opa import OpaClient, OpaError
 from sentry.data_rules.opa_input import AnchorFacts, LegEvidence, build_opa_input
@@ -148,9 +148,24 @@ def labels_of(verdict: Verdict) -> tuple[str, ...]:
     return tuple(sorted({name for finding in verdict.findings if (name := _label(finding))}))
 
 
+def _text_hash(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
 def _content_hash(arguments: Any) -> str:
     """The payload hash: of the same text the audit span carries (:func:`sentry.audit.arguments_json`)."""
-    return hashlib.sha256(arguments_json(arguments).encode("utf-8")).hexdigest()
+    return _text_hash(arguments_json(arguments))
+
+
+def _classifiable_text(arguments: Any, text: str) -> str | None:
+    """*text* (``arguments_json(arguments)``) when it is the arguments' classifiable text
+    too: when the projection serialises them whole (:func:`~sentry.classification.is_projectable`
+    is false), as :func:`~sentry.audit.arguments_json` does, and they are not ``None``
+    (which the projection serialises as ``null``, the audit as ``{}``). Else ``None``: the
+    projection is another text (a bare string, the message bodies), made by classify."""
+    if arguments is None or is_projectable(arguments):
+        return None
+    return text
 
 
 def _catalogue(catalogue: destinations.Catalogue | _CatalogueSource) -> destinations.Catalogue:
@@ -205,6 +220,7 @@ def _audit(
     arguments: Any,
     people: Persons,
     refused: bool,
+    arguments_text: str | None = None,
 ) -> tuple[str, str] | None:
     """Send the decision's audit span, when there is a sender. Never raises: the people's
     principal is made, and the span encoded, inside the one guard."""
@@ -212,7 +228,13 @@ def _audit(
         return None
     try:
         return audit.record(
-            agent=agent, host=host, tool=tool, arguments=arguments, principal=principal(people), refused=refused
+            agent=agent,
+            host=host,
+            tool=tool,
+            arguments=arguments,
+            principal=principal(people),
+            refused=refused,
+            arguments_text=arguments_text,
         )
     except Exception as exc:  # noqa: BLE001 - the audit never changes a decision
         log.warning("audit: the decision's span was not sent (%s)", type(exc).__name__)
@@ -336,11 +358,14 @@ def decide_classified(
     tool: str | None = None,
     arguments: Any = None,
     payload_hash: str | None = None,
+    arguments_text: str | None = None,
 ) -> Decision:
     """:func:`decide` for arguments already classified: *verdict* is their
-    :class:`~sentry.classification.Verdict`. *arguments* are only for the audit span."""
+    :class:`~sentry.classification.Verdict`. *arguments* are only for the audit span;
+    *arguments_text* is ``sentry.audit.arguments_json(arguments)`` when the caller holds
+    it (:func:`decide` does), so the span does not serialise them again."""
     interaction_id = interaction_id or uuid.uuid4().hex
-    call = {"agent": agent, "host": host, "tool": tool, "arguments": arguments}
+    call = {"agent": agent, "host": host, "tool": tool, "arguments": arguments, "arguments_text": arguments_text}
     everyone = _read_people(people, interaction_id)
     if isinstance(everyone, Decision):
         return _with_audit(everyone, audit, people=Persons(), **call)
@@ -395,13 +420,16 @@ def decide(
     - *tool*: the tool's name, for the audit span (``mcp.tool``) only.
     """
     interaction_id = interaction_id or uuid.uuid4().hex
-    call = {"agent": agent, "host": host, "tool": tool, "arguments": arguments}
+    call: dict[str, Any] = {"agent": agent, "host": host, "tool": tool, "arguments": arguments}
     everyone = _read_people(people, interaction_id)
     if isinstance(everyone, Decision):
         return _with_audit(everyone, audit, people=Persons(), **call)
     try:
-        payload_hash = _content_hash(arguments)
-        verdict = classify(payload_hash, arguments, detector)
+        # The arguments are serialised once: the payload hash, the audit span and, where
+        # it is the same text, the classification read this one text.
+        text = call["arguments_text"] = arguments_json(arguments)
+        payload_hash = _text_hash(text)
+        verdict = classify(payload_hash, arguments, detector, text=_classifiable_text(arguments, text))
     except Exception as exc:  # noqa: BLE001 - a call that cannot be classified is not allowed
         return _with_audit(
             _failed(interaction_id, "the arguments could not be classified", exc), audit, people=everyone, **call
@@ -419,4 +447,5 @@ def decide(
         tool=tool,
         arguments=arguments,
         payload_hash=payload_hash,
+        arguments_text=text,
     )

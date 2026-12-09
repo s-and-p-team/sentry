@@ -732,7 +732,9 @@ roles, and the intersection is the only one true of each person.
   `namespace` is `lineage.self.namespace`, a DNS label. `flush(timeout)` waits for the queue,
   for tests and shutdown. The span's `input.value` is the arguments as the decision hashes
   them (`arguments_json`: keys sorted, a value JSON has no form for as its `str`, and no
-  arguments as `{}`).
+  arguments as `{}`). `decide()` serialises the arguments once: the payload hash, the span
+  and, where the projection is that same text (arguments serialised whole), the
+  classification all read it.
 
 Recording refusals for security is the integration's own log's job; the audit span is for
 dg's console.

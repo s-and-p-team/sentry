@@ -53,6 +53,8 @@ def classify(
     content: object,
     detector: Detector | None = None,
     model_version: int = STUB_MODEL_VERSION,
+    *,
+    text: str | None = None,
 ) -> Verdict:
     """Return the **Classification** verdict for one payload.
 
@@ -67,10 +69,15 @@ def classify(
 
     *model_version* is stamped on the verdict. Pass it together with *detector*, so a
     verdict's findings and its generation never disagree.
+
+    *text* is *content*'s **Classifiable text** (:func:`.projection.project`) when the
+    caller already holds it, so the content is not serialised a second time; the caller
+    passes only that exact text (:func:`sentry.decide.decide` passes its serialisation of
+    the arguments only where the projection is that same serialisation).
     """
     det = detector if detector is not None else _DEFAULT_DETECTOR
 
-    classifiable_text = projection.project(content)
+    classifiable_text = projection.project(content) if text is None else text
     annotations = det.detect(classifiable_text)
 
     entity_metadata = _config.load_entity_metadata()

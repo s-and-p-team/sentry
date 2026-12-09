@@ -174,11 +174,14 @@ def request_span(
     arguments: Any,
     principal: Principal | None = None,
     max_payload_bytes: int = DEFAULT_MAX_PAYLOAD_BYTES,
+    arguments_text: str | None = None,
 ) -> bytes:
     """The contract's outbound MCP request span for one tool call, its arguments as
-    ``input.value`` (:func:`arguments_json`, cut at *max_payload_bytes*)."""
+    ``input.value`` (:func:`arguments_json`, cut at *max_payload_bytes*). *arguments_text*
+    is ``arguments_json(arguments)`` when the caller already holds it (the decision
+    does), so the arguments are not serialised again."""
     now = time.time_ns()
-    value = arguments_json(arguments)
+    value = arguments_json(arguments) if arguments_text is None else arguments_text
     size = len(value.encode())
     if size > max_payload_bytes:
         value = value.encode()[:max_payload_bytes].decode("utf-8", errors="ignore") + "…[truncated]"
@@ -277,9 +280,11 @@ class AuditSender:
         arguments: Any,
         principal: Principal | None,
         refused: bool,
+        arguments_text: str | None = None,
     ) -> tuple[str, str] | None:
         """Encode one decided call (its request span, and when *refused* the denied
-        response) and :meth:`send` it. Returns the exchange's ``(trace id, exchange id)``,
+        response) and :meth:`send` it. *arguments_text* is ``arguments_json(arguments)``
+        when the caller holds it (:func:`request_span`). Returns the exchange's ``(trace id, exchange id)``,
         hex, as dg keys it, when the record was queued; ``None`` when the queue was full
         and it was dropped, so no id names a span that will never arrive."""
         trace_id, span_id = secrets.token_bytes(16), secrets.token_bytes(8)
@@ -292,6 +297,7 @@ class AuditSender:
                 arguments=arguments,
                 principal=principal,
                 max_payload_bytes=self.max_payload_bytes,
+                arguments_text=arguments_text,
             )
         ]
         if refused:

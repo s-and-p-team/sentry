@@ -3,6 +3,8 @@ destination, the agent, the people), the decision it returns, and that it fails 
 
 from __future__ import annotations
 
+import datetime
+
 import httpx
 import pytest
 
@@ -473,3 +475,67 @@ def test_an_audit_that_raises_changes_no_decision_on_any_path(people):
 
     decision = _decide(FakeOpa(), people=people, audit=Raising())
     assert decision.outcome == (ALLOW if not isinstance(people, str) else UNDECIDED) and decision.audit is None
+
+
+# --- the arguments are serialised once (review round 2) ---------------------------------------
+
+
+class _Counted:
+    """A value JSON has no form for: each serialisation of the arguments calls its str once."""
+
+    def __init__(self) -> None:
+        self.serialised = 0
+
+    def __str__(self) -> str:
+        self.serialised += 1
+        return "counted"
+
+
+@pytest.mark.parametrize("people", [[], "bob"])
+def test_decide_serialises_the_arguments_once_for_the_hash_the_classification_and_the_span(people):
+    from tests.decide import _otlp
+
+    counted = _Counted()
+    audit, post = _audited()
+    decision = _decide(FakeOpa(), arguments={"body": EMAIL, "x": counted}, audit=audit, people=people)
+    assert decision.audit is not None and audit.flush(5)
+    assert counted.serialised == 1
+    value = _otlp.spans(post.exports[0])[0]["attributes"]["input.value"]
+    assert value == f'{{"body": "{EMAIL}", "x": "counted"}}'
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"body": EMAIL, "n": 3, "nested": {"z": [1, "é"], "a": None}},
+        [EMAIL, {"k": "v"}],
+        {"messages": [{"message.content": EMAIL}]},
+        {"messages": [{"message.role": "tool"}]},
+        {"messages": [{"message.content": EMAIL}], "other": "x"},
+        EMAIL,
+        "",
+        None,
+        42,
+        {"when": datetime.date(2026, 12, 9)},
+    ],
+    ids=[
+        "a-dict",
+        "a-list",
+        "the-envelope",
+        "an-envelope-with-no-text",
+        "an-envelope-with-a-sibling",
+        "a-string",
+        "an-empty-string",
+        "none",
+        "a-number",
+        "a-date",
+    ],
+)
+def test_the_text_decide_passes_to_the_classification_is_its_projection_or_none(arguments):
+    from sentry.audit import arguments_json
+    from sentry.classification import classify, project
+    from sentry.decide import _classifiable_text
+
+    text = _classifiable_text(arguments, arguments_json(arguments))
+    assert text is None or text == project(arguments)
+    assert classify("h", arguments, EMAIL_FINDING, text=text) == classify("h", arguments, EMAIL_FINDING)
