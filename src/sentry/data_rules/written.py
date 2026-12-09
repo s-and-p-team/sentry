@@ -1,0 +1,275 @@
+"""Rules written from a policy's text: checked and composed (dg issue #394).
+
+Moved from dg's ``data_governance.risk.rules.written``: its pure half. The contract is
+dg's docs/policy-text-rules.md. A write carries the rules of one policy version for
+one scope, the organisation or one agent; it replaces that scope's rules, all or none:
+
+1. every rule is checked against the subset of dg's rule format a rule from text may
+   use (:func:`check_write`), then the whole policy against the rule schema when it is
+   compiled (:func:`compile_composed`);
+2. the policy is composed (:func:`compose`): the organisation's rules (the shipped
+   catalogue while none has been written) and every agent's, each keyed
+   ``org/<rule_id>`` or ``agent/<agent>/<rule_id>``;
+3. it is compiled with dg's own compiler (:func:`compile_composed`).
+
+Storing a write and publishing the compiled policy to OPA are not here: they need
+Postgres and OPA, and belong to the stores and to ``decide()``.
+"""
+
+from __future__ import annotations
+
+import copy
+import dataclasses
+import json
+import re
+from typing import Any
+
+import jsonschema
+
+from sentry.data_rules import catalog
+from sentry.data_rules.rego import compile_policy
+
+__all__ = [
+    "ORGANISATION",
+    "AGENT",
+    "ENFORCEMENT_TYPES",
+    "RULE_FIELDS",
+    "ITEM_FIELDS",
+    "DEST_FIELDS",
+    "Write",
+    "WriteRefused",
+    "check_write",
+    "compose",
+    "compile_composed",
+]
+
+ORGANISATION = "organisation"
+AGENT = "agent"
+
+# What a rule from text may ask for; the four after block are refused by the caller
+# in the first version, which names them (contract section 4).
+ENFORCEMENT_TYPES = ("block", "mask", "redact", "require_approval", "escalate")
+
+_RULE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+_AGENT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,252}")
+
+# The subset of dg's rule format a rule written from text may use.
+RULE_FIELDS = frozenset(
+    {
+        "rule_id",
+        "rule_name",
+        "rule_categories",
+        "rule_sources",
+        "source_text",
+        "event_type",
+        "data_items",
+        "data_lineage",
+        "data_destinations",
+        "processing_agents",
+        "unless",
+        "rule_decision",
+    }
+)
+ITEM_FIELDS = frozenset({"regulatory_tags", "list_of_entities", "entities", "classification_level"})
+DEST_FIELDS = frozenset(
+    {
+        "data_destination_types",
+        "data_destination_categories",
+        "data_destination_trust_level",
+        "data_destination_trust_level_category",
+    }
+)
+
+
+class WriteRefused(ValueError):
+    """A write dg does not take, with every reason."""
+
+    def __init__(self, errors: list[str]) -> None:
+        super().__init__("; ".join(errors))
+        self.errors = errors
+
+
+@dataclasses.dataclass(frozen=True)
+class Write:
+    scope_kind: str
+    agent_name: str  # "" for the organisation
+    policy: dict[str, str]
+    writer: str
+    rules: list[dict[str, Any]]  # as written
+    unclear: list[dict[str, str]]
+
+    @property
+    def scope(self) -> dict[str, Any]:
+        if self.scope_kind == ORGANISATION:
+            return {"kind": ORGANISATION}
+        return {"kind": AGENT, "processing_agents": [self.agent_name]}
+
+    @property
+    def prefix(self) -> str:
+        return "org/" if self.scope_kind == ORGANISATION else f"agent/{self.agent_name}/"
+
+    def keyed_rules(self) -> list[dict[str, Any]]:
+        """The rules as dg compiles them: keyed by scope, the explanation the
+        sentence, an agent's scope its ``processing_agents``."""
+        out = []
+        for rule in self.rules:
+            keyed = copy.deepcopy(rule)
+            keyed["rule_id"] = self.prefix + rule["rule_id"]
+            keyed.setdefault("rule_name", keyed["rule_id"])
+            keyed.setdefault("rule_categories", [])
+            keyed.setdefault(
+                "rule_sources", [{"document_name": self.policy["name"], "version": self.policy["version"]}]
+            )
+            keyed["rule_decision"]["explanation"] = rule["source_text"]
+            keyed["rule_decision"].setdefault("confidence", 1.0)
+            keyed["rule_decision"].setdefault(
+                "risk_level", "high" if keyed["rule_decision"]["enforcement_type"] == "block" else "medium"
+            )
+            keyed["rule_decision"].setdefault("allowed_actions", [])
+            if self.scope_kind == AGENT:
+                keyed["processing_agents"] = [{"agent_name": self.agent_name}]
+            out.append(keyed)
+        return out
+
+    def answer(self) -> dict[str, Any]:
+        return {
+            "policy": self.policy,
+            "scope": self.scope,
+            "writer": self.writer,
+            "rules": [self.prefix + r["rule_id"] for r in self.rules],
+            "unclear": self.unclear,
+        }
+
+    def stored_form(self) -> dict[str, Any]:
+        return {**self.answer(), "rules": self.rules}
+
+
+def _nonempty_str(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _check_rule(rule: Any, i: int, write_scope: tuple[str, str]) -> list[str]:
+    where = f"rules[{i}]"
+    if not isinstance(rule, dict):
+        return [f"{where}: a rule is an object"]
+    errors = []
+    extra = set(rule) - RULE_FIELDS
+    if extra:
+        errors.append(f"{where}: a rule written from text does not use {', '.join(sorted(extra))}")
+    if not isinstance(rule.get("rule_id"), str) or not _RULE_ID.fullmatch(rule["rule_id"]):
+        errors.append(f"{where}: rule_id is 1 to 64 letters, digits, '.', '_' or '-'")
+    if not _nonempty_str(rule.get("source_text")):
+        errors.append(f"{where}: source_text, the sentence verbatim, is required")
+    items = rule.get("data_items", [])
+    if not isinstance(items, list) or len(items) > 1:
+        errors.append(f"{where}: data_items has at most one entry")
+    else:
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            extra = set(item) - ITEM_FIELDS
+            if extra:
+                errors.append(f"{where}.data_items[0]: does not use {', '.join(sorted(extra))}")
+            entities = item.get("entities")
+            if entities is not None and (
+                not isinstance(entities, list)
+                or len(entities) != 1
+                or not isinstance(entities[0], dict)
+                or set(entities[0]) != {"category"}
+            ):
+                errors.append(f"{where}.data_items[0].entities: one entry naming only a category")
+    dests = rule.get("data_destinations", [])
+    if not isinstance(dests, list) or len(dests) > 1:
+        errors.append(f"{where}: data_destinations has at most one entry")
+    else:
+        for dest in dests:
+            if isinstance(dest, dict) and set(dest) - DEST_FIELDS:
+                errors.append(
+                    f"{where}.data_destinations[0]: does not use {', '.join(sorted(set(dest) - DEST_FIELDS))}"
+                )
+    lineage = rule.get("data_lineage")
+    if lineage is not None and (not isinstance(lineage, dict) or set(lineage) != {"transformations"}):
+        errors.append(f"{where}.data_lineage: names transformations only")
+    agents = rule.get("processing_agents")
+    if agents is not None:
+        kind, name = write_scope
+        if kind != AGENT or agents != [{"agent_name": name}]:
+            errors.append(f"{where}: processing_agents is set by an agent's scope, and names that agent only")
+    decision = rule.get("rule_decision")
+    if not isinstance(decision, dict) or decision.get("enforcement_type") not in ENFORCEMENT_TYPES:
+        errors.append(f"{where}: rule_decision.enforcement_type is one of {', '.join(ENFORCEMENT_TYPES)}")
+    return errors
+
+
+def check_write(body: Any, *, scope_kind: str, agent_name: str = "") -> Write:
+    """*body* as a :class:`Write` for the scope its path names, or
+    :class:`WriteRefused` with every reason. Does not compile."""
+    if scope_kind == AGENT and not _AGENT_NAME.fullmatch(agent_name or ""):
+        raise WriteRefused([f"agent name {agent_name!r} is not a name"])
+    if not isinstance(body, dict):
+        raise WriteRefused(["a write is an object"])
+    errors = []
+    extra = set(body) - {"policy", "scope", "writer", "rules", "unclear"}
+    if extra:
+        errors.append(f"unknown field(s): {', '.join(sorted(extra))}")
+    policy = body.get("policy")
+    if not (
+        isinstance(policy, dict)
+        and set(policy) == {"name", "version"}
+        and all(_nonempty_str(v) for v in policy.values())
+    ):
+        errors.append('policy is {"name": …, "version": …}')
+    expected = (
+        {"kind": ORGANISATION} if scope_kind == ORGANISATION else {"kind": AGENT, "processing_agents": [agent_name]}
+    )
+    if body.get("scope") != expected:
+        errors.append(f"scope must be {json.dumps(expected)}, as the path says")
+    if not _nonempty_str(body.get("writer")):
+        errors.append("writer names the system that writes")
+    rules = body.get("rules")
+    if not isinstance(rules, list):
+        errors.append("rules is a list")
+        rules = []
+    unclear = body.get("unclear", [])
+    if not isinstance(unclear, list) or not all(
+        isinstance(u, dict) and set(u) == {"text", "reason"} and all(_nonempty_str(v) for v in u.values())
+        for u in unclear
+    ):
+        errors.append('unclear is a list of {"text": …, "reason": …}')
+    for i, rule in enumerate(rules):
+        errors.extend(_check_rule(rule, i, (scope_kind, agent_name)))
+    ids = [r.get("rule_id") for r in rules if isinstance(r, dict)]
+    dupes = sorted({i for i in ids if isinstance(i, str) and ids.count(i) > 1})
+    if dupes:
+        errors.append(f"rule_id given twice: {', '.join(dupes)}")
+    if errors:
+        raise WriteRefused(errors)
+    return Write(scope_kind, agent_name, dict(policy), body["writer"], copy.deepcopy(rules), list(unclear))
+
+
+def compose(org: Write | None, agents: list[Write], *, source: catalog.Source = None) -> dict[str, Any]:
+    """The whole policy dg enforces: the organisation's rules (the catalogue's until
+    one is written) and every agent's, agents in name order.
+
+    The envelope, and the organisation's rules while none is written, come from the
+    catalogue at *source* (:func:`catalog.load_rules_source`; the shipped one by
+    default)."""
+    policy = copy.deepcopy(catalog.load_rules_source(source))
+    rules = org.keyed_rules() if org is not None else policy["rules"]
+    for agent in sorted(agents, key=lambda w: w.agent_name):
+        rules = [*rules, *agent.keyed_rules()]
+    policy["rules"] = rules
+    if org is not None:
+        policy["version"] = f"{org.policy['name']}@{org.policy['version']}"
+    return policy
+
+
+def compile_composed(policy: dict[str, Any]) -> str:
+    """Compile with dg's compiler; a failure is the write's refusal."""
+    try:
+        return compile_policy(policy, validate=True)
+    except jsonschema.ValidationError as exc:
+        path = "/".join(str(p) for p in exc.absolute_path)
+        raise WriteRefused([f"{path or 'policy'}: {exc.message}"]) from exc
+    except NotImplementedError as exc:
+        raise WriteRefused([str(exc)]) from exc

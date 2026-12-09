@@ -17,6 +17,8 @@ license = { text = "Apache-2.0" }
 dependencies = [
     # The core access-control models (sentry.models).
     "pydantic>=2.7",
+    # The rule schema check of the compiler (sentry.data_rules).
+    "jsonschema>=4.18",
 ]
 
 [project.optional-dependencies]
@@ -37,8 +39,6 @@ llm = [
 # Test tooling. testcontainers is imported only by the opa/postgres fixtures, lazily.
 test = [
     "pytest>=8.3",
-    # Checks the shipped rule catalogue against the rule schema (tests/test_vocabulary.py).
-    "jsonschema>=4.18",
     "testcontainers>=4.15",
 ]
 

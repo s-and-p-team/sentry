@@ -1,0 +1,184 @@
+"""Rules written from a policy's text: the check and compose half (dg issue #394), no Postgres.
+
+dg tests these through its write endpoints (``tests/risk/rules/test_written_rules_api.py``,
+which needs Postgres and OPA; storing and publishing stay in dg until the stores and
+``decide()`` move). Here the same cases run on :func:`written.check_write`,
+:func:`written.compose` and :func:`written.compile_composed` directly: a write dg
+refuses with 422 is a :class:`written.WriteRefused` here, with the same reason.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+from typing import Any
+
+import pytest
+
+from sentry.data_rules import catalog, written
+
+
+def _rule(rule_id="R1", text="Email addresses must never be posted to GitHub.", **fields):
+    rule = {
+        "rule_id": rule_id,
+        "source_text": text,
+        "data_items": [{"list_of_entities": ["EMAIL"]}],
+        "data_destinations": [{"data_destination_types": ["github"]}],
+        "rule_decision": {"enforcement_type": "block", "explanation": text, "confidence": 1.0},
+    }
+    rule.update(fields)
+    return rule
+
+
+def _write(*rules, scope=None, unclear=(), version="v1"):
+    return {
+        "policy": {"name": "Security policy", "version": version},
+        "scope": scope or {"kind": "organisation"},
+        "writer": "sentry",
+        "rules": list(rules),
+        "unclear": list(unclear),
+    }
+
+
+def _agent_scope(name):
+    return {"kind": "agent", "processing_agents": [name]}
+
+
+def _check_and_compile(body: Any, **scope: str) -> str:
+    """What dg's write does before it stores and publishes: check, compose, compile."""
+    new = written.check_write(body, **scope)
+    org, agents = (new, []) if new.scope_kind == written.ORGANISATION else (None, [new])
+    return written.compile_composed(written.compose(org, agents))
+
+
+def test_compose_keys_rules_and_sets_the_sentence_as_explanation():
+    org = written.check_write(
+        _write(_rule(rule_decision={"enforcement_type": "mask", "explanation": "other", "confidence": 1})),
+        scope_kind="organisation",
+    )
+    agent = written.check_write(_write(_rule(), scope=_agent_scope("bot")), scope_kind="agent", agent_name="bot")
+    policy = written.compose(org, [agent])
+    assert [r["rule_id"] for r in policy["rules"]] == ["org/R1", "agent/bot/R1"]
+    assert policy["rules"][0]["rule_decision"]["explanation"] == "Email addresses must never be posted to GitHub."
+    assert policy["rules"][1]["processing_agents"] == [{"agent_name": "bot"}]
+    shipped = written.compose(None, [])
+    assert shipped["rules"] == copy.deepcopy(catalog.load_rules_source())["rules"]
+
+
+def test_compose_defaults_a_written_rules_metadata_and_names_the_policy_version():
+    org = written.check_write(_write(_rule()), scope_kind="organisation")
+    policy = written.compose(org, [])
+    (rule,) = policy["rules"]
+    assert rule["rule_name"] == "org/R1"
+    assert rule["rule_categories"] == []
+    assert rule["rule_sources"] == [{"document_name": "Security policy", "version": "v1"}]
+    assert rule["rule_decision"]["risk_level"] == "high"
+    assert rule["rule_decision"]["allowed_actions"] == []
+    assert policy["version"] == "Security policy@v1"
+    # A mask is not a block: medium.
+    masked = written.check_write(
+        _write(_rule(rule_decision={"enforcement_type": "mask", "explanation": "x", "confidence": 1})),
+        scope_kind="organisation",
+    )
+    assert written.compose(masked, [])["rules"][0]["rule_decision"]["risk_level"] == "medium"
+
+
+def test_compose_orders_agents_by_name_after_the_organisations_rules():
+    a = written.check_write(_write(_rule(), scope=_agent_scope("b-bot")), scope_kind="agent", agent_name="b-bot")
+    b = written.check_write(_write(_rule(), scope=_agent_scope("a-bot")), scope_kind="agent", agent_name="a-bot")
+    ids = [r["rule_id"] for r in written.compose(None, [a, b])["rules"]]
+    assert ids[-2:] == ["agent/a-bot/R1", "agent/b-bot/R1"]
+    assert ids[:-2] == [r["rule_id"] for r in catalog.load_rules_source()["rules"]]
+
+
+def test_compose_takes_the_catalogue_from_a_source(tmp_path):
+    source = tmp_path / "catalog.json"
+    policy = catalog.load_rules_source()
+    source.write_text(json.dumps({**policy, "rules": policy["rules"][:1]}))
+    assert [r["rule_id"] for r in written.compose(None, [], source=source)["rules"]] == ["DG-001"]
+
+
+def test_compose_does_not_change_the_catalogue():
+    before = copy.deepcopy(catalog.load_rules_source())
+    org = written.check_write(_write(_rule()), scope_kind="organisation")
+    written.compose(org, [])["rules"].append({"rule_id": "x"})
+    written.compose(None, [])["rules"].append({"rule_id": "x"})
+    assert catalog.load_rules_source() == before
+
+
+def test_a_write_compiles_with_its_keyed_rules():
+    rego = _check_and_compile(_write(_rule()), scope_kind="organisation")
+    assert 'triggered_rules contains "org/R1"' in rego
+
+
+def test_the_answer_and_the_stored_form():
+    w = written.check_write(
+        _write(_rule(), unclear=[{"text": "Be careful.", "reason": "no outcome"}]), scope_kind="organisation"
+    )
+    assert w.answer() == {
+        "policy": {"name": "Security policy", "version": "v1"},
+        "scope": {"kind": "organisation"},
+        "writer": "sentry",
+        "rules": ["org/R1"],
+        "unclear": [{"text": "Be careful.", "reason": "no outcome"}],
+    }
+    assert w.stored_form()["rules"][0]["rule_id"] == "R1"
+    agent = written.check_write(_write(_rule(), scope=_agent_scope("bot")), scope_kind="agent", agent_name="bot")
+    assert agent.scope == _agent_scope("bot") and agent.answer()["rules"] == ["agent/bot/R1"]
+
+
+@pytest.mark.parametrize(
+    "bad,reason",
+    [
+        ({"data_items": [{"list_of_entities": ["NOT_AN_ENTITY"]}]}, "NOT_AN_ENTITY"),
+        ({"rule_decision": {"enforcement_type": "warn", "explanation": "x", "confidence": 1}}, "enforcement_type"),
+        ({"source_text": ""}, "source_text"),
+        ({"scope": [{"action_type": "send", "count": 1, "time_span": 1}]}, "does not use scope"),
+        ({"processing_agents": [{"agent_name": "qa-signoff"}]}, "processing_agents"),
+        (
+            {"data_destinations": [{"data_destination_types": ["github"]}, {"data_destination_types": ["slack"]}]},
+            "at most one",
+        ),
+    ],
+)
+def test_a_bad_rule_refuses_the_whole_write(bad, reason):
+    body = _write(_rule("R9", data_items=[{"list_of_entities": ["SSN"]}]), _rule("R10", **bad), version="v2")
+    with pytest.raises(written.WriteRefused) as refused:
+        _check_and_compile(body, scope_kind="organisation")
+    assert reason in str(refused.value) and refused.value.errors
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        _write(_rule(), scope={"kind": "agent", "processing_agents": ["qa-signoff"]}),
+        {**_write(_rule()), "policy": {"name": "p"}},
+        {**_write(_rule()), "unclear": [{"text": "x"}]},
+        {**_write(_rule()), "extra": 1},
+        _write(_rule("R1"), _rule("R1")),
+        "not an object",
+    ],
+)
+def test_a_malformed_write_is_refused(body):
+    with pytest.raises(written.WriteRefused):
+        written.check_write(body, scope_kind="organisation")
+
+
+def test_an_agent_write_names_its_agent():
+    with pytest.raises(written.WriteRefused, match="is not a name"):
+        written.check_write(_write(_rule(), scope=_agent_scope("")), scope_kind="agent", agent_name="")
+    with pytest.raises(written.WriteRefused, match="as the path says"):
+        written.check_write(_write(_rule(), scope=_agent_scope("a")), scope_kind="agent", agent_name="b")
+    w = written.check_write(
+        _write(_rule(processing_agents=[{"agent_name": "bot"}]), scope=_agent_scope("bot")),
+        scope_kind="agent",
+        agent_name="bot",
+    )
+    assert w.keyed_rules()[0]["processing_agents"] == [{"agent_name": "bot"}]
+
+
+def test_every_reason_is_reported():
+    body = {**_write(_rule("bad id!", source_text="")), "writer": ""}
+    with pytest.raises(written.WriteRefused) as refused:
+        written.check_write(body, scope_kind="organisation")
+    assert len(refused.value.errors) == 3

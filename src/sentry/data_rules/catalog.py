@@ -1,0 +1,218 @@
+"""The rule catalogue, read-only: the raw envelope and its flattened serving views.
+
+Moved from dg's ``data_governance.risk.rules.catalog`` (dg issue #107). The catalogue
+is the policy component's file, not sentry's to author: this module never writes it,
+it only reads it.
+
+Which file is read is the caller's choice, passed in, never read from the
+environment:
+
+Every function takes it as ``source``:
+
+- ``source=None`` (the default) is the shipped catalogue, sentry's package data
+  (:func:`sentry.vocabulary.shipped_rules`);
+- ``source=<path>`` is a file, for example dg's ``RISK_RULES_SOURCE`` (on a cluster,
+  the ``rules_source.json`` key of the ``opa-policy`` ConfigMap), so the served
+  catalogue is the one OPA's policy was compiled from.
+
+A file is memoized per identity (path, inode, mtime, size): a ConfigMap mount is
+updated in place by the kubelet, and the next read after such an update re-parses
+the file, so the served catalogue follows the deployed one without a restart.
+:func:`reload` drops the memo outright. A missing file raises
+:class:`CatalogUnavailable`, never a fallback to the shipped copy.
+
+The file is in the real policy-engine shape (a nested ``rule_decision`` per rule,
+``rule_categories``), a valid instance of the rule schema
+(:func:`sentry.vocabulary.schema`). :func:`list_rules` and :func:`get_rule` flatten
+each rule to dg's §6.5 serving shape on read (:func:`_flatten_rule`), and
+:func:`list_rules` filters and sorts by keyword; ``risk_level`` and ``enforcement``
+sort by the severity orders of :mod:`sentry.severity`.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from collections.abc import Callable, Iterable
+from pathlib import Path
+from typing import Any
+
+from sentry import vocabulary
+from sentry.severity import ENFORCEMENT_ORDER, RISK_LEVEL_ORDER
+
+__all__ = [
+    "CatalogUnavailable",
+    "Source",
+    "load_rules_source",
+    "bundle_version",
+    "list_rules",
+    "get_rule",
+    "category_counts",
+    "reload",
+    "SORT_KEYS",
+]
+
+Source = str | os.PathLike[str] | None
+
+# Fields ``list_rules`` accepts for ``sort_by``: the stable, meaningfully orderable
+# ones (not ``categories``, a list, nor ``confidence``, outside the serving shape).
+SORT_KEYS: frozenset[str] = frozenset({"risk_level", "enforcement", "rule_id", "rule_name", "event_type"})
+
+# Sortable fields with a severity ranking rather than a lexicographic one. Unranked
+# or missing values sort last (``ranks.get(value, len(order))``).
+_RANKED_FIELDS: dict[str, tuple[str, ...]] = {
+    "risk_level": RISK_LEVEL_ORDER,
+    "enforcement": ENFORCEMENT_ORDER,
+}
+
+
+class CatalogUnavailable(FileNotFoundError):
+    """No file at the given path. Raised rather than falling back to the shipped
+    copy: serving a catalogue OPA does not enforce is the drift a path exists to
+    remove (on dg's cluster, the window before the ``opa-policy`` ConfigMap exists)."""
+
+
+# The shipped catalogue, parsed once; and per path, (path, inode, mtime_ns, size)
+# of the file a memo was parsed from, with the parsed envelope.
+_shipped: dict[str, Any] | None = None
+_memo: dict[str, tuple[tuple[str, int, int, int], dict[str, Any]]] = {}
+
+
+def load_rules_source(source: Source = None) -> dict[str, Any]:
+    """The raw catalogue: the whole envelope (``policy_id``, ``version``, ``status``,
+    ``rules``, ...), not only its rule list.
+
+    With no *source*, the shipped catalogue. With a path, that file, memoized on its
+    identity: a ``stat`` per call is the whole cost of noticing that the file behind
+    the path was replaced. The same object is returned while the file is unchanged;
+    a caller that changes it deep-copies it first.
+    """
+    global _shipped
+    if source is None:
+        if _shipped is None:
+            _shipped = vocabulary.shipped_rules()
+        return _shipped
+    path = Path(source)
+    try:
+        st = path.stat()
+    except FileNotFoundError:
+        raise CatalogUnavailable(f"rule catalog not found at {path}") from None
+    key = (os.fspath(path), st.st_ino, st.st_mtime_ns, st.st_size)
+    cached = _memo.get(key[0])
+    if cached is None or cached[0] != key:
+        with path.open(encoding="utf-8") as f:
+            cached = (key, json.load(f))
+        _memo[key[0]] = cached
+    return cached[1]
+
+
+def reload() -> None:
+    """Drop every memo, so the next call re-reads unconditionally, whatever a file's
+    stat says (a file rewritten within the mtime resolution, or a test)."""
+    global _shipped
+    _shipped = None
+    _memo.clear()
+
+
+def bundle_version(*, source: Source = None) -> str:
+    """The catalogue's ``version`` field."""
+    return load_rules_source(source).get("version", "")
+
+
+def _flatten_rule(raw_rule: dict[str, Any]) -> dict[str, Any]:
+    """One nested on-disk rule entry in the flat §6.5 serving shape."""
+    decision = raw_rule.get("rule_decision") or {}
+    return {
+        "rule_id": raw_rule.get("rule_id"),
+        "rule_name": raw_rule.get("rule_name"),
+        "categories": list(raw_rule.get("rule_categories") or []),
+        "risk_level": decision.get("risk_level"),
+        "enforcement": decision.get("enforcement_type"),
+        "explanation": decision.get("explanation"),
+        "event_type": raw_rule.get("event_type"),
+        "data_items": list(raw_rule.get("data_items") or []),
+        "data_destinations": list(raw_rule.get("data_destinations") or []),
+        "allowed_actions": list(decision.get("allowed_actions") or []),
+        "rule_sources": list(raw_rule.get("rule_sources") or []),
+    }
+
+
+def _accepts(value: Any, criterion: str | Iterable[str] | None) -> bool:
+    """Whether *value* satisfies one optional filter criterion.
+
+    ``None`` accepts everything; a bare string matches exactly; any other iterable
+    matches when *value* is among its members, so an empty collection accepts
+    nothing (a caller narrowing to zero accepted values gets no rules, not all).
+    Matching is exact and case-sensitive: the values are opaque strings.
+    """
+    if criterion is None:
+        return True
+    if isinstance(criterion, str):
+        return value == criterion
+    return value in set(criterion)
+
+
+def _sort_key(field: str) -> Callable[[dict[str, Any]], Any]:
+    """The ordering key for one sortable field: severity for the ranked fields,
+    lexicographic otherwise; missing or unrecognised values last either way."""
+    if field in _RANKED_FIELDS:
+        order = _RANKED_FIELDS[field]
+        ranks = {value: rank for rank, value in enumerate(order)}
+        return lambda rule: ranks.get(rule.get(field), len(order))
+    # (0, value) for present values, (1, "") for missing: absent values after every
+    # present one, ascending or reversed.
+    return lambda rule: (0, rule[field]) if rule.get(field) is not None else (1, "")
+
+
+def list_rules(
+    *,
+    source: Source = None,
+    risk_level: str | Iterable[str] | None = None,
+    enforcement: str | Iterable[str] | None = None,
+    category: str | Iterable[str] | None = None,
+    event_type: str | Iterable[str] | None = None,
+    sort_by: str | None = None,
+    descending: bool = False,
+) -> list[dict[str, Any]]:
+    """Rules flattened to the §6.5 serving shape, optionally filtered and sorted.
+
+    With no criteria, every rule in file order. Filters are conjunctive; each takes
+    one value or a collection of accepted values (see :func:`_accepts`); ``category``
+    matches a rule whose ``categories`` contains it. ``sort_by`` is one of
+    :data:`SORT_KEYS` (an unknown key raises ``ValueError``); ``risk_level`` and
+    ``enforcement`` sort most severe first, the rest lexicographically;
+    ``descending`` reverses. The sort is stable.
+    """
+    if sort_by is not None and sort_by not in SORT_KEYS:
+        raise ValueError(f"sort_by must be one of {sorted(SORT_KEYS)}, got {sort_by!r}")
+
+    rules = [_flatten_rule(r) for r in load_rules_source(source).get("rules") or []]
+    rules = [
+        rule
+        for rule in rules
+        if _accepts(rule["risk_level"], risk_level)
+        and _accepts(rule["enforcement"], enforcement)
+        and _accepts(rule["event_type"], event_type)
+        and (category is None or any(_accepts(c, category) for c in rule["categories"]))
+    ]
+    if sort_by is not None:
+        rules.sort(key=_sort_key(sort_by), reverse=descending)
+    return rules
+
+
+def get_rule(rule_id: str, *, source: Source = None) -> dict[str, Any] | None:
+    """One flattened rule by ``rule_id`` (exact, case-sensitive), or ``None``."""
+    for rule in list_rules(source=source):
+        if rule["rule_id"] == rule_id:
+            return rule
+    return None
+
+
+def category_counts(*, source: Source = None) -> dict[str, int]:
+    """The number of rules per category (a category listed twice on one rule counts
+    once), sorted by category name."""
+    counts: dict[str, int] = {}
+    for rule in list_rules(source=source):
+        for category in set(rule["categories"]):
+            counts[category] = counts.get(category, 0) + 1
+    return dict(sorted(counts.items()))
