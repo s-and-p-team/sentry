@@ -10,9 +10,10 @@ seen on the wire:
 2. **Build the request flow** (:func:`sentry.data_rules.opa_input.build_opa_input`)
    from the anchor facts dg reads off the request span of such a call: outbound, the
    peer *host* (its types, category and trust level from *catalogue*), the *agent* as
-   the caller and the one processing agent, ``https`` and ``/mcp``, and the *people* as
-   one principal (:func:`sentry.people.principal`: the usernames joined, the roles every
-   person holds). Only the request leg is evidenced: the call has not been made.
+   the caller and the one processing agent, ``https`` and ``/mcp``, and every one of the
+   *people* (:func:`sentry.people.persons`): one is the flow's ``accessing_user``, several
+   are its ``accessing_users``, so an exception for roles is met only when every person
+   holds one of them. Only the request leg is evidenced: the call has not been made.
 3. **Ask OPA** (:meth:`sentry.data_rules.opa.OpaClient.evaluate`) for the decision of
    the compiled *policy*, which the caller has published to that OPA
    (:mod:`sentry.store.publish`).
@@ -30,7 +31,9 @@ reason, never :data:`ALLOW`.
 
 **The audit span** (optional): with an *audit* sender (:class:`sentry.audit.AuditSender`,
 dg's receiver), a span of the decided call goes to dg on a background thread. Nothing it
-does, fails or raises changes or delays the decision.
+does, fails or raises changes or delays the decision. Its ``lineage.principal`` is the
+people's one principal (:func:`sentry.people.principal`): the usernames joined, and the
+roles every person holds, the only roles that can be said of all of them in dg's one list.
 
 :func:`decide_classified` is steps 2 to 5 for a caller that classified the arguments
 itself and holds the :class:`~sentry.classification.Verdict`.
@@ -54,7 +57,7 @@ from sentry.data_rules.opa import OpaClient, OpaError
 from sentry.data_rules.opa_input import AnchorFacts, LegEvidence, build_opa_input
 from sentry.data_rules.policy_text import caller_verdict
 from sentry.data_rules.written import ComposedPolicy
-from sentry.people import Person, Principal, principal
+from sentry.people import Person, Principal, persons, principal
 
 __all__ = [
     "ALLOW",
@@ -155,13 +158,18 @@ def request_input(
     *,
     host: str,
     agent: str,
-    principal: Principal | None,
     catalogue: destinations.Catalogue,
+    people: People = None,
+    principal: Principal | None = None,
     payload_hash: str | None = None,
 ) -> dict[str, Any]:
     """OPA's input for one outbound MCP tool call: its request flow, as dg builds it for
     the same call from the sidecar's request span (``evidence.py``'s anchor facts and
-    processing agents, ``compute.py``'s call of :func:`build_opa_input`)."""
+    processing agents, ``compute.py``'s call of :func:`build_opa_input`).
+
+    Who the call is for is *people*, every person (one ``accessing_user``, or several
+    ``accessing_users``), or, when *people* is not given, one *principal*, as a span names
+    one (``accessing_user`` alone)."""
     anchor = AnchorFacts(
         direction="outbound",
         peer_host=host,
@@ -180,6 +188,7 @@ def request_input(
         catalogue=catalogue,
         anchor=anchor,
         processing_agent_names=(agent,),
+        people=people,
     )
 
 
@@ -224,7 +233,7 @@ def _decided(
     *,
     host: str,
     agent: str,
-    who: Principal | None,
+    people: tuple[Person, ...],
     policy: ComposedPolicy,
     catalogue: destinations.Catalogue | _CatalogueSource,
     opa: OpaClient,
@@ -238,7 +247,7 @@ def _decided(
         log.warning("decide: the destination catalogue could not be read (%s)", type(exc).__name__)
         return _undecided(interaction_id, f"the destination catalogue could not be read ({type(exc).__name__})", labels)
     opa_input = request_input(
-        verdict, host=host, agent=agent, principal=who, catalogue=resolved, payload_hash=payload_hash
+        verdict, host=host, agent=agent, people=people, catalogue=resolved, payload_hash=payload_hash
     )
     try:
         answer = opa.evaluate(interaction_id=interaction_id, opa_input=opa_input)
@@ -278,12 +287,12 @@ def decide_classified(
     """:func:`decide` for arguments already classified: *verdict* is their
     :class:`~sentry.classification.Verdict`. *arguments* are only for the audit span."""
     interaction_id = interaction_id or uuid.uuid4().hex
-    who = principal(people)
+    everyone = persons(people)
     decision = _decided(
         verdict,
         host=host,
         agent=agent,
-        who=who,
+        people=everyone,
         policy=policy,
         catalogue=catalogue,
         opa=opa,
@@ -291,7 +300,13 @@ def decide_classified(
         payload_hash=payload_hash,
     )
     ids = _audit(
-        audit, agent=agent, host=host, tool=tool, arguments=arguments, principal=who, refused=not decision.allowed
+        audit,
+        agent=agent,
+        host=host,
+        tool=tool,
+        arguments=arguments,
+        principal=principal(everyone),
+        refused=not decision.allowed,
     )
     return dataclasses.replace(decision, audit=ids) if ids else decision
 
@@ -319,7 +334,8 @@ def decide(
       returning one (:class:`sentry.store.CachedCatalogue`).
     - *agent*: the processing agent, by the name dg's rules use for it.
     - *people*: the people the call is made for, each a :class:`~sentry.people.Person`
-      or a ``{"username", "roles"}`` mapping; empty or ``None`` for nobody.
+      or a ``{"username", "roles"}`` mapping; empty or ``None`` for nobody. Every person
+      is in the flow: an exception for roles is met when each holds one of them.
     - *policy*: the :class:`~sentry.data_rules.written.ComposedPolicy` whose Rego *opa*
       serves.
     - *detector*: finds the arguments' findings (``None``: the no-op detector).

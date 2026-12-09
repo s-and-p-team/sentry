@@ -22,11 +22,13 @@ import fnmatch
 import hashlib
 import ipaddress
 import json
+from collections.abc import Iterable, Mapping
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Final
 
 from sentry.classification.verdict import Verdict
 from sentry.data_rules import destinations, labels
+from sentry.people import Person, persons, principal
 from sentry.severity import ENFORCEMENT_ORDER, RISK_LEVEL_ORDER
 
 __all__ = [
@@ -441,6 +443,38 @@ def _event_type(source: _Endpoint | None, destination: _Endpoint | None) -> str 
     return "internal_sharing"
 
 
+People = Iterable[Person | Mapping[str, Any]]
+
+
+def _user(username: str, roles: Iterable[str]) -> dict[str, Any]:
+    return {"username": username, "user_roles": list(roles)}
+
+
+def _people_fields(anchor: AnchorFacts | None, people: People | None) -> dict[str, Any]:
+    """Who the flow is for: ``accessing_user`` and, for several people, ``accessing_users``.
+
+    *people* given (``None``: not given), every person: one is the ``accessing_user``; two
+    or more are each in ``accessing_users``, and ``accessing_user`` is the principal they
+    make together (:func:`sentry.people.principal`: the usernames joined, the roles all
+    hold), as the audit span names them. Nobody states neither. Without *people*, the
+    anchor's principal is the one ``accessing_user`` (dg's pipeline: one span, one
+    principal), as before."""
+    if people is not None:
+        everyone = persons(people)
+        together = principal(everyone)
+        if together is None:
+            return {}
+        if len(everyone) == 1:
+            return {"accessing_user": _user(everyone[0].username, everyone[0].roles)}
+        return {
+            "accessing_user": _user(together.sub, together.roles),
+            "accessing_users": [_user(p.username, p.roles) for p in everyone],
+        }
+    if anchor is not None and anchor.principal_sub is not None:
+        return {"accessing_user": _user(anchor.principal_sub, anchor.principal_roles or ())}
+    return {}
+
+
 def build_opa_input(
     *,
     legs: list[LegEvidence],
@@ -452,6 +486,7 @@ def build_opa_input(
     anchor: AnchorFacts | None = None,
     inherited: labels.Inherited | None = None,
     processing_agent_names: tuple[str, ...] | None = None,
+    people: People | None = None,
 ) -> dict[str, Any]:
     """Build the OPA runtime evaluation input for one interaction, conforming
     to ``opa_input.schema.json`` (which shares ``policy.schema.json``'s
@@ -477,6 +512,16 @@ def build_opa_input(
     reads as "no roles known"). ``accessing_user`` and
     ``processing_agents`` describe the interaction, so every flow carries
     them.
+
+    *people* (optional; :func:`sentry.decide.decide`'s caller names each person
+    behind a call), when given, says who the flow is for in place of the anchor's
+    principal: one person is the ``accessing_user``; several are each in
+    ``accessing_users`` (``{username, user_roles}``, sorted by username), with
+    ``accessing_user`` the principal they make together (the usernames joined, the
+    roles every one holds); nobody (empty) states neither. A rule reads
+    ``accessing_users`` when the flow states it, else ``[accessing_user]``
+    (:mod:`sentry.data_rules.rego`), so an exception for roles is met only when every
+    person holds one of them. A single-person flow is exactly what dg's pipeline sends.
 
     ``processing_agents`` names each agent by its name, the ``lineage.self.id``
     its pod reports, which is what a rule's ``processing_agents`` and
@@ -527,11 +572,7 @@ def build_opa_input(
     ]
     if processing_agents:
         interaction["processing_agents"] = processing_agents
-    if anchor is not None and anchor.principal_sub is not None:
-        interaction["accessing_user"] = {
-            "username": anchor.principal_sub,
-            "user_roles": list(anchor.principal_roles or ()),
-        }
+    interaction.update(_people_fields(anchor, people))
 
     present = {*legs_evidenced(legs), *classifications}
     flows: dict[str, Any] = {}
@@ -598,6 +639,7 @@ def fingerprint(
     caller_entity_id: str | None = None,
     callee_entity_id: str | None = None,
     processing_agent_names: tuple[str, ...] | None = None,
+    people: People | None = None,
 ) -> str:
     """A SHA-256 digest of the canonical evidence that feeds one
     interaction risk computation: payload identity, classification metadata,
@@ -631,6 +673,7 @@ def fingerprint(
         inherited=inherited,
         catalogue=catalogue,
         processing_agent_names=processing_agent_names,
+        people=people,
     )
     if caller_entity_id is not None or callee_entity_id is not None:
         normalized["processing_agents"] = {

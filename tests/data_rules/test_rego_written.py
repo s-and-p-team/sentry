@@ -96,7 +96,18 @@ def test_each_rules_exception_is_its_own_function() -> None:
 
 def test_a_role_constraint_compiles() -> None:
     rego = _compile(_written(accessing_user={"user_roles": ["tester", "qa"]}))
-    assert 'count([r | some r in ["tester", "qa"]; r in flow.accessing_user.user_roles]) > 0' in rego
+    assert 'every p in _people { count([r | some r in ["tester", "qa"]; r in p.user_roles]) > 0 }' in rego
+
+
+def test_unless_reads_every_person_the_flow_names() -> None:
+    rego = _compile(_written(unless={"accessing_user_roles": ["tester", "admin"]}))
+    assert (
+        "_unless_0(flow) if {\n"
+        '    people := object.get(flow, "accessing_users", [u | u := flow.accessing_user])\n'
+        "    count(people) > 0\n"
+        '    every p in people { count([r | some r in p.user_roles; r in ["tester", "admin"]]) > 0 }\n'
+        "}"
+    ) in rego
 
 
 @pytest.mark.parametrize("unless", [{"agents": ["a"]}])

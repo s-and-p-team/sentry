@@ -57,26 +57,25 @@ def _scenario(sid):
     return next(s for s in _probes.SCENARIOS if s["id"] == sid)
 
 
-@pytest.mark.parametrize(
-    ("people", "outcome"),
-    [
-        ([{"username": "bob", "roles": ["tester"]}], ALLOW),
-        ([{"username": "bob", "roles": ["tester"]}, {"username": "carol", "roles": ["tester", "developer"]}], ALLOW),
-        ([{"username": "bob", "roles": ["tester"]}, {"username": "alice", "roles": ["developer"]}], BLOCK),
-        ([{"username": "alice", "roles": ["developer"]}, {"username": "bob", "roles": ["tester"]}], BLOCK),
-        ([], BLOCK),
-    ],
-    ids=["a-tester", "two-testers", "a-tester-and-a-developer", "the-other-order", "nobody"],
-)
-def test_an_exception_for_a_role_holds_only_when_every_person_holds_it(opa, people, outcome):
-    """Scenario 38, "Only testers may send personal data to GitHub.": its exception for
-    testers is met only when each person the call is made for is a tester; nobody is no tester."""
+BOB = {"username": "bob", "roles": ["tester"]}
+CAROL = {"username": "carol", "roles": ["tester", "developer"]}
+ALICE = {"username": "alice", "roles": ["developer"]}
+DAVE = {"username": "dave", "roles": ["admin"]}
+
+
+def _decide_38(opa, people, *, roles=None):
+    """Scenario 38's first probe (an email address to GitHub) for *people*, under its
+    rule, or with *roles* in place of its exception's ``[tester]``."""
     scenario = _scenario(38)
-    policy = _probes.composed(scenario)
+    rules = None
+    if roles is not None:
+        (rule,) = scenario["expected_rules"]
+        rules = [{**rule, "unless": {"accessing_user_roles": roles}}]
+    policy = _probes.composed(scenario, rules=rules)
     assert opa.put_policy(policy.rego).status_code == 200
     _, probe = _probes.probes(scenario)[0]
     arguments, detector = _probes.arguments_and_detector(probe)
-    decision = decide(
+    return decide(
         arguments,
         host="api.github.com",
         agent=_probes.NO_AGENT,
@@ -86,10 +85,55 @@ def test_an_exception_for_a_role_holds_only_when_every_person_holds_it(opa, peop
         detector=detector,
         opa=opa.client,
     )
+
+
+@pytest.mark.parametrize(
+    ("people", "outcome"),
+    [
+        ([BOB], ALLOW),
+        ([BOB, CAROL], ALLOW),
+        ([BOB, ALICE], BLOCK),
+        ([ALICE, BOB], BLOCK),
+        ([ALICE], BLOCK),
+        ([], BLOCK),
+    ],
+    ids=["a-tester", "two-testers", "a-tester-and-a-developer", "the-other-order", "a-developer", "nobody"],
+)
+def test_an_exception_for_a_role_holds_only_when_every_person_holds_it(opa, people, outcome):
+    """Scenario 38, "Only testers may send personal data to GitHub.": its exception for
+    testers is met only when each person the call is made for is a tester; nobody is no tester."""
+    decision = _decide_38(opa, people)
     assert decision.outcome == outcome
     if outcome == BLOCK:
         assert decision.sentences == ("Only testers may send personal data to GitHub.",)
         assert decision.carries == "personal contact details"
+
+
+@pytest.mark.parametrize(
+    ("people", "outcome"),
+    [
+        ([BOB, DAVE], ALLOW),
+        ([DAVE], ALLOW),
+        ([BOB, DAVE, CAROL], ALLOW),
+        ([BOB, DAVE, ALICE], BLOCK),
+        ([ALICE], BLOCK),
+        ([], BLOCK),
+    ],
+    ids=[
+        "a-tester-and-an-admin",
+        "an-admin",
+        "a-tester-an-admin-and-a-tester",
+        "one-holds-none",
+        "a-developer",
+        "nobody",
+    ],
+)
+def test_an_exception_for_several_roles_holds_when_every_person_holds_one_of_them(opa, people, outcome):
+    """An exception for testers and admins (``unless: [tester, admin]``) is met when each
+    person holds one of the two, not necessarily the same one: a tester with an admin is
+    allowed; a developer beside them, who holds neither, is not; nobody never meets it."""
+    decision = _decide_38(opa, people, roles=["tester", "admin"])
+    assert decision.outcome == outcome
 
 
 def test_with_no_policy_in_opa_the_call_is_undecided(opa):

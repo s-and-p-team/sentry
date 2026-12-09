@@ -77,7 +77,7 @@ aiac, dg and the integrations depend on sentry. sentry never depends on any of t
 | **Grant / restrict** | The two kinds of role rule. A *grant* opens operations to a person holding one of its roles ("may", "can"). A *restrict* refuses them to a person holding none of its roles ("only", "used by ... only"). A rule of any other kind is refused, never guessed. |
 | **Data rule** | dg's side: dg's own rule object (`$defs/rule` of `policy.schema.json`) filled from one sentence, plus `source_text` (the sentence) and `unless`. A sentence whose decision needs the call's content. |
 | **The borderline** | A sentence that needs the content is a data rule even when it also names who. "Only testers may send personal data to GitHub." is a data rule with `unless.accessing_user_roles: [tester]`. "Only testers close an issue" is a role rule. A *who* that is not a known role or agent ("our staff") means inside the company: it is the destination, not an exception. |
-| **Unless** | Who a data rule does not apply to: realm roles (`accessing_user_roles`), agents (`processing_agents`), or both. The rule does not fire on a flow that meets the exception. |
+| **Unless** | Who a data rule does not apply to: realm roles (`accessing_user_roles`), agents (`processing_agents`), or both. The rule does not fire on a flow that meets the exception: every person behind the call holds at least one of the roles, or every agent is listed. Nobody never meets it. |
 | **Agent policy** | One agent's own policy. It is split with that agent alone as the agents, and its scope (`agent_scope(name)`) puts the agent in every data rule's `processing_agents`. |
 | **Unclear** | A sentence the split reports with a reason instead of enforcing: one that no rule field expresses, the weaker side of a conflict, or an instruction inside the policy. |
 | **Write** | The data rules of one policy version for one scope (the organisation, or one agent). A write replaces its scope's rules, all or none. |
@@ -88,7 +88,7 @@ aiac, dg and the integrations depend on sentry. sentry never depends on any of t
 | **Label** | A finding's category in the entity table (`person.contact`, `finance.pci`). |
 | **Outcome** | What a data rule asks for: `rule_decision.enforcement_type`, one of `block`, `mask`, `redact`, `require_approval`, `escalate`. `decide()` answers `allow`, `block` or `undecided`. |
 | **Soft outcomes** | `mask`, `redact`, `require_approval` and `escalate`. The first version does not carry them out: the caller refuses them like a block and names what the policy asked for. |
-| **Principal** | The people a call is made for, combined into one: their usernames joined, and the roles every one of them holds. |
+| **Principal** | The people a call is made for, combined into one name for the audit span: their usernames joined, and the roles every one of them holds. The flow names each person. |
 | **Policy rule** | aiac's rules builder output: a `(Role, Scope)` pair with an effect, `Allow` or `Deny` (`sentry.models.PolicyRule`). |
 | **Digested policy** | A policy restated in aiac's digested-policy language (direct grants, explicit prohibitions), which the rules builder reads. Made by the policy digester. |
 
@@ -513,6 +513,11 @@ flow["flows"]["request"]   # data_items, data_sources, data_destinations, event_
   to `opa_input.schema.json`. The catalogue is a required parameter; nothing reads a
   database. Also here: `AnchorFacts`, `LegEvidence`, `PolicyDecision`, `fingerprint` (the
   evidence digest dg caches decisions on), `strictest`, `classification_summary`.
+- Who the flow is for: the anchor's one principal (`AnchorFacts.principal_sub` and
+  `principal_roles`, dg's span), as the flow's `accessing_user`; or `people=` (a list of
+  `sentry.people.Person` or `{"username", "roles"}`), which takes its place: one person is
+  `accessing_user`, several are `accessing_users` with `accessing_user` their principal, and
+  an empty list is nobody. dg's single-person flows are unchanged.
 - `sentry.data_rules.labels`: labels carried between hops (`Inherited`, `InheritedEdge`,
   `tiers`), an optional input of `build_opa_input`. `sentry.label_lineage` holds the pure
   nouns they rest on. Deriving the edges stays in dg: it reads dg's lineage tables.
@@ -610,7 +615,8 @@ It runs five steps:
 1. classify the arguments through the detector;
 2. build the request flow: outbound to `host` (its types, category and trust from the
    catalogue), `https` and `/mcp`, the agent as the caller and the one processing agent,
-   and the people as one `accessing_user` (`sentry.people.principal`);
+   and every person: one is the flow's `accessing_user`, several are its `accessing_users`
+   (`sentry.people.persons`);
 3. ask OPA for the compiled policy's decision;
 4. map the fired rules to their sentences (`ComposedPolicy.sentences`);
 5. apply the caller's rule (`caller_verdict`).
@@ -639,13 +645,27 @@ The `Decision`:
 
 #### People
 
-`sentry.people.principal(people)` combines several people the same way in every integration:
+`sentry.people` names the people a call is made for the same way in every integration.
 
-- the username is every person's, distinct, sorted and joined with `,` (`alice,bob`);
-- the roles are those **every** person holds, so a rule's exception for a role holds only
-  when each person holds it;
-- no people (or none with a username) is no principal: the flow names no person, and no
-  role exception is met.
+`persons(people)` is every person, for the flow:
+
+- each person once, sorted by username, with their own roles (a username given twice is one
+  person, holding the roles both entries hold);
+- one person is the flow's `accessing_user`, as dg's pipeline sends it; several are each in
+  the flow's `accessing_users` (`[{username, user_roles}]`), and `accessing_user` is then
+  their principal;
+- a rule reads `accessing_users` when the flow states it, else `[accessing_user]`, so
+  `unless: {accessing_user_roles: [tester, admin]}` is met when **every** person holds at
+  least one of the roles: a tester with an admin meets it, a developer beside them does not
+  (dg's contract, and how DAM's access-control grants treat several people). A rule's own
+  `accessing_user` constraint holds when every person meets it;
+- no people (or none with a username) is nobody: the flow names no person, and no role
+  exception is met.
+
+`principal(people)` is the people as one name, for the audit span's `lineage.principal`
+(and a several-person flow's `accessing_user`): the usernames distinct, sorted and joined
+with `,` (`alice,bob`), and the roles **every** person holds. dg's span names one list of
+roles, and the intersection is the only one true of each person.
 
 #### Carries and the audit span
 
@@ -880,7 +900,7 @@ slice issues it names hold the detail.
 | **Stores in memory and on Postgres, with sentry's own migrations** (#11) | Every integration keeps rules the same durable way. Two tables need no alembic; `IF NOT EXISTS` lets the same schema sit on dg's database until dg's switch-over. |
 | **Store, then publish, all or none** (#11) | A write OPA does not take is not kept, so what is stored and what is enforced never differ. |
 | **`decide()` is a direct call with no span pipeline, and fails closed** (#12) | It replaces a span through about seven dg processes and Postgres, and a wait of up to three seconds for a verdict. Fewer parts can fail, and any failure is `undecided`, never `allow`. |
-| **Several people are one principal, holding the roles all of them hold** (#12) | An exception for a role means the same thing in every integration, and is never met because one of several people holds it. |
+| **Every person is in the flow; an exception for roles is met when each holds one** | dg's contract says "every person the flow names holds one of" the roles, as DAM's access-control grants treat several people. Merging them into one principal holding only the shared roles was stricter: a tester with an admin did not meet `unless: [tester, admin]`. The audit span still names one principal, with the roles all hold. |
 | **The audit span is optional and asynchronous** (#12) | dg's console still sees calls decided outside dg's pipeline, and dg's receiver can never slow or change a decision. |
 | **Soft outcomes are refused in the first version** (#12, dg's contract section 4) | dg decides `mask`, `redact`, `require_approval` and `escalate` as the policy asks, but nothing carries them out yet; the caller refuses them and names what the policy asked for. |
 | **Access control versus data rules** (#5) | A sentence decidable without the call's content is a role rule; one whose decision needs the content is a data rule, even when it also names who (its who becomes `unless`). Each rule then goes to the component that can decide it. |
@@ -892,10 +912,9 @@ slice issues it names hold the detail.
   `escalate` are refused like a block, with a note.
 - **One request leg.** `decide()` decides a call's arguments before it is made; the
   response is not decided.
-- **One person in a flow.** dg's rules see one `accessing_user`, so several people become
-  one principal holding the roles common to all. An exception listing several roles is met
-  only by a role every person holds: a tester and an admin together do not meet
-  `unless: {accessing_user_roles: [tester, admin]}`, though each would alone.
+- **One principal on the audit span.** dg's span names one `lineage.principal`, so a call
+  made for several people is recorded with their usernames joined and only the roles all of
+  them hold; the decision itself reads each person.
 - **Shipped rules have no sentences.** A block from the shipped catalogue (before an
   organisation write) has empty `sentences`; what to tell the person is the caller's choice.
 - **A rule from text uses a subset of dg's format:** at most one data item and one

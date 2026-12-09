@@ -1,16 +1,19 @@
-"""The people a call is made for, and the one principal they make together.
+"""The people a call is made for: each of them for the flow, and one principal for the span.
 
 A tool call may be made for several people at once (DAM's gate names each person behind
-it). dg's rules see one ``accessing_user``, so the people are combined here, the same
-way for every integration (the DAM data check's ``principal()``, moved):
+it). The same people are named the same way in every integration:
 
-- the **username** is every person's, distinct, sorted and joined with ``,``
-  (``alice,bob``);
-- the **roles** are the realm roles **every** person holds (the intersection): a rule's
-  exception for a role (``unless.accessing_user_roles``) is met only when each person
-  holds it, never because one of them does;
-- **nobody** (no people) is no principal: no username and no roles, so the flow states
-  no ``accessing_user``.
+- **every person** goes into the flow (:func:`persons`): the flow's ``accessing_users``
+  when there are several, its ``accessing_user`` when there is one. A rule's exception for
+  a role (``unless.accessing_user_roles``) is met when **every** person holds at least one
+  of the listed roles (dg's contract, as DAM's access-control grants treat several people);
+- **one principal** (:func:`principal`) names them together where one name is all there is
+  room for: the audit span's ``lineage.principal`` and a several-person flow's
+  ``accessing_user``. Its **username** is every person's, distinct, sorted and joined with
+  ``,`` (``alice,bob``); its **roles** are the realm roles **every** person holds (the
+  intersection), the only roles that can be said of all of them at once;
+- **nobody** (no people, or none with a username) is no person and no principal: the flow
+  states no ``accessing_user``, and no exception for a role is met.
 
 Standard library only.
 """
@@ -21,7 +24,7 @@ import dataclasses
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-__all__ = ["Person", "Principal", "principal"]
+__all__ = ["Person", "Principal", "persons", "principal"]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -48,16 +51,32 @@ class Principal:
     roles: tuple[str, ...]
 
 
-def principal(people: Iterable[Person | Mapping[str, Any]] | None) -> Principal | None:
-    """The principal *people* make together (the module docstring), or ``None`` for nobody.
+def persons(people: Iterable[Person | Mapping[str, Any]] | None) -> tuple[Person, ...]:
+    """Every person of *people*, once each, sorted by username, their roles distinct and
+    sorted: what the flow names. Empty for nobody.
 
-    A person with no username adds no name; people none of whom has a username are
-    nobody, as a span whose ``lineage.principal.sub`` is blank is to dg."""
-    persons = [Person.of(p) for p in people or ()]
-    sub = ",".join(sorted({p.username for p in persons if p.username}))
-    if not sub:
+    A username given twice is one person, holding the roles both entries hold. A person
+    with no username is kept (as ``""``), so the roles they lack still count: an
+    exception is never met because a person without a name was left out. People none of
+    whom has a username are nobody, as a span whose ``lineage.principal.sub`` is blank is
+    to dg."""
+    given = [Person.of(p) for p in people or ()]
+    if not any(p.username for p in given):
+        return ()
+    roles: dict[str, set[str]] = {}
+    for person in given:
+        held = set(person.roles)
+        roles[person.username] = roles[person.username] & held if person.username in roles else held
+    return tuple(Person(username, tuple(sorted(roles[username]))) for username in sorted(roles))
+
+
+def principal(people: Iterable[Person | Mapping[str, Any]] | None) -> Principal | None:
+    """The principal *people* make together (the module docstring), or ``None`` for nobody."""
+    everyone = persons(people)
+    if not everyone:
         return None
-    roles = set(persons[0].roles)
-    for person in persons[1:]:
+    sub = ",".join(sorted({p.username for p in everyone if p.username}))
+    roles = set(everyone[0].roles)
+    for person in everyone[1:]:
         roles &= set(person.roles)
     return Principal(sub, tuple(sorted(roles)))

@@ -12,6 +12,7 @@ from sentry.data_rules.opa import create_opa_client
 from sentry.decide import ALLOW, BLOCK, UNDECIDED, Decision, decide
 from sentry.people import Person
 from sentry.store import CachedCatalogue, MemoryDestinationStore
+from tests.data_rules._schemas import opa_input_validator
 from tests.decide import _probes
 from tests.decide._fake_opa import FakeOpa
 
@@ -141,7 +142,13 @@ def test_one_person_is_the_accessing_user_with_their_roles():
     }
 
 
-def test_several_people_are_one_user_holding_the_roles_every_one_holds():
+def test_one_person_is_not_listed_as_several():
+    fake = FakeOpa()
+    _decide(fake, people=[Person("bob", ("tester",))])
+    assert "accessing_users" not in fake.request_flow
+
+
+def test_several_people_are_each_named_with_their_own_roles():
     fake = FakeOpa()
     _decide(
         fake,
@@ -150,7 +157,13 @@ def test_several_people_are_one_user_holding_the_roles_every_one_holds():
             Person("alice", ("developer", "default-roles-platform")),
         ],
     )
+    assert fake.request_flow["accessing_users"] == [
+        {"username": "alice", "user_roles": ["default-roles-platform", "developer"]},
+        {"username": "bob", "user_roles": ["default-roles-platform", "tester"]},
+    ]
+    # accessing_user is the principal they make together: the usernames, the roles all hold.
     assert fake.request_flow["accessing_user"] == {"username": "alice,bob", "user_roles": ["default-roles-platform"]}
+    opa_input_validator().validate({"flows": fake.inputs[-1]["flows"]})
 
 
 @pytest.mark.parametrize("nobody", [[], None])
@@ -158,6 +171,7 @@ def test_a_call_nobody_is_behind_names_no_user(nobody):
     fake = FakeOpa()
     _decide(fake, people=nobody)
     assert "accessing_user" not in fake.request_flow
+    assert "accessing_users" not in fake.request_flow
 
 
 def test_an_interaction_id_is_generated_unless_given():

@@ -512,7 +512,7 @@
         },
 
         "ruleException": {
-            "description": "Who a rule does not apply to (docs/policy-text-rules.md). The rule does not fire on a flow that meets it: every person the flow names holds one of accessing_user_roles, or every processing agent it names is one of processing_agents. A flow naming no person, or no agent, does not meet that part.",
+            "description": "Who a rule does not apply to (docs/policy-text-rules.md). The rule does not fire on a flow that meets it: every person the flow names (its accessing_users, else its accessing_user) holds at least one of accessing_user_roles, or every processing agent it names is one of processing_agents. A flow naming no person, or no agent, does not meet that part.",
             "type": "object",
             "minProperties": 1,
             "additionalProperties": false,

@@ -13,7 +13,7 @@ from tests.data_rules._engine_inputs import engine_input
 pytestmark = pytest.mark.opa
 
 
-def _put_rule(client, **predicates):
+def _put_rule(client, *, validate=True, **predicates):
     policy = copy.deepcopy(catalog.load_rules_source())
     rule = policy["rules"][0]
     # Keep a schema-valid rule's metadata and decision, replacing its predicates.
@@ -22,7 +22,7 @@ def _put_rule(client, **predicates):
     rule.pop("data_destinations")
     rule.update(predicates)
     policy["rules"] = [rule]
-    response = client.put_policy(compile_policy(policy))
+    response = client.put_policy(compile_policy(policy, validate=validate))
     assert response.status_code == 200, response.text
 
 
@@ -242,3 +242,88 @@ def test_entities_in_different_item_predicates_bind_independently(opa):
             ]
         },
     ) == ["DG-001"]
+
+
+def _users(*people):
+    return [{"username": name, "user_roles": list(roles)} for name, roles in people]
+
+
+TESTER, ADMIN, DEVELOPER = ("bob", ["tester"]), ("dave", ["admin"]), ("alice", ["developer"])
+
+
+@pytest.mark.parametrize(
+    ("people", "fires"),
+    [
+        ({"accessing_user": _users(TESTER)[0]}, True),
+        (
+            {
+                "accessing_user": {"username": "bob,carol", "user_roles": ["tester"]},
+                "accessing_users": _users(TESTER, ("carol", ["tester", "x"])),
+            },
+            True,
+        ),
+        (
+            {
+                "accessing_user": {"username": "alice,bob", "user_roles": []},
+                "accessing_users": _users(TESTER, DEVELOPER),
+            },
+            False,
+        ),
+        # accessing_users, when stated, is who the flow is for, over accessing_user.
+        ({"accessing_user": _users(TESTER)[0], "accessing_users": _users(TESTER, DEVELOPER)}, False),
+        ({"accessing_user": _users(TESTER)[0], "accessing_users": []}, False),
+        ({}, False),
+    ],
+    ids=["one-tester", "two-testers", "a-tester-and-a-developer", "the-list-first", "an-empty-list", "nobody"],
+)
+def test_a_role_constraint_holds_when_every_person_has_the_role(opa, people, fires):
+    # The schema has a rule's accessing_user name a username too; the compiler takes
+    # the roles alone, so the roles are checked alone here.
+    _put_rule(opa, validate=False, accessing_user={"user_roles": ["tester"]})
+    assert _fired(opa, people) == (["DG-001"] if fires else [FALLBACK_RULE_ID])
+
+
+def test_a_username_constraint_holds_only_for_that_one_person(opa):
+    _put_rule(opa, accessing_user={"username": "bob", "user_roles": ["tester"]})
+    assert _fired(opa, {"accessing_user": _users(TESTER)[0]}) == ["DG-001"]
+    several = {
+        "accessing_user": {"username": "alice,bob", "user_roles": []},
+        "accessing_users": _users(TESTER, DEVELOPER),
+    }
+    assert _fired(opa, several) == [FALLBACK_RULE_ID]
+
+
+@pytest.mark.parametrize(
+    ("people", "met"),
+    [
+        ({"accessing_user": _users(TESTER)[0]}, True),
+        (
+            {"accessing_user": {"username": "bob,dave", "user_roles": []}, "accessing_users": _users(TESTER, ADMIN)},
+            True,
+        ),
+        (
+            {
+                "accessing_user": {"username": "alice,bob,dave", "user_roles": []},
+                "accessing_users": _users(TESTER, ADMIN, DEVELOPER),
+            },
+            False,
+        ),
+        ({"accessing_user": _users(TESTER)[0], "accessing_users": _users(TESTER, DEVELOPER)}, False),
+        ({"accessing_user": _users(TESTER)[0], "accessing_users": []}, False),
+        ({"accessing_users": _users(ADMIN)}, True),
+        ({}, False),
+    ],
+    ids=[
+        "a-tester",
+        "a-tester-and-an-admin",
+        "one-holds-none",
+        "the-list-first",
+        "an-empty-list",
+        "the-list-alone",
+        "nobody",
+    ],
+)
+def test_an_exception_for_roles_is_met_when_every_person_holds_one(opa, people, met):
+    _put_rule(opa, event_type="external_sharing", unless={"accessing_user_roles": ["tester", "admin"]})
+    fired = _fired(opa, {"event_type": "external_sharing", **people})
+    assert fired == ([FALLBACK_RULE_ID] if met else ["DG-001"])

@@ -308,28 +308,39 @@ def _processing_agent_clause(rule_id: str, agent: dict[str, Any], index: int) ->
     return "\n    ".join(lines)
 
 
+def _people(var: str) -> str:
+    """*var* bound to the people a flow names: its ``accessing_users`` when it states
+    them (a call made for several people), else its one ``accessing_user``, else none."""
+    return f'{var} := object.get(flow, "accessing_users", [u | u := flow.accessing_user])'
+
+
 def _accessing_user_clause(
     rule_id: str,
     user: dict[str, Any],
     *,
     any_of: bool = False,
 ) -> list[str]:
+    """``accessing_user``: matched when the flow names someone and **every** person it
+    names (:func:`_people`) has the username and the roles, as an exception for roles is
+    met only when every person holds one (:func:`_unless_block`)."""
     _check_supported_fields(rule_id, user, {"username", "user_roles"}, path="accessing_user")
-    # user_roles are the accessing user's realm roles, as the gate validated
-    # them (lineage.principal.roles); [] when the call names none.
-    clauses = []
+    # user_roles are each person's realm roles, as the gate validated them
+    # (lineage.principal.roles); [] when the call names none.
+    each = []
     if "username" in user:
-        clauses.append(_scalar_clause("accessing_user.username", user["username"]))
+        each.append(f"p.username == {_lit(user['username'])}")
     if "user_roles" in user:
-        clauses.append(
+        each.append(
             _list_clause(
                 user["user_roles"],
-                "flow.accessing_user.user_roles",
+                "p.user_roles",
                 "r",
                 any_of=any_of and bool(user["user_roles"]),
             )
         )
-    return clauses
+    if not each:
+        return []
+    return [_people("_people"), "count(_people) > 0", f"every p in _people {{ {'; '.join(each)} }}"]
 
 
 def _data_lineage_clause(rule_id: str, lineage: dict[str, Any], *, any_of: bool) -> list[str]:
@@ -350,9 +361,10 @@ def _unless_name(index: int) -> str:
 
 def _unless_block(rule_id: str, unless: dict[str, Any], index: int) -> str:
     """The exception of one rule as a Rego function, true when *flow* meets
-    it: every person the flow names holds one of the roles (a flow names one,
-    ``accessing_user``), or every processing agent it names is listed. A flow
-    naming no person, or no agent, does not meet that part."""
+    it: every person the flow names holds one of the roles (:func:`_people`:
+    its ``accessing_users``, else its ``accessing_user``), or every processing
+    agent it names is listed. A flow naming no person, or no agent, does not
+    meet that part."""
     _check_supported_fields(
         rule_id,
         unless,
@@ -365,7 +377,8 @@ def _unless_block(rule_id: str, unless: dict[str, Any], index: int) -> str:
         roles = _lit(unless["accessing_user_roles"])
         blocks.append(
             f"{name}(flow) if {{\n"
-            f"    people := [flow.accessing_user]\n"
+            f"    {_people('people')}\n"
+            f"    count(people) > 0\n"
             f"    every p in people {{ count([r | some r in p.user_roles; r in {roles}]) > 0 }}\n"
             f"}}"
         )

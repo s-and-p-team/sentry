@@ -96,15 +96,19 @@ def test_requested_actions_emits_a_subset_clause():
     assert "every v in" in rego
 
 
-def test_accessing_user_username_emits_an_equality_clause():
+PEOPLE = '_people := object.get(flow, "accessing_users", [u | u := flow.accessing_user])'
+
+
+def test_accessing_user_username_emits_an_equality_clause_on_every_person():
     rego = _compile(_policy([_rule("R-1", accessing_user={"username": "alice"})]))
-    assert 'flow.accessing_user.username == "alice"' in rego
+    assert PEOPLE in rego
+    assert "count(_people) > 0" in rego
+    assert 'every p in _people { p.username == "alice" }' in rego
 
 
 def test_empty_accessing_user_roles_constraint_emits_a_subset_clause():
     rego = _compile(_policy([_rule("R-1", accessing_user={"user_roles": []})]))
-    assert "flow.accessing_user.user_roles" in rego
-    assert "every r in []" in rego
+    assert "every p in _people { every r in [] { r in p.user_roles } }" in rego
 
 
 def test_data_items_classification_level_emits_an_equality_clause():

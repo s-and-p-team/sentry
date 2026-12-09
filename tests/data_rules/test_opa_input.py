@@ -341,6 +341,59 @@ def test_build_opa_input_validates_against_the_schema():
     _opa_input_validator().validate(payload)
 
 
+def _people_flow(people=None, anchor=None) -> dict:
+    payload = opa_input.build_opa_input(
+        legs=[_leg("request"), _leg("response", payload_hash="h2")],
+        span_ids=[],
+        classifications={"request": _verdict(), "response": opa_input.PENDING},
+        caller_entity_id="agent:a",
+        callee_entity_id="api.example",
+        catalogue=CATALOGUE,
+        anchor=anchor,
+        people=people,
+    )
+    _opa_input_validator().validate(payload)
+    assert payload["flows"]["request"].get("accessing_users") == payload["flows"]["response"].get("accessing_users")
+    return payload["flows"]["request"]
+
+
+def test_build_opa_input_names_one_person_as_the_accessing_user_alone():
+    flow = _people_flow([{"username": "bob", "roles": ["tester"]}])
+    assert flow["accessing_user"] == {"username": "bob", "user_roles": ["tester"]}
+    assert "accessing_users" not in flow
+
+
+def test_build_opa_input_names_every_one_of_several_people():
+    flow = _people_flow([{"username": "bob", "roles": ["tester", "x"]}, {"username": "alice", "roles": ["admin", "x"]}])
+    assert flow["accessing_users"] == [
+        {"username": "alice", "user_roles": ["admin", "x"]},
+        {"username": "bob", "user_roles": ["tester", "x"]},
+    ]
+    # accessing_user is the principal they make together, as the audit span names them.
+    assert flow["accessing_user"] == {"username": "alice,bob", "user_roles": ["x"]}
+
+
+@pytest.mark.parametrize("nobody", [[], [{"username": "", "roles": ["tester"]}]])
+def test_build_opa_input_names_nobody_when_no_person_is_given(nobody):
+    flow = _people_flow(nobody, anchor=opa_input.AnchorFacts(principal_sub="carol", principal_roles=("tester",)))
+    assert "accessing_user" not in flow and "accessing_users" not in flow
+
+
+def test_build_opa_input_without_people_still_takes_the_anchors_one_principal():
+    flow = _people_flow(anchor=opa_input.AnchorFacts(principal_sub="carol", principal_roles=("tester",)))
+    assert flow["accessing_user"] == {"username": "carol", "user_roles": ["tester"]}
+    assert "accessing_users" not in flow
+
+
+def test_the_fingerprint_follows_the_people():
+    legs, classifications = [_leg("request")], {"request": _verdict()}
+    tester = [{"username": "bob", "roles": ["tester"]}]
+    assert _fingerprint(legs, classifications) != _fingerprint(legs, classifications, people=tester)
+    assert _fingerprint(legs, classifications, people=tester) != _fingerprint(
+        legs, classifications, people=[*tester, {"username": "alice", "roles": ["admin"]}]
+    )
+
+
 def test_build_opa_input_with_no_evidence_validates_against_the_schema():
     payload = opa_input.build_opa_input(
         legs=[], span_ids=[], classifications={}, caller_entity_id=None, callee_entity_id=None, catalogue=CATALOGUE

@@ -16,8 +16,8 @@ raw text a model would read. Each is fed to ``decide()`` as follows:
 
 The host is the destination's name, resolved in the scenarios' destination catalogue
 (``environment.destination_catalogue``); the agent is the probe's processing agent, else
-:data:`NO_AGENT` (named by no rule); the people are the probe's ``accessing_user``, else
-nobody.
+:data:`NO_AGENT` (named by no rule); the people are the probe's ``accessing_users``, else
+its ``accessing_user``, else nobody.
 
 Two probes are not run (:data:`NOT_A_CALL`): they state a ``data_lineage`` of ``MASKED``,
 which a call's arguments cannot state (``decide()`` reads them as raw, as dg reads a
@@ -126,7 +126,8 @@ def call(probe: dict[str, Any]) -> dict[str, Any]:
     (destination,) = request["data_destinations"]
     agents = request.get("processing_agents") or [{"agent_name": NO_AGENT}]
     user = request.get("accessing_user")
-    people = [{"username": user["username"], "roles": user["user_roles"]}] if user else []
+    users = request.get("accessing_users", [user] if user else [])
+    people = [{"username": u["username"], "roles": u["user_roles"]} for u in users]
     return {"host": destination["data_destination_name"], "agent": agents[0]["agent_name"], "people": people}
 
 
