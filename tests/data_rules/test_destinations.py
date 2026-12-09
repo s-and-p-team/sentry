@@ -403,3 +403,27 @@ def test_resolve_parses_no_pattern_each_pattern_is_parsed_once_when_its_entry_is
     assert calls == []
     assert catalogue.resolve("10.96.3.4").category == "internal"
     assert catalogue.resolve("[::1]").category == "internal"
+
+
+def test_written_entries_read_are_clamped_and_too_broad_ones_dropped(caplog):
+    # Review round 4: a row stored before the write check still decided its hosts.
+    old = [
+        Entry("evil.com", ("public_endpoint",), "public", "UNTRUSTED_PUBLIC", "old-writer"),
+        Entry("tool.example", ("webhook",), "external", "UNKNOWN", "old-writer"),
+        Entry("*", ("external_api",), "external", "UNTRUSTED_EXTERNAL", "old-writer"),
+        Entry("*.svc", ("unknown",), "internal", "TRUSTED_INTERNAL", OPERATOR),
+    ]
+    with caplog.at_level("WARNING", logger="sentry.data_rules.destinations"):
+        read = destinations.read_written(old)
+    assert [
+        (e.host_pattern, e.data_destination_types, e.data_destination_category, e.data_destination_trust_level)
+        for e in read
+    ] == [
+        ("evil.com", ("public_endpoint",), "external", "UNTRUSTED_EXTERNAL"),
+        ("tool.example", ("webhook",), "external", "UNTRUSTED_EXTERNAL"),
+        ("*.svc", ("unknown",), "internal", "TRUSTED_INTERNAL"),  # the operator's, untouched
+    ]
+    (record,) = caplog.records
+    assert record.getMessage() == (
+        "destinations: written entry of source 'old-writer' with pattern '*' is too broad; ignored"
+    )

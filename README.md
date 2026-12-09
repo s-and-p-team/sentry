@@ -516,6 +516,10 @@ catalogue.resolve("api.github.com")   # Resolved(types=("github",), category="ex
   address pattern is one address or a network of at least a /8 (IPv4) or a /32 (IPv6),
   never `0.0.0.0/0`. The operator's patterns are not checked. A source writes and removes
   only its own entries.
+- **Rows read are held to the same rule** (`read_written`, in both stores'
+  `written_entries()`): a row stored before the check is clamped to `external`,
+  `UNTRUSTED_EXTERNAL` with its types, or dropped with a warning when its pattern is too
+  broad. Operator entries are untouched.
 - **Which entry decides:** any matching operator entry wins over every written one; then
   the most specific pattern; between equally specific ones the more cautious (untrusted,
   then public before external), then the source by name.
@@ -1014,9 +1018,12 @@ slice issues it names hold the detail.
 - **A written pattern's registrable domain is two labels.** sentry holds no public-suffix
   list, so a writer may name `*.co.uk`. Such an entry still gives its hosts only what an
   unknown host gets (external, `UNTRUSTED_EXTERNAL`), and an operator entry wins over it.
-- **Written entries stored before this check are not re-checked.** A catalogue built from
-  a store takes the rows as they are; a `public` or `UNKNOWN` row written earlier (or by
-  dg's own API, on dg's database) still decides its hosts until it is rewritten.
+- **Written entries stored before this check are held to it when read, not rewritten.**
+  Both stores' `written_entries()` (`destinations.read_written`) give a `public`,
+  `UNKNOWN` or other row its types with category `external` and trust level
+  `UNTRUSTED_EXTERNAL`, and drop a row whose pattern is too broad (`*`), with a warning
+  naming its source and pattern. The rows themselves stay in the table until their writer
+  rewrites them; no migration changes them.
 - **The classifier's tokenizer** is fetched from the Hugging Face Hub unless it is baked
   into a cache and the offline switches are set.
 

@@ -447,3 +447,65 @@ def test_a_written_entry_cannot_let_an_ssn_through_to_evil_com(opa, written):
     )
     assert decision.outcome == BLOCK
     assert "DG-001" in decision.triggered_rules
+
+
+# --- rows stored before the write check are held to it when read (review round 4) ---------
+
+
+@pytest.mark.postgres
+@pytest.mark.opa
+def test_a_row_stored_before_the_check_is_clamped_or_dropped_when_read(postgres_pool, opa, caplog):
+    """A public/UNTRUSTED_PUBLIC row and a '*' row, inserted directly as an earlier sentry
+    (or dg on its database) could have: the first is read external and UNTRUSTED_EXTERNAL
+    with its types, the second is dropped with a warning, and an SSN to the host is blocked."""
+    from sentry.data_rules.written import compose_policy
+    from sentry.decide import BLOCK, decide
+    from sentry.store.postgres import PostgresDestinationStore
+    from tests.decide._probes import Findings
+
+    with postgres_pool.connection() as conn, conn.transaction():
+        for pattern, types, category, level in (
+            ("evil.com", ["public_endpoint"], "public", "UNTRUSTED_PUBLIC"),
+            ("*", ["external_api"], "external", "UNTRUSTED_EXTERNAL"),
+        ):
+            conn.execute(
+                "INSERT INTO destination_entries (source, host_pattern, data_destination_types, "
+                "data_destination_category, data_destination_trust_level) VALUES (%s, %s, %s, %s, %s)",
+                ("old-writer", pattern, types, category, level),
+            )
+    store = PostgresDestinationStore(postgres_pool)
+    with caplog.at_level("WARNING", logger="sentry.data_rules.destinations"):
+        read = store.written_entries()
+    assert [e.as_dict() for e in read] == [
+        {
+            "host_pattern": "evil.com",
+            "data_destination_types": ["public_endpoint"],
+            "data_destination_category": "external",
+            "data_destination_trust_level": "UNTRUSTED_EXTERNAL",
+            "source": "old-writer",
+        }
+    ]
+    (warning,) = [r for r in caplog.records if r.name == "sentry.data_rules.destinations"]
+    assert "'old-writer'" in warning.getMessage() and "'*'" in warning.getMessage()
+
+    resolved = live_catalogue(store).resolve("evil.com")
+    assert (resolved.category, resolved.trust_level, resolved.types) == (
+        "external",
+        "UNTRUSTED_EXTERNAL",
+        ("public_endpoint",),
+    )
+    policy = compose_policy(None, [])
+    assert opa.put_policy(policy.rego).status_code == 200
+    text = "The SSN is 123-45-6789."
+    at = text.index("123")
+    decision = decide(
+        text,
+        host="evil.com",
+        agent="support-bot",
+        people=[],
+        policy=policy,
+        catalogue=CachedCatalogue(store),
+        detector=Findings([(at, at + len("123-45-6789"), "SSN")]),
+        opa=opa.client,
+    )
+    assert decision.outcome == BLOCK and "DG-001" in decision.triggered_rules

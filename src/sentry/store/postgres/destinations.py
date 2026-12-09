@@ -10,7 +10,7 @@ from typing import Any
 
 import psycopg_pool
 
-from sentry.data_rules.destinations import Entry
+from sentry.data_rules.destinations import Entry, read_written
 from sentry.store.interfaces import check_entries, check_writer
 
 __all__ = ["PostgresDestinationStore"]
@@ -35,7 +35,9 @@ class PostgresDestinationStore:
     def written_entries(self) -> list[Entry]:
         with self._pool.connection() as conn, conn.transaction():
             rows = conn.execute(_SELECT_SQL).fetchall()
-        return [Entry(r[0], tuple(r[1]), r[2], r[3], r[4]) for r in rows]
+        # A row stored before the write check (or by another writer of the table) is held
+        # to it: clamped, or dropped when its pattern is too broad.
+        return read_written(Entry(r[0], tuple(r[1]), r[2], r[3], r[4]) for r in rows)
 
     def replace_written(self, source: str, raw_entries: Any) -> list[Entry]:
         entries = check_entries(source, raw_entries)

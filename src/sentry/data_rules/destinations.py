@@ -13,7 +13,8 @@ Entries come from two kinds of source:
   types only: its category is ``external`` and its trust level ``UNTRUSTED_EXTERNAL``,
   what a host no entry names gets, so it can never make a destination safer than an
   unknown one (public, internal, trusted, ``UNKNOWN``). Its pattern names at least a
-  registrable domain (:func:`check_written_pattern`). A writer replaces or removes only
+  registrable domain (:func:`check_written_pattern`). A store's rows are held to the same
+  rule when read (:func:`read_written`). A writer replaces or removes only
   its own entries. Storing written entries is not this module's: it validates them
   (:func:`validate_entry`) and ranks them (:class:`Catalogue`).
 
@@ -34,6 +35,7 @@ import fnmatch
 import functools
 import ipaddress
 import json
+import logging
 import os
 import re
 from collections.abc import Iterable, Sequence
@@ -42,6 +44,8 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from sentry import vocabulary
+
+log = logging.getLogger(__name__)
 
 __all__ = [
     "OPERATOR",
@@ -52,6 +56,7 @@ __all__ = [
     "Catalogue",
     "check_source",
     "check_written_pattern",
+    "read_written",
     "Entry",
     "EntryRefused",
     "HostPattern",
@@ -301,6 +306,39 @@ def check_written_pattern(pattern: str) -> str:
             "with no wildcard (tool.example, *.example.com), never '*' or '*.com'"
         )
     return pattern
+
+
+def read_written(entries: Iterable[Entry]) -> list[Entry]:
+    """Written entries as a store read them, held to what a writer may write today, fail
+    closed: each keeps its types, its category becomes :data:`WRITTEN_CATEGORY` and its
+    trust level :data:`WRITTEN_TRUST_LEVEL`, and one whose pattern
+    :func:`check_written_pattern` refuses (too broad) is dropped, with a warning naming
+    its source and pattern only. A row stored before the write check (a ``public`` or
+    ``UNKNOWN`` one, or ``*``) so never makes a host less caught than an unknown one.
+    An operator entry is never a written one and is kept as it is."""
+    kept = []
+    for entry in entries:
+        if entry.source == OPERATOR:
+            kept.append(entry)
+            continue
+        try:
+            check_written_pattern(entry.host_pattern)
+        except EntryRefused:
+            log.warning(
+                "destinations: written entry of source %r with pattern %r is too broad; ignored",
+                entry.source,
+                entry.host_pattern,
+            )
+            continue
+        if (entry.data_destination_category, entry.data_destination_trust_level) != (
+            WRITTEN_CATEGORY,
+            WRITTEN_TRUST_LEVEL,
+        ):
+            entry = dataclasses.replace(
+                entry, data_destination_category=WRITTEN_CATEGORY, data_destination_trust_level=WRITTEN_TRUST_LEVEL
+            )
+        kept.append(entry)
+    return kept
 
 
 def hostname(host: str) -> str:

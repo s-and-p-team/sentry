@@ -12,7 +12,7 @@ import threading
 from typing import Any
 
 from sentry.data_rules import catalog
-from sentry.data_rules.destinations import Entry
+from sentry.data_rules.destinations import Entry, read_written
 from sentry.data_rules.written import (
     ORGANISATION,
     ComposedPolicy,
@@ -83,7 +83,7 @@ class MemoryDestinationStore:
     def written_entries(self) -> list[Entry]:
         with self._lock:
             entries = [e for source in self._entries.values() for e in source]
-        return sorted(entries, key=lambda e: (e.source, e.host_pattern))
+        return read_written(sorted(entries, key=lambda e: (e.source, e.host_pattern)))
 
     def replace_written(self, source: str, raw_entries: Any) -> list[Entry]:
         entries = check_entries(source, raw_entries)
