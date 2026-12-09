@@ -1,0 +1,327 @@
+"""The optional audit span: a decision sent to dg's receiver, without waiting.
+
+When an integration decides a call in-process (:func:`sentry.decide.decide`), dg's
+pipeline never sees it, and dg's console would not show it. An :class:`AuditSender`
+sends dg a record of each decided call, as the rossoctl sidecar's ``lineage-telemetry``
+producer would have: the lineage wire contract's request span (dg's
+``docs/sidecar-wire-contract.md``, v1.8.1) with the tool call's arguments and the people
+behind it, and for a call that was not allowed, the response span that completes the
+exchange as ``denied``.
+
+**It never changes or delays a decision.** :meth:`AuditSender.send` puts the encoded
+spans on a bounded queue and returns; one daemon thread posts them. A receiver that is
+missing, slow or failing costs a log line on that thread, and a full queue drops the
+record (with a log line) rather than wait. :func:`sentry.decide.decide` also catches
+anything the encoding raises.
+
+Moved from the DAM data check (lab-data-governance
+``demos/dam/policy-service/dg_check.py``): the OTLP span is encoded as protobuf by hand
+(dg's receiver takes OTLP/HTTP protobuf, not JSON), with only the fields the contract
+uses. Standard library only: no opentelemetry (the import guard bans it).
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import queue
+import re
+import secrets
+import struct
+import threading
+import time
+import urllib.request
+from collections.abc import Callable
+from typing import Any
+
+from sentry.people import Principal
+
+__all__ = [
+    "DEFAULT_MAX_PAYLOAD_BYTES",
+    "DEFAULT_MAX_PENDING",
+    "DEFAULT_TIMEOUT_SECONDS",
+    "MCP_PATH",
+    "SPAN_KIND_CLIENT",
+    "AuditSender",
+    "denied_response_span",
+    "export_request",
+    "principal_attributes",
+    "request_span",
+]
+
+log = logging.getLogger(__name__)
+
+#: The request's ``input.value`` is cut at this many bytes (dg's ``DG_MAX_PAYLOAD_BYTES``).
+DEFAULT_MAX_PAYLOAD_BYTES = 4096
+#: Seconds one post to the receiver may take.
+DEFAULT_TIMEOUT_SECONDS = 3.0
+#: Records waiting to be posted; one more is dropped.
+DEFAULT_MAX_PENDING = 1000
+#: The MCP endpoint path the lineage record names: the calls decided are MCP tool calls.
+MCP_PATH = "/mcp"
+SPAN_KIND_CLIENT = 3
+
+# lineage.self.namespace is an RFC 1123 DNS label (the contract, section 4).
+_DNS_LABEL = re.compile(r"[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?")
+
+# --- protobuf, the few OTLP fields the contract uses ------------------------------------------
+
+
+def _varint(n: int) -> bytes:
+    out = bytearray()
+    while True:
+        b = n & 0x7F
+        n >>= 7
+        if n:
+            out.append(b | 0x80)
+        else:
+            out.append(b)
+            return bytes(out)
+
+
+def _len(field: int, payload: bytes) -> bytes:
+    return _varint(field << 3 | 2) + _varint(len(payload)) + payload
+
+
+def _str(field: int, value: str) -> bytes:
+    return _len(field, value.encode())
+
+
+def _fixed64(field: int, value: int) -> bytes:
+    return _varint(field << 3 | 1) + struct.pack("<Q", value)
+
+
+def _uint(field: int, value: int) -> bytes:
+    return _varint(field << 3 | 0) + _varint(value)
+
+
+def _any_value(value: Any) -> bytes:
+    if isinstance(value, (list, tuple)):  # ArrayValue {repeated AnyValue values = 1}
+        return _len(5, b"".join(_len(1, _any_value(v)) for v in value))
+    if isinstance(value, bool):
+        return _uint(2, int(value))
+    if isinstance(value, int):
+        return _uint(3, value & 0xFFFFFFFFFFFFFFFF)
+    return _str(1, str(value))
+
+
+def _attr(key: str, value: Any) -> bytes:
+    return _str(1, key) + _len(2, _any_value(value))
+
+
+def _span(
+    trace_id: bytes,
+    span_id: bytes,
+    name: str,
+    kind: int,
+    start: int,
+    end: int,
+    attrs: dict[str, Any],
+    parent: bytes = b"",
+) -> bytes:
+    body = _len(1, trace_id) + _len(2, span_id)
+    if parent:
+        body += _len(4, parent)
+    body += _str(5, name) + _uint(6, kind) + _fixed64(7, start) + _fixed64(8, end)
+    for key, value in attrs.items():
+        body += _len(9, _attr(key, value))
+    return body
+
+
+def export_request(spans: list[bytes]) -> bytes:
+    """One ExportTraceServiceRequest with the contract's resource and scope."""
+    resource = b"".join(
+        _len(1, _attr(k, v))
+        for k, v in {"service.name": "authbridge", "authbridge.component": "lineage-telemetry"}.items()
+    )
+    scope = _str(1, "lineage-telemetry")
+    scope_spans = _len(1, scope) + b"".join(_len(2, s) for s in spans)
+    resource_spans = _len(1, resource) + _len(2, scope_spans)
+    return _len(1, resource_spans)
+
+
+# --- the exchange ------------------------------------------------------------------------------
+
+
+def principal_attributes(principal: Principal | None) -> dict[str, Any]:
+    """The span's principal facts: ``lineage.principal.sub`` names the people, and
+    ``lineage.principal.roles`` holds the roles every one of them holds
+    (:func:`sentry.people.principal`). None for a call nobody is behind."""
+    if principal is None:
+        return {}
+    return {"lineage.principal.sub": principal.sub, "lineage.principal.roles": list(principal.roles)}
+
+
+def request_span(
+    trace_id: bytes,
+    span_id: bytes,
+    *,
+    agent: str,
+    namespace: str,
+    host: str,
+    tool: str | None,
+    arguments: Any,
+    principal: Principal | None = None,
+    max_payload_bytes: int = DEFAULT_MAX_PAYLOAD_BYTES,
+) -> bytes:
+    """The contract's outbound MCP request span for one tool call, its arguments as
+    ``input.value`` (cut at *max_payload_bytes*)."""
+    now = time.time_ns()
+    value = json.dumps(arguments if arguments is not None else {}, separators=(",", ":"), ensure_ascii=False)
+    size = len(value.encode())
+    if size > max_payload_bytes:
+        value = value.encode()[:max_payload_bytes].decode("utf-8", errors="ignore") + "…[truncated]"
+    attrs: dict[str, Any] = {
+        "lineage.role": "request",
+        "lineage.direction": "outbound",
+        "lineage.exchange.id": span_id.hex(),
+        "lineage.self.id": agent,
+        "lineage.self.namespace": namespace,
+        "lineage.protocol": "mcp",
+        "lineage.peer.host": host,
+        "lineage.parent.source": "none",
+        "http.method": "POST",
+        "url.path": MCP_PATH,
+        "url.scheme": "https",
+        "http.request.body.size": size,
+        "mcp.method": "tools/call",
+        **({"mcp.tool": tool} if tool else {}),
+        "input.value": value,
+        **principal_attributes(principal),
+    }
+    name = f"{agent} mcp {tool}" if tool else f"{agent} mcp tools/call"
+    return _span(trace_id, span_id, name, SPAN_KIND_CLIENT, now, now + 1000, attrs)
+
+
+def denied_response_span(
+    trace_id: bytes, request_id: bytes, *, agent: str, namespace: str, host: str, tool: str | None
+) -> bytes:
+    """The response half for an exchange that was refused: the row completes as denied."""
+    now = time.time_ns()
+    attrs = {
+        "lineage.role": "response",
+        "lineage.direction": "outbound",
+        "lineage.exchange.id": request_id.hex(),
+        "lineage.self.id": agent,
+        "lineage.self.namespace": namespace,
+        "lineage.protocol": "mcp",
+        "lineage.peer.host": host,
+        "lineage.outcome": "denied",
+        "http.status_code": 403,
+    }
+    name = f"{agent} mcp {tool or 'tools/call'} response"
+    return _span(trace_id, secrets.token_bytes(8), name, SPAN_KIND_CLIENT, now, now + 1000, attrs, parent=request_id)
+
+
+def _post(url: str, body: bytes, timeout: float) -> None:
+    request = urllib.request.Request(url, data=body, method="POST", headers={"content-type": "application/x-protobuf"})
+    with urllib.request.urlopen(request, timeout=timeout):
+        pass
+
+
+class AuditSender:
+    """Sends each decided call's spans to dg's receiver (*url*, OTLP/HTTP, e.g.
+    ``http://data-governance-receiver.data-governance.svc:4318/v1/traces``), without waiting.
+
+    *namespace* is ``lineage.self.namespace``, the namespace the agents are named in
+    (required by the contract: dg keys an agent on namespace and id). *post* replaces the
+    HTTP post (``post(url, body, timeout)``), for a test.
+
+    One daemon thread, started on the first record, posts the records in order. Nothing
+    it meets reaches the caller: :meth:`send` only enqueues."""
+
+    def __init__(
+        self,
+        url: str,
+        *,
+        namespace: str,
+        timeout: float = DEFAULT_TIMEOUT_SECONDS,
+        max_pending: int = DEFAULT_MAX_PENDING,
+        max_payload_bytes: int = DEFAULT_MAX_PAYLOAD_BYTES,
+        post: Callable[[str, bytes, float], None] = _post,
+    ) -> None:
+        if not isinstance(namespace, str) or not _DNS_LABEL.fullmatch(namespace):
+            raise ValueError(f"namespace {namespace!r} is not a DNS label (lowercase letters, digits and '-')")
+        self.url = url
+        self.namespace = namespace
+        self.timeout = timeout
+        self.max_payload_bytes = max_payload_bytes
+        self._post = post
+        self._queue: queue.Queue[bytes] = queue.Queue(maxsize=max_pending)
+        self._lock = threading.Lock()
+        self._thread: threading.Thread | None = None
+        self.sent = 0
+        self.failed = 0
+        self.dropped = 0
+
+    def __repr__(self) -> str:
+        return f"AuditSender({self.url!r}, namespace={self.namespace!r})"
+
+    def record(
+        self,
+        *,
+        agent: str,
+        host: str,
+        tool: str | None,
+        arguments: Any,
+        principal: Principal | None,
+        refused: bool,
+    ) -> tuple[str, str]:
+        """Encode one decided call (its request span, and when *refused* the denied
+        response) and :meth:`send` it. Returns the exchange's ``(trace id, exchange id)``,
+        hex, as dg keys it."""
+        trace_id, span_id = secrets.token_bytes(16), secrets.token_bytes(8)
+        facts = {"agent": agent, "namespace": self.namespace, "host": host, "tool": tool}
+        spans = [
+            request_span(
+                trace_id,
+                span_id,
+                **facts,
+                arguments=arguments,
+                principal=principal,
+                max_payload_bytes=self.max_payload_bytes,
+            )
+        ]
+        if refused:
+            spans.append(denied_response_span(trace_id, span_id, **facts))
+        self.send(export_request(spans))
+        return trace_id.hex(), span_id.hex()
+
+    def send(self, body: bytes) -> bool:
+        """Queue one export for the thread; ``False`` when the queue is full and it is dropped."""
+        self._start()
+        try:
+            self._queue.put_nowait(body)
+        except queue.Full:
+            self.dropped += 1
+            log.warning("audit: %d records wait for %s; one more is dropped", self._queue.maxsize, self.url)
+            return False
+        return True
+
+    def flush(self, timeout: float | None = None) -> bool:
+        """Wait until every queued record was posted or failed (for a test, or a shutdown).
+        ``True`` when the queue emptied within *timeout* seconds."""
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while self._queue.unfinished_tasks:
+            if deadline is not None and time.monotonic() >= deadline:
+                return False
+            time.sleep(0.005)
+        return True
+
+    def _start(self) -> None:
+        with self._lock:
+            if self._thread is None or not self._thread.is_alive():
+                self._thread = threading.Thread(target=self._run, name="sentry-audit", daemon=True)
+                self._thread.start()
+
+    def _run(self) -> None:
+        while True:
+            body = self._queue.get()
+            try:
+                self._post(self.url, body, self.timeout)
+                self.sent += 1
+            except Exception as exc:  # noqa: BLE001 - a failing receiver must not stop the thread
+                self.failed += 1
+                log.warning("audit: the receiver at %s did not take a record (%s)", self.url, type(exc).__name__)
+            finally:
+                self._queue.task_done()
