@@ -255,7 +255,8 @@ digest_settings = load_llm_settings("DIGEST")  # DIGEST_LLM_*, each key falling 
 
 - `build_llm(settings)` builds the client (never at import).
 - `call_with_retry(runnable, messages, settings=)` retries connection errors, timeouts, 5xx,
-  408 and 429 (not a 429 for an exhausted quota), honours `Retry-After` up to `backoff_max`,
+  408 and 429 (not a 429 for an exhausted quota), honours `Retry-After` up to `backoff_max`
+  (one that is NaN, infinite or negative is ignored, and the backoff applies),
   and re-raises the original error.
 - `raise_sanitized(err)` turns it into `LLMAccessError` (unreachable after retries),
   `LLMCredentialsError` (401 or 403) or `UnparseableLLMResponseError` (anything else). The raw

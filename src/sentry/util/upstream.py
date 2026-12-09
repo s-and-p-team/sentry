@@ -15,6 +15,7 @@ retry loop itself needs ``tenacity`` (the ``llm`` extra), imported when a loop i
 
 from __future__ import annotations
 
+import math
 import os
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -89,7 +90,9 @@ def retry_after(exc: BaseException | None) -> float | None:
     """The wait in seconds that the ``Retry-After`` header of the error's response asks for, or
     ``None``. The header is read from ``.response.headers`` (``requests``, ``httpx`` / openai) or from
     ``.headers`` (a Kubernetes ``ApiException``). Its value is seconds or an HTTP date; a date in the
-    past gives ``0``. Any other value (also a stand-in object in a unit test) gives ``None``."""
+    past gives ``0``. A number that is not a finite wait (NaN, infinity, a negative) is no wait
+    asked for, so the caller's backoff applies. Any other value (also a stand-in object in a unit
+    test) gives ``None``."""
     if exc is None:
         return None
     for headers in (getattr(getattr(exc, "response", None), "headers", None), getattr(exc, "headers", None)):
@@ -101,9 +104,13 @@ def retry_after(exc: BaseException | None) -> float | None:
             continue
         value = value.strip()
         try:
-            return max(float(value), 0.0)
+            seconds = float(value)
         except ValueError:
             pass
+        else:
+            if math.isfinite(seconds) and seconds >= 0:
+                return seconds
+            continue
         try:
             when = parsedate_to_datetime(value)
         except (TypeError, ValueError, IndexError):

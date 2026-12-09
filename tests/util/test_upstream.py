@@ -204,7 +204,12 @@ def _with_retry_after(value: str, status: int = 429) -> HTTPError:
 def test_retry_after_in_seconds():
     assert retry_after(_with_retry_after("7")) == 7.0
     assert retry_after(_with_retry_after(" 1.5 ")) == 1.5
-    assert retry_after(_with_retry_after("-3")) == 0.0
+    assert retry_after(_with_retry_after("0")) == 0.0
+
+
+@pytest.mark.parametrize("value", ["nan", "NaN", "inf", "-inf", "Infinity", "1e999", "-3", "-0.5"])
+def test_a_retry_after_that_is_not_a_finite_wait_is_absent(value):
+    assert retry_after(_with_retry_after(value)) is None
 
 
 def test_retry_after_as_an_http_date():
@@ -269,6 +274,14 @@ def test_run_upstream_uses_the_backoff_without_a_retry_after(waits):
     with pytest.raises(ApiException):
         run_upstream(fn)
     assert fn.call_count == 3
+    assert waits == [1, 2]
+
+
+@needs_tenacity
+@pytest.mark.parametrize("value", ["nan", "inf", "-5"])
+def test_run_upstream_uses_the_backoff_for_a_retry_after_that_is_not_a_finite_wait(waits, value):
+    fn = MagicMock(side_effect=[_with_retry_after(value), _with_retry_after(value), "ok"])
+    assert run_upstream(fn) == "ok"
     assert waits == [1, 2]
 
 
