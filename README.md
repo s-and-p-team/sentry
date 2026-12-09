@@ -568,8 +568,10 @@ answer.enforcement_type, answer.risk_level, answer.triggered_rules
 opa.put_policy(rego)                                    # PUT /v1/policies/data_governance, no retry
 ```
 
-`evaluate` retries timeouts, connection errors and non-2xx answers; an answer it cannot
-parse raises `OpaResponseError` without a retry. Every failure is an `OpaError`. Build an
+`evaluate` retries only what `sentry.util.upstream.is_transient` treats as transient:
+timeouts and other transport errors, a 5xx, a 408 or a 429. Any other status (a 400) raises
+`OpaRequestError` at once, and an answer it cannot parse raises `OpaResponseError`, both
+without a retry. Every failure is an `OpaError`. Build an
 `OpaClient(http_client=..., decision_path=..., max_retries=...)` directly to bring your own
 `httpx.Client`.
 

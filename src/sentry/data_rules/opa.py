@@ -27,7 +27,7 @@ from typing import Any
 
 import httpx
 
-from sentry.util.upstream import attempts
+from sentry.util.upstream import attempts, is_transient
 
 __all__ = [
     "DEFAULT_DECISION_PATH",
@@ -222,9 +222,13 @@ class OpaClient:
         dict it was given.
 
         Retries up to ``max_retries`` additional times (so ``max_retries=2``
-        means at most 3 attempts total, and a negative is 0: one attempt) on a
-        timeout, connection error, or non-2xx status. A response-parsing failure (malformed JSON, missing
-        required field) is NOT retried — retrying an unparseable response
+        means at most 3 attempts total, and a negative is 0: one attempt) on what
+        :func:`sentry.util.upstream.is_transient` treats as transient: a timeout or
+        another transport error (connection refused or reset), a 5xx, a 408 or a 429.
+        Any other status (a 400 for an input OPA refuses) fails the same on every
+        attempt, so it raises :class:`OpaRequestError` at once, as does an httpx error
+        that is not a transport one. A response-parsing failure (malformed JSON, missing
+        required field) is NOT retried either — retrying an unparseable response
         from a reachable, responding OPA would not help.
         """
         payload = {
@@ -244,13 +248,17 @@ class OpaClient:
                 last_timeout = exc
                 continue
             except httpx.HTTPError as exc:
+                if not (isinstance(exc, httpx.TransportError) or is_transient(exc)):
+                    raise OpaRequestError(f"OPA request failed: {exc}") from exc
                 last_request_error = exc
                 continue
 
             if response.status_code // 100 != 2:
-                last_request_error = OpaRequestError(
-                    f"OPA returned status {response.status_code}: {_brief(response.text)}"
-                )
+                error = OpaRequestError(f"OPA returned status {response.status_code}: {_brief(response.text)}")
+                status = httpx.HTTPStatusError(str(error), request=response.request, response=response)
+                if not is_transient(status):
+                    raise error
+                last_request_error = error
                 continue
 
             try:

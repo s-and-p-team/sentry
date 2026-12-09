@@ -239,6 +239,50 @@ def test_non_200_raises_request_error_after_exhausting_retries():
     assert calls["n"] == 3  # initial attempt + 2 retries
 
 
+@pytest.mark.parametrize("status", [400, 401, 403, 404, 422])
+def test_a_permanent_status_is_not_retried(status):
+    """Review round 5, finding 8: only what is_transient treats as transient is retried; a
+    400 (OPA refusing the input) fails the same on every attempt, so one request."""
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        return httpx.Response(status, text="bad input")
+
+    client = _client(handler, max_retries=2)
+    with pytest.raises(OpaRequestError, match=f"status {status}"):
+        client.evaluate(interaction_id="ix1", opa_input=_opa_input())
+    assert calls["n"] == 1
+
+
+@pytest.mark.parametrize("status", [408, 429, 500, 502, 503, 504])
+def test_a_transient_status_is_retried(status):
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        return httpx.Response(status, text="try again")
+
+    client = _client(handler, max_retries=2)
+    with pytest.raises(OpaRequestError, match="after 3 attempt"):
+        client.evaluate(interaction_id="ix1", opa_input=_opa_input())
+    assert calls["n"] == 3
+
+
+@pytest.mark.parametrize("error", [httpx.ConnectError("refused"), httpx.RemoteProtocolError("reset")])
+def test_a_transport_error_is_retried(error):
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        raise error
+
+    client = _client(handler, max_retries=2)
+    with pytest.raises(OpaRequestError, match="after 3 attempt"):
+        client.evaluate(interaction_id="ix1", opa_input=_opa_input())
+    assert calls["n"] == 3
+
+
 def test_timeout_raises_opa_timeout_error_after_exhausting_retries():
     calls = {"n": 0}
 
