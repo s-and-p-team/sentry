@@ -240,3 +240,28 @@ def test_check_scope_takes_the_organisation_and_an_agent(scope_kind, agent_name)
 def test_check_scope_refuses_what_the_tables_checks_refuse(scope_kind, agent_name):
     with pytest.raises(written.WriteRefused):
         written.check_scope(scope_kind, agent_name)
+
+
+class _CountedId(str):
+    """A rule id that counts its comparisons: one pass over the ids (a Counter) compares
+    none of n distinct ones; ids.count(i) for each compares n squared."""
+
+    compared = 0
+
+    def __eq__(self, other):
+        _CountedId.compared += 1
+        return str.__eq__(self, other)
+
+    __hash__ = str.__hash__
+
+
+def test_duplicate_rule_ids_are_found_in_one_pass():
+    # Review round 5, finding 10.
+    n = 200
+    _CountedId.compared = 0
+    written.check_write(_write(*[_rule(_CountedId(f"R{i}")) for i in range(n)]), scope_kind=written.ORGANISATION)
+    assert _CountedId.compared < n
+    with pytest.raises(written.WriteRefused, match="rule_id given twice: R1, R2"):
+        written.check_write(
+            _write(_rule("R2"), _rule("R1"), _rule("R2"), _rule("R1"), _rule("R3")), scope_kind="organisation"
+        )

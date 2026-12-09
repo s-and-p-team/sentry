@@ -21,6 +21,7 @@ the operator (the operator's entries are its file).
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable
 from typing import Any, Protocol, runtime_checkable
 
@@ -108,8 +109,8 @@ def check_entries(source: str, raw_entries: Any) -> list[Entry]:
             entries.append(validate_entry(raw, source=source))
         except EntryRefused as exc:
             errors.append(f"entries[{i}]: {exc}")
-    patterns = [e.host_pattern for e in entries]
-    dupes = sorted({p for p in patterns if patterns.count(p) > 1})
+    patterns = Counter(e.host_pattern for e in entries)
+    dupes = sorted(p for p, n in patterns.items() if n > 1)
     if dupes:
         errors.append(f"host_pattern(s) given twice: {', '.join(dupes)}")
     if errors:

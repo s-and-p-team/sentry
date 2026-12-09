@@ -26,6 +26,7 @@ import functools
 import json
 import logging
 import re
+from collections import Counter
 from typing import Any
 
 import jsonschema
@@ -275,8 +276,8 @@ def check_write(body: Any, *, scope_kind: str, agent_name: str = "") -> Write:
         errors.append('unclear is a list of {"text": …, "reason": …}')
     for i, rule in enumerate(rules):
         errors.extend(_check_rule(rule, i, (scope_kind, agent_name)))
-    ids = [r.get("rule_id") for r in rules if isinstance(r, dict)]
-    dupes = sorted({i for i in ids if isinstance(i, str) and ids.count(i) > 1})
+    ids = Counter(r["rule_id"] for r in rules if isinstance(r, dict) and isinstance(r.get("rule_id"), str))
+    dupes = sorted(i for i, n in ids.items() if n > 1)
     if dupes:
         errors.append(f"rule_id given twice: {', '.join(dupes)}")
     if errors:

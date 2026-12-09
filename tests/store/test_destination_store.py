@@ -509,3 +509,34 @@ def test_a_row_stored_before_the_check_is_clamped_or_dropped_when_read(postgres_
         opa=opa.client,
     )
     assert decision.outcome == BLOCK and "DG-001" in decision.triggered_rules
+
+
+def test_duplicate_host_patterns_are_found_in_one_pass(monkeypatch):
+    """Review round 5, finding 10: one pass over the patterns (a Counter), not
+    patterns.count(p) for each; the same patterns reported."""
+    from sentry.data_rules.destinations import validate_entry
+    from sentry.store import interfaces
+
+    compared = 0
+
+    class Counted(str):
+        def __eq__(self, other):
+            nonlocal compared
+            compared += 1
+            return str.__eq__(self, other)
+
+        __hash__ = str.__hash__
+
+    def validate(raw, *, source):
+        checked = validate_entry(raw, source=source)
+        object.__setattr__(checked, "host_pattern", Counted(checked.host_pattern))
+        return checked
+
+    monkeypatch.setattr(interfaces, "validate_entry", validate)
+    n = 200
+    interfaces.check_entries("writer-a", [entry(f"h{i}.example") for i in range(n)])
+    assert compared < n
+    with pytest.raises(EntryRefused, match=r"given twice: a\.example, b\.example"):
+        interfaces.check_entries(
+            "writer-a", [entry("b.example"), entry("a.example"), entry("b.example"), entry("a.example")]
+        )
