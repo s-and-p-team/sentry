@@ -54,6 +54,7 @@ __all__ = [
     "host_address",
     "host_pattern",
     "hostname",
+    "host_port",
     "is_service_name",
     "load_operator_entries",
     "trust_level_category",
@@ -275,6 +276,18 @@ def hostname(host: str) -> str:
         return ""
     # A trailing dot is DNS's absolute form of the same name.
     return name.removesuffix(".")
+
+
+def host_port(host: str) -> str:
+    """*host* (a ``host[:port]`` or a URL) reduced to ``host[:port]``: its :func:`hostname`,
+    in brackets when it is an IPv6 literal, and its port when it names one. ``""`` when
+    :func:`hostname` is ``""`` (not a ``host[:port]``)."""
+    name = hostname(host)
+    if not name:
+        return ""
+    port = urlsplit(host if "//" in host else f"//{host}").port  # a number: hostname checked it
+    shown = f"[{name}]" if ":" in name else name
+    return shown if port is None else f"{shown}:{port}"
 
 
 def is_service_name(name: str) -> bool:

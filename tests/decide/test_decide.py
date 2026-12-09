@@ -135,6 +135,62 @@ def test_the_catalogue_may_be_a_live_one():
     assert fake.request_flow["data_destinations"][0]["data_destination_types"] == ["webhook"]
 
 
+class _AuditSpy:
+    """An audit sender that records the facts it was given."""
+
+    def __init__(self) -> None:
+        self.calls: list[dict] = []
+
+    def record(self, **facts):
+        self.calls.append(facts)
+        return None
+
+
+@pytest.mark.parametrize(
+    ("host", "name", "types"),
+    [
+        ("api.github.com", "api.github.com", ["github"]),
+        ("https://api.github.com", "api.github.com", ["github"]),
+        ("https://API.GitHub.com/mcp", "api.github.com", ["github"]),
+        ("https://api.github.com:8443/mcp?x=1", "api.github.com:8443", ["github"]),
+        ("api.github.com:8443", "api.github.com:8443", ["github"]),
+        ("api.github.com/mcp", "api.github.com", ["github"]),
+        ("[::1]:8443", "[::1]:8443", ["unknown"]),
+        ("http://[2001:DB8::1]/mcp", "[2001:db8::1]", ["unknown"]),
+        ("mcp.unknown.example.", "mcp.unknown.example", ["unknown"]),
+    ],
+)
+def test_a_host_given_as_a_url_is_reduced_to_host_and_port(host, name, types):
+    # Review round 3: a URL was the destination's name, and its URL https://https://...
+    fake, audit = FakeOpa(), _AuditSpy()
+    _decide(fake, host=host, audit=audit)
+    (destination,) = fake.request_flow["data_destinations"]
+    assert destination["data_destination_name"] == name
+    assert destination["data_destination_url"] == f"https://{name}/mcp"
+    assert destination["data_destination_types"] == types
+    assert [call["host"] for call in audit.calls] == [name]
+
+
+def test_request_input_reduces_a_url_too():
+    from sentry.decide import request_input
+
+    flow = request_input(
+        _verdict(), host="https://api.github.com:8443/mcp", agent="qa-signoff", catalogue=_probes.CATALOGUE
+    )["flows"]["request"]
+    (destination,) = flow["data_destinations"]
+    assert destination["data_destination_name"] == "api.github.com:8443"
+    assert destination["data_destination_url"] == "https://api.github.com:8443/mcp"
+
+
+def test_a_host_that_is_not_host_and_port_is_kept_as_given():
+    fake, audit = FakeOpa(), _AuditSpy()
+    _decide(fake, host="a@b.example", audit=audit)
+    (destination,) = fake.request_flow["data_destinations"]
+    assert destination["data_destination_name"] == "a@b.example"
+    assert destination["data_destination_trust_level"] == "UNTRUSTED_EXTERNAL"
+    assert [call["host"] for call in audit.calls] == ["a@b.example"]
+
+
 def test_one_person_is_the_accessing_user_with_their_roles():
     fake = FakeOpa()
     _decide(fake, people=[{"username": "bob", "roles": ["tester", "default-roles-platform"]}])
@@ -436,7 +492,7 @@ def test_a_programming_error_building_the_input_is_undecided_and_logged_with_its
     def broken(*args, **kwargs):
         raise AttributeError("'NoneType' object has no attribute 'x'")
 
-    monkeypatch.setattr(decide_module, "request_input", broken)
+    monkeypatch.setattr(decide_module, "_request_input", broken)
     fake = FakeOpa()
     with caplog.at_level("WARNING", logger="sentry.decide"):
         decision = _decide(fake)

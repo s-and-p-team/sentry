@@ -172,6 +172,14 @@ def _catalogue(catalogue: destinations.Catalogue | _CatalogueSource) -> destinat
     return catalogue if isinstance(catalogue, destinations.Catalogue) else catalogue.get()
 
 
+def _peer_host(host: str) -> str:
+    """*host* (``host[:port]`` or a URL) as ``host[:port]`` (:func:`~sentry.data_rules.destinations.host_port`),
+    the anchor's peer host and the audit span's: a URL would be the destination's name, and
+    its URL ``https://https://...``. A value that is not a ``host[:port]`` is kept as given:
+    the catalogue resolves it as a host no entry names (external, untrusted)."""
+    return destinations.host_port(host) or host
+
+
 def request_input(
     verdict: Verdict,
     *,
@@ -188,7 +196,29 @@ def request_input(
 
     Who the call is for is *people*, every person (one ``accessing_user``, or several
     ``accessing_users``), or, when *people* is not given, one *principal*, as a span names
-    one (``accessing_user`` alone)."""
+    one (``accessing_user`` alone). *host* is ``host[:port]`` or a URL."""
+    return _request_input(
+        verdict,
+        host=_peer_host(host),
+        agent=agent,
+        catalogue=catalogue,
+        people=people,
+        principal=principal,
+        payload_hash=payload_hash,
+    )
+
+
+def _request_input(
+    verdict: Verdict,
+    *,
+    host: str,
+    agent: str,
+    catalogue: destinations.Catalogue,
+    people: People | None,
+    principal: Principal | None,
+    payload_hash: str | None,
+) -> dict[str, Any]:
+    """:func:`request_input` for a *host* already ``host[:port]``."""
     anchor = AnchorFacts(
         direction="outbound",
         peer_host=host,
@@ -285,8 +315,14 @@ def _decided(
     except Exception as exc:  # noqa: BLE001 - a destination not known is no reason to allow
         return _failed(interaction_id, "the destination catalogue could not be read", exc, labels)
     try:
-        opa_input = request_input(
-            verdict, host=host, agent=agent, people=people, catalogue=resolved, payload_hash=payload_hash
+        opa_input = _request_input(
+            verdict,
+            host=host,
+            agent=agent,
+            people=people,
+            principal=None,
+            catalogue=resolved,
+            payload_hash=payload_hash,
         )
     except Exception as exc:  # noqa: BLE001 - an input that cannot be built is no reason to allow
         return _failed(interaction_id, "OPA's input could not be built", exc, labels)
@@ -364,6 +400,40 @@ def decide_classified(
     :class:`~sentry.classification.Verdict`. *arguments* are only for the audit span;
     *arguments_text* is ``sentry.audit.arguments_json(arguments)`` when the caller holds
     it (:func:`decide` does), so the span does not serialise them again."""
+    return _classified(
+        verdict,
+        host=_peer_host(host),
+        agent=agent,
+        people=people,
+        policy=policy,
+        catalogue=catalogue,
+        opa=opa,
+        interaction_id=interaction_id,
+        audit=audit,
+        tool=tool,
+        arguments=arguments,
+        payload_hash=payload_hash,
+        arguments_text=arguments_text,
+    )
+
+
+def _classified(
+    verdict: Verdict,
+    *,
+    host: str,
+    agent: str,
+    people: People | None,
+    policy: ComposedPolicy,
+    catalogue: destinations.Catalogue | _CatalogueSource,
+    opa: OpaClient,
+    interaction_id: str | None,
+    audit: AuditSender | None,
+    tool: str | None,
+    arguments: Any,
+    payload_hash: str | None,
+    arguments_text: str | None,
+) -> Decision:
+    """:func:`decide_classified` for a *host* already ``host[:port]``."""
     interaction_id = interaction_id or uuid.uuid4().hex
     call = {"agent": agent, "host": host, "tool": tool, "arguments": arguments, "arguments_text": arguments_text}
     everyone = _read_people(people, interaction_id)
@@ -404,7 +474,8 @@ def decide(
 
     - *arguments*: the tool call's arguments (JSON-shaped), classified as dg classifies
       a request span's ``input.value``.
-    - *host*: the MCP server's host (``host[:port]`` or a URL), resolved in *catalogue*:
+    - *host*: the MCP server's host (``host[:port]`` or a URL, reduced to ``host[:port]``
+      for the flow and the audit span), resolved in *catalogue*:
       a :class:`~sentry.data_rules.destinations.Catalogue`, or anything with a ``get()``
       returning one (:class:`sentry.store.CachedCatalogue`).
     - *agent*: the processing agent, by the name dg's rules use for it.
@@ -420,6 +491,7 @@ def decide(
     - *tool*: the tool's name, for the audit span (``mcp.tool``) only.
     """
     interaction_id = interaction_id or uuid.uuid4().hex
+    host = _peer_host(host)  # once: the flow and the audit span name the same host[:port]
     call: dict[str, Any] = {"agent": agent, "host": host, "tool": tool, "arguments": arguments}
     everyone = _read_people(people, interaction_id)
     if isinstance(everyone, Decision):
@@ -434,7 +506,7 @@ def decide(
         return _with_audit(
             _failed(interaction_id, "the arguments could not be classified", exc), audit, people=everyone, **call
         )
-    return decide_classified(
+    return _classified(
         verdict,
         host=host,
         agent=agent,
