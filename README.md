@@ -131,6 +131,50 @@ catalogue = CachedCatalogue(destinations, ttl=5, internal_patterns=["*.svc.clust
   under an advisory lock. On a database where dg's alembic made the tables already it
   creates nothing.
 
+## decide(): one call that decides a tool call's data
+
+```python
+from sentry.audit import AuditSender
+from sentry.decide import decide
+
+decision = decide(
+    arguments,                                   # the MCP tool call's arguments
+    host="api.githubcopilot.com",                # resolved in the catalogue
+    agent="agent-0a1b2c3d",                      # the processing agent, as rules name it
+    people=[{"username": "bob", "roles": ["tester"]}],   # or Person(...); [] or None: nobody
+    policy=policy,                               # the ComposedPolicy OPA serves
+    catalogue=cached_catalogue,                  # a Catalogue, or a CachedCatalogue
+    detector=model_detector,                     # a Detector; None: the no-op one
+    opa=create_opa_client(base_url="http://opa:8181"),
+    audit=AuditSender("http://dg-receiver:4318/v1/traces", namespace="dam"),  # optional
+    tool="add_issue_comment",                    # for the audit span only
+)
+decision.outcome        # "allow" | "block" | "undecided"
+decision.sentences      # the fired written rules' sentences, in order, each once
+decision.carries        # for a block: what the data carries, in plain words
+```
+
+- `sentry.decide`: `decide` classifies the arguments, builds the request flow as dg does
+  for the same outbound MCP call (the destination from the catalogue, the agent as the
+  caller and processing agent, the people as one `accessing_user`), asks OPA (an
+  `interaction_id` is generated unless given) and maps the fired rules to their
+  sentences. `Decision` holds the outcome, OPA's enforcement type and risk level, the
+  fired rules, the sentences, the data's labels (its findings' categories), `carries`,
+  the caller's verdict (`caller_verdict`: a block, and mask, redact, require approval
+  and escalate refused with a note), the interaction id and the audit span's ids.
+  `decide_classified` takes a `Verdict` you classified yourself.
+- **Fails closed:** OPA unreachable, slow or answering nonsense, or a detector that
+  raises, is `undecided` with a `reason`, never `allow`.
+- `sentry.people`: several people are one principal: the usernames joined (`alice,bob`)
+  and the roles **every** person holds, so a rule's exception for a role holds only when
+  each person holds it.
+- `sentry.carries`: the labels in plain words (`labels_in_words`, `carries`); which
+  labels are context only comes from the entity table.
+- `sentry.audit`: `AuditSender` posts a span of each decision to dg's receiver (the
+  lineage wire contract's request span, and a denied response for a call not allowed)
+  from a daemon thread, through a bounded queue: a missing, slow or failing receiver
+  never changes or delays a decision. Standard library only, no opentelemetry.
+
 ## Classification
 
 `sentry.classification` turns a payload's content into a sensitivity verdict and its

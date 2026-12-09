@@ -1,0 +1,354 @@
+"""The direct call: one call that decides a tool call's data, with no span pipeline.
+
+:func:`decide` takes what an integration knows of one outbound MCP tool call (its
+arguments, the host it goes to, the agent making it and the people it is made for) and
+decides it against the data rules in force, as dg's pipeline would for the same call
+seen on the wire:
+
+1. **Classify** the arguments (:func:`sentry.classification.classify`, through the
+   *detector* given): the request's verdict and findings.
+2. **Build the request flow** (:func:`sentry.data_rules.opa_input.build_opa_input`)
+   from the anchor facts dg reads off the request span of such a call: outbound, the
+   peer *host* (its types, category and trust level from *catalogue*), the *agent* as
+   the caller and the one processing agent, ``https`` and ``/mcp``, and the *people* as
+   one principal (:func:`sentry.people.principal`: the usernames joined, the roles every
+   person holds). Only the request leg is evidenced: the call has not been made.
+3. **Ask OPA** (:meth:`sentry.data_rules.opa.OpaClient.evaluate`) for the decision of
+   the compiled *policy*, which the caller has published to that OPA
+   (:mod:`sentry.store.publish`).
+4. **Map the fired rules to their sentences** (:meth:`ComposedPolicy.sentences`), from
+   memory.
+5. **Return** a :class:`Decision`: the outcome, OPA's enforcement type and risk level,
+   the fired rules, their sentences, the data's labels, what the data carries in plain
+   words (:mod:`sentry.carries`), and the caller's verdict
+   (:func:`sentry.data_rules.policy_text.caller_verdict`: a block, and mask, redact,
+   require approval and escalate, refused with a note; anything else allowed).
+
+**Fails closed.** OPA unreachable, too slow or answering nonsense, a detector that
+fails, or a live catalogue that cannot be read, is the outcome :data:`UNDECIDED`, with a
+reason, never :data:`ALLOW`.
+
+**The audit span** (optional): with an *audit* sender (:class:`sentry.audit.AuditSender`,
+dg's receiver), a span of the decided call goes to dg on a background thread. Nothing it
+does, fails or raises changes or delays the decision.
+
+:func:`decide_classified` is steps 2 to 5 for a caller that classified the arguments
+itself and holds the :class:`~sentry.classification.Verdict`.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import hashlib
+import json
+import logging
+import uuid
+from collections.abc import Iterable, Mapping
+from typing import Any, Protocol
+
+from sentry import carries as _carries
+from sentry.audit import AuditSender
+from sentry.classification import Detector, Verdict, classify
+from sentry.data_rules import destinations
+from sentry.data_rules.opa import OpaClient, OpaError
+from sentry.data_rules.opa_input import AnchorFacts, LegEvidence, build_opa_input
+from sentry.data_rules.policy_text import caller_verdict
+from sentry.data_rules.written import ComposedPolicy
+from sentry.people import Person, Principal, principal
+
+__all__ = [
+    "ALLOW",
+    "BLOCK",
+    "UNDECIDED",
+    "Decision",
+    "decide",
+    "decide_classified",
+    "labels_of",
+    "request_input",
+]
+
+log = logging.getLogger(__name__)
+
+#: The outcomes. A block is the caller's verdict ``block``: OPA's ``block``, or one of the
+#: four soft outcomes this version refuses (:data:`~sentry.data_rules.policy_text.SOFT_OUTCOMES`).
+ALLOW = "allow"
+BLOCK = "block"
+UNDECIDED = "undecided"
+
+# The anchor facts of an outbound MCP tool call, as the sidecar's request span states them.
+_URL_SCHEME = "https"
+_MCP_PATH = "/mcp"
+_REQUEST = "request"
+
+
+class _CatalogueSource(Protocol):
+    def get(self) -> destinations.Catalogue: ...
+
+
+People = Iterable[Person | Mapping[str, Any]] | None
+
+
+@dataclasses.dataclass(frozen=True)
+class Decision:
+    """What :func:`decide` decided for one tool call.
+
+    - ``outcome``: :data:`ALLOW`, :data:`BLOCK` or :data:`UNDECIDED` (no decision: OPA
+      or the detector failed; ``reason`` says why, for a log).
+    - ``enforcement_type``, ``risk_level``, ``triggered_rules``: OPA's decision, as the
+      compiled policy gives it (``triggered_rules`` keyed ``org/<id>`` or
+      ``agent/<agent>/<id>``, and the policy's fallback rule when nothing else fired).
+    - ``sentences``: the written rules' sentences among ``triggered_rules``, in order,
+      each once; a shipped rule has none.
+    - ``labels``: the distinct categories of the arguments' findings (a finding's entity
+      type when it has none), sorted: what dg's verdict service answers as ``labels``.
+    - ``carries``: for a block, what the data carries in plain words, and for a soft
+      outcome what the policy asked for (:func:`sentry.carries.carries`); else ``None``.
+    - ``verdict``: the caller's verdict (:func:`~sentry.data_rules.policy_text.caller_verdict`),
+      ``{"verdict": "block" | "allow", "note"?, "quotes"?}``; ``None`` when undecided.
+    - ``interaction_id``: the id OPA was asked under (given, or generated).
+    - ``audit``: the audit span's ``(trace id, exchange id)``, hex, when one was sent.
+    """
+
+    outcome: str
+    enforcement_type: str | None
+    risk_level: str | None
+    triggered_rules: tuple[str, ...]
+    sentences: tuple[str, ...]
+    labels: tuple[str, ...]
+    carries: str | None
+    verdict: dict[str, Any] | None
+    interaction_id: str
+    reason: str | None = None
+    audit: tuple[str, str] | None = None
+
+    @property
+    def allowed(self) -> bool:
+        return self.outcome == ALLOW
+
+
+def _label(finding: Any) -> str | None:
+    if isinstance(finding, dict):
+        for key in ("category", "entity_type"):
+            value = finding.get(key)
+            if isinstance(value, str) and value:
+                return value
+    return None
+
+
+def labels_of(verdict: Verdict) -> tuple[str, ...]:
+    """The verdict's labels: its findings' distinct categories (an entity type when a
+    finding has none), sorted (dg's verdict service's ``labels``)."""
+    return tuple(sorted({name for finding in verdict.findings if (name := _label(finding))}))
+
+
+def _content_hash(arguments: Any) -> str:
+    canonical = json.dumps(arguments, sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _catalogue(catalogue: destinations.Catalogue | _CatalogueSource) -> destinations.Catalogue:
+    return catalogue if isinstance(catalogue, destinations.Catalogue) else catalogue.get()
+
+
+def request_input(
+    verdict: Verdict,
+    *,
+    host: str,
+    agent: str,
+    principal: Principal | None,
+    catalogue: destinations.Catalogue,
+    payload_hash: str | None = None,
+) -> dict[str, Any]:
+    """OPA's input for one outbound MCP tool call: its request flow, as dg builds it for
+    the same call from the sidecar's request span (``evidence.py``'s anchor facts and
+    processing agents, ``compute.py``'s call of :func:`build_opa_input`)."""
+    anchor = AnchorFacts(
+        direction="outbound",
+        peer_host=host,
+        self_id=agent,
+        url_scheme=_URL_SCHEME,
+        url_path=_MCP_PATH,
+        principal_sub=principal.sub if principal is not None else None,
+        principal_roles=principal.roles if principal is not None else None,
+    )
+    return build_opa_input(
+        legs=[LegEvidence(leg_type=_REQUEST, payload_hash=payload_hash)],
+        span_ids=[],
+        classifications={_REQUEST: verdict},
+        caller_entity_id=agent,
+        callee_entity_id=None,
+        catalogue=catalogue,
+        anchor=anchor,
+        processing_agent_names=(agent,),
+    )
+
+
+def _audit(
+    audit: AuditSender | None,
+    *,
+    agent: str,
+    host: str,
+    tool: str | None,
+    arguments: Any,
+    principal: Principal | None,
+    refused: bool,
+) -> tuple[str, str] | None:
+    if audit is None:
+        return None
+    try:
+        return audit.record(
+            agent=agent, host=host, tool=tool, arguments=arguments, principal=principal, refused=refused
+        )
+    except Exception as exc:  # noqa: BLE001 - the audit never changes a decision
+        log.warning("audit: the decision's span was not sent (%s)", type(exc).__name__)
+        return None
+
+
+def _undecided(interaction_id: str, reason: str, labels: tuple[str, ...] = ()) -> Decision:
+    return Decision(
+        outcome=UNDECIDED,
+        enforcement_type=None,
+        risk_level=None,
+        triggered_rules=(),
+        sentences=(),
+        labels=labels,
+        carries=None,
+        verdict=None,
+        interaction_id=interaction_id,
+        reason=reason,
+    )
+
+
+def _decided(
+    verdict: Verdict,
+    *,
+    host: str,
+    agent: str,
+    who: Principal | None,
+    policy: ComposedPolicy,
+    catalogue: destinations.Catalogue | _CatalogueSource,
+    opa: OpaClient,
+    interaction_id: str,
+    payload_hash: str | None,
+) -> Decision:
+    labels = labels_of(verdict)
+    try:
+        resolved = _catalogue(catalogue)
+    except Exception as exc:  # noqa: BLE001 - a destination not known is no reason to allow
+        log.warning("decide: the destination catalogue could not be read (%s)", type(exc).__name__)
+        return _undecided(interaction_id, f"the destination catalogue could not be read ({type(exc).__name__})", labels)
+    opa_input = request_input(
+        verdict, host=host, agent=agent, principal=who, catalogue=resolved, payload_hash=payload_hash
+    )
+    try:
+        answer = opa.evaluate(interaction_id=interaction_id, opa_input=opa_input)
+    except OpaError as exc:
+        return _undecided(interaction_id, f"no decision from OPA ({type(exc).__name__}: {exc})", labels)
+    sentences = tuple(policy.sentences(answer.triggered_rules))
+    said = caller_verdict(answer.enforcement_type, list(sentences))
+    outcome = BLOCK if said["verdict"] == "block" else ALLOW
+    return Decision(
+        outcome=outcome,
+        enforcement_type=answer.enforcement_type,
+        risk_level=answer.risk_level,
+        triggered_rules=tuple(answer.triggered_rules),
+        sentences=sentences,
+        labels=labels,
+        carries=_carries.carries(labels, answer.enforcement_type) if outcome == BLOCK else None,
+        verdict=said,
+        interaction_id=interaction_id,
+    )
+
+
+def decide_classified(
+    verdict: Verdict,
+    *,
+    host: str,
+    agent: str,
+    people: People,
+    policy: ComposedPolicy,
+    catalogue: destinations.Catalogue | _CatalogueSource,
+    opa: OpaClient,
+    interaction_id: str | None = None,
+    audit: AuditSender | None = None,
+    tool: str | None = None,
+    arguments: Any = None,
+    payload_hash: str | None = None,
+) -> Decision:
+    """:func:`decide` for arguments already classified: *verdict* is their
+    :class:`~sentry.classification.Verdict`. *arguments* are only for the audit span."""
+    interaction_id = interaction_id or uuid.uuid4().hex
+    who = principal(people)
+    decision = _decided(
+        verdict,
+        host=host,
+        agent=agent,
+        who=who,
+        policy=policy,
+        catalogue=catalogue,
+        opa=opa,
+        interaction_id=interaction_id,
+        payload_hash=payload_hash,
+    )
+    ids = _audit(
+        audit, agent=agent, host=host, tool=tool, arguments=arguments, principal=who, refused=not decision.allowed
+    )
+    return dataclasses.replace(decision, audit=ids) if ids else decision
+
+
+def decide(
+    arguments: Any,
+    *,
+    host: str,
+    agent: str,
+    people: People,
+    policy: ComposedPolicy,
+    catalogue: destinations.Catalogue | _CatalogueSource,
+    detector: Detector | None,
+    opa: OpaClient,
+    interaction_id: str | None = None,
+    audit: AuditSender | None = None,
+    tool: str | None = None,
+) -> Decision:
+    """Decide one outbound MCP tool call's data (the module docstring).
+
+    - *arguments*: the tool call's arguments (JSON-shaped), classified as dg classifies
+      a request span's ``input.value``.
+    - *host*: the MCP server's host (``host[:port]`` or a URL), resolved in *catalogue*:
+      a :class:`~sentry.data_rules.destinations.Catalogue`, or anything with a ``get()``
+      returning one (:class:`sentry.store.CachedCatalogue`).
+    - *agent*: the processing agent, by the name dg's rules use for it.
+    - *people*: the people the call is made for, each a :class:`~sentry.people.Person`
+      or a ``{"username", "roles"}`` mapping; empty or ``None`` for nobody.
+    - *policy*: the :class:`~sentry.data_rules.written.ComposedPolicy` whose Rego *opa*
+      serves.
+    - *detector*: finds the arguments' findings (``None``: the no-op detector).
+    - *interaction_id*: the id OPA is asked under; one is generated when none is given.
+    - *audit*: dg's receiver, to send a span of the decision to, without waiting.
+    - *tool*: the tool's name, for the audit span (``mcp.tool``) only.
+    """
+    interaction_id = interaction_id or uuid.uuid4().hex
+    try:
+        payload_hash = _content_hash(arguments)
+        verdict = classify(payload_hash, arguments, detector)
+    except Exception as exc:  # noqa: BLE001 - a call that cannot be classified is not allowed
+        log.warning("decide: the arguments could not be classified (%s)", type(exc).__name__)
+        decision = _undecided(interaction_id, f"the arguments could not be classified ({type(exc).__name__})")
+        ids = _audit(
+            audit, agent=agent, host=host, tool=tool, arguments=arguments, principal=principal(people), refused=True
+        )
+        return dataclasses.replace(decision, audit=ids) if ids else decision
+    return decide_classified(
+        verdict,
+        host=host,
+        agent=agent,
+        people=people,
+        policy=policy,
+        catalogue=catalogue,
+        opa=opa,
+        interaction_id=interaction_id,
+        audit=audit,
+        tool=tool,
+        arguments=arguments,
+        payload_hash=payload_hash,
+    )
