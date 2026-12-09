@@ -1,0 +1,29 @@
+"""sentry's ``build_opa_input`` builds the inputs dg's did.
+
+``fixtures/dg_engine_inputs.json`` holds dg's ``build_opa_input`` outputs for the OPA
+tests' cases, frozen from dg by #9 (``lab-data-governance`` branch ``sentry_refactor``).
+The OPA tests now build their inputs with sentry's builder (``_engine_inputs.py``); this
+checks, offline, that each one is dg's, so the rossoctl path and the DAM path hand OPA the
+same input for the same evidence. Once dg builds its inputs with sentry's (#13), the
+frozen file has done its job and may go.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from tests.data_rules._engine_inputs import ENGINE_INPUTS, engine_input
+
+DG_ENGINE_INPUTS = json.loads((Path(__file__).parent / "fixtures" / "dg_engine_inputs.json").read_text("utf-8"))
+
+
+def test_every_frozen_input_has_a_builder():
+    assert sorted(ENGINE_INPUTS) == sorted(DG_ENGINE_INPUTS)
+
+
+@pytest.mark.parametrize("name", sorted(DG_ENGINE_INPUTS))
+def test_sentrys_builder_builds_dgs_input(name):
+    assert engine_input(name) == DG_ENGINE_INPUTS[name]

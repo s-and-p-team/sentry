@@ -1632,6 +1632,7 @@ name = "sentry"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "httpx" },
     { name = "jsonschema" },
     { name = "pydantic" },
 ]
@@ -1643,13 +1644,11 @@ classifier = [
     { name = "transformers" },
 ]
 llm = [
-    { name = "httpx" },
     { name = "langchain-core" },
     { name = "langchain-openai" },
     { name = "tenacity" },
 ]
 rules-builder = [
-    { name = "httpx" },
     { name = "langchain-core" },
     { name = "langchain-openai" },
     { name = "langgraph" },
@@ -1662,7 +1661,7 @@ test = [
 
 [package.metadata]
 requires-dist = [
-    { name = "httpx", marker = "extra == 'llm'", specifier = ">=0.28.1" },
+    { name = "httpx", specifier = ">=0.28.1" },
     { name = "jsonschema", specifier = ">=4.26" },
     { name = "langchain-core", marker = "extra == 'llm'", specifier = ">=1.5.2" },
     { name = "langchain-openai", marker = "extra == 'llm'", specifier = ">=1.4.1" },

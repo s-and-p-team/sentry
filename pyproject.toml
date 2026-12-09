@@ -22,6 +22,12 @@ dependencies = [
     # they write, and the schema is the core's own contract, so the check belongs in base.
     # Floor: aiac's uv.lock.
     "jsonschema>=4.26",
+    # The OPA client (sentry.data_rules.opa). Asking OPA is the core's decision, not an
+    # adapter: dg asks it on every leg and decide() asks it on every call, so every
+    # consumer that decides needs it, and an `opa` extra would be one every such consumer
+    # names. httpx is pure Python, and already in each consumer's lock (dg's runtime,
+    # aiac's through langchain-openai). Floor: what the llm extra pinned before.
+    "httpx>=0.28.1",
 ]
 
 [project.optional-dependencies]
@@ -40,10 +46,9 @@ postgres = []
 # LLM client for the policy split and the rules builder, sentry.llm (#4). tenacity also
 # backs sentry.util.upstream's retry loop. Floors: the versions aiac's uv.lock resolves.
 llm = [
-    # The policy split (sentry.policy_split) needs this extra too. httpx serves only its
-    # optional readers of a running dg (fetch_dg_catalogue, fetch_dg_vocabulary from a URL);
-    # langchain-openai already pulls it in, so naming it costs nothing.
-    "httpx>=0.28.1",
+    # The policy split (sentry.policy_split) needs this extra too. Its optional readers of
+    # a running dg (fetch_dg_catalogue, fetch_dg_vocabulary from a URL) use httpx, which is
+    # in base.
     "langchain-core>=1.5.2",
     "langchain-openai>=1.4.1",
     "tenacity>=9.1.4",

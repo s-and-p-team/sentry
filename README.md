@@ -50,13 +50,49 @@ Extras (some filled by later slices):
 | `classifier` | the NER model detector, `sentry.classification.model` (torch, CPU build, and transformers) |
 | `keycloak` | the Keycloak realm-roles adapter, `sentry.idp.keycloak` |
 | `postgres` | the Postgres rule and destination stores, `sentry.store.postgres` |
-| `llm` | the LLM client for the policy split and the rules builder, `sentry.llm` (langchain-openai, tenacity); also the policy split, `sentry.policy_split` (httpx for its readers of a running dg), and the policy digester, `sentry.policy_digester` |
+| `llm` | the LLM client for the policy split and the rules builder, `sentry.llm` (langchain-openai, tenacity); also the policy split, `sentry.policy_split`, and the policy digester, `sentry.policy_digester` |
 | `rules-builder` | the rules builder, its baseline policy and its conflict diagnostics, `sentry.rules_builder` (`llm` plus langgraph) |
 | `test` | pytest and testcontainers |
 
 ```bash
 pip install -e '.[classifier,keycloak,postgres]'
 ```
+
+Base carries pydantic, jsonschema and httpx. httpx is the OPA client's
+(`sentry.data_rules.opa`): asking OPA is the core's decision, so it is not an extra.
+
+## Deciding: the destination catalogue, OPA's input and the OPA client
+
+```python
+from sentry.data_rules import destinations, opa_input
+from sentry.data_rules.opa import create_opa_client
+
+catalogue = destinations.default_catalogue(["*.svc.cluster.local", "*.svc"])  # + a writer's entries
+flow = opa_input.build_opa_input(
+    legs=[opa_input.LegEvidence("request", "h")], span_ids=[],
+    classifications={"request": verdict},          # a sentry.classification.Verdict
+    caller_entity_id="agent-a", callee_entity_id=None,
+    catalogue=catalogue,
+    anchor=opa_input.AnchorFacts(direction="outbound", peer_host="api.partner.example", self_id="agent-a"),
+)
+opa = create_opa_client(base_url="http://opa:8181")
+decision = opa.evaluate(interaction_id="ix-1", opa_input=flow)
+```
+
+- `sentry.data_rules.destinations`: the pure destination catalogue (`Entry`,
+  `validate_entry`, `Catalogue.resolve`, `default_catalogue`, `hostname`). The operator's
+  entries are sentry's `destinations.json` or a file you name; the internal-host patterns
+  are yours to pass (dg's `RISK_INTERNAL_URL_WHITELIST_PATTERNS`). Storing written entries
+  is the stores'.
+- `sentry.data_rules.opa_input`: `build_opa_input` and its evidence types (`AnchorFacts`,
+  `LegEvidence`, `PolicyDecision`), `fingerprint`, `strictest`, `classification_summary`.
+  The catalogue is a required parameter; nothing reads a database or the environment.
+- `sentry.data_rules.labels`: labels carried between hops (`Inherited`, `InheritedEdge`,
+  `tiers`), an optional input of `build_opa_input`; `sentry.label_lineage` holds the pure
+  nouns they rest on.
+- `sentry.data_rules.trace`: the trace roll-up (`aggregate_trace_risk`).
+- `sentry.data_rules.opa`: `OpaClient` and `create_opa_client`; the base URL is required,
+  the decision path, timeout and retries default to dg's.
 
 ## Classification
 

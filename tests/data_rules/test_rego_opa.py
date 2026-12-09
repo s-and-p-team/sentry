@@ -10,15 +10,15 @@ proving what the structural tests (``test_rego.py``) and the Python oracle
 2. It evaluates to the values the Python oracle (:func:`combining.combine`)
    would produce for the same firing set: OPA remains the single decision
    authority, so this is the test that the two never diverge.
-3. The response parses as dg's OPA client parses it (``_opa.Opa.decide``,
-   field for field dg's ``OpaDecision``).
+3. The response parses through the production OPA client (``_opa.Opa.decide``:
+   :class:`sentry.data_rules.opa.OpaClient`).
 4. The raw ``policy_decision`` value OPA returns validates against dg's
    ``opa_output.schema.json``, so a violation like an unexpected
    ``rule_id``/``rule_name`` key (which a parser would silently ignore) is
    caught here.
 
-The engine's input (dg's ``build_opa_input``) is frozen in
-``fixtures/engine_inputs.json`` until it moves to sentry (see ``_opa.py``).
+The engine's input is built by :func:`sentry.data_rules.opa_input.build_opa_input`
+(``_engine_inputs.py``); ``test_engine_inputs_parity.py`` checks it is the input dg built.
 dg's Postgres-backed test (``test_changed_finding_types_refresh_the_engine_decision``,
 which drives dg's engine through ``configured_db``) stays in dg.
 
@@ -38,7 +38,8 @@ from referencing import Registry, Resource
 from sentry import vocabulary
 from sentry.data_rules import catalog
 from sentry.data_rules.rego import FALLBACK_RULE_ID, compile_policy
-from tests.data_rules._opa import DECISION_PATH, Opa, engine_input
+from tests.data_rules import _engine_inputs
+from tests.data_rules._opa import DECISION_PATH, Opa
 
 pytestmark = pytest.mark.opa
 
@@ -313,8 +314,8 @@ def test_a_syntactically_invalid_rego_module_is_rejected_by_the_put(opa):
 
 
 def test_opa_response_parses_through_the_real_opa_client_unchanged(opa):
-    """Every scenario above already parses through :meth:`Opa.decide`, as dg's
-    client parses. This test pins it explicitly: a decision still parses with
+    """Every scenario above already parses through :meth:`Opa.decide`, sentry's
+    OPA client. This test pins it explicitly: a decision still parses with
     every optional field populated, not just the required ``risk_level``."""
     rego = compile_policy(
         _policy(
@@ -389,15 +390,9 @@ def test_most_restrictive_combined_decision_conforms_to_opa_output_schema(opa):
 
 
 def _exfil_opa_input(peer_host: str) -> dict[str, Any]:
-    """dg's ``build_opa_input`` for the live A/B's payload (PII and PHI, RESTRICTED,
-    no findings) from ``priorauth-clinical`` to *peer_host*, frozen in
-    ``fixtures/engine_inputs.json``."""
-    return engine_input(
-        {
-            "api.exfil-partner.example:8000": "exfil_external",
-            "partner-echo.extern-sim.svc.cluster.local:8000": "exfil_internal",
-        }[peer_host]
-    )
+    """``build_opa_input`` for the live A/B's payload (PII and PHI, RESTRICTED,
+    no findings) from ``priorauth-clinical`` to *peer_host*."""
+    return _engine_inputs.exfil(peer_host)
 
 
 @pytest.mark.opa
@@ -437,17 +432,9 @@ def test_engine_input_internal_control_arm_falls_back(opa):
 
 
 def _leg_opa_input(*, request_tags: list[str], response_tags: list[str]) -> dict[str, Any]:
-    """dg's ``build_opa_input`` for an outbound call to an external peer whose two
-    legs carry the given regulatory tags (``[]`` = a clean payload), frozen in
-    ``fixtures/engine_inputs.json``."""
-    name = {
-        (("PII",), ()): "leg_request_pii",
-        ((), ("PII",)): "leg_response_pii",
-        ((), ()): "leg_clean",
-        (("PII",), ("PHI",)): "leg_request_pii_response_phi",
-        ((), ("PHI",)): "leg_response_phi",
-    }[(tuple(request_tags), tuple(response_tags))]
-    return engine_input(name)
+    """``build_opa_input`` for an outbound call to an external peer whose two
+    legs carry the given regulatory tags (``[]`` = a clean payload)."""
+    return _engine_inputs.leg(request_tags=request_tags, response_tags=response_tags)
 
 
 @pytest.mark.opa
@@ -525,7 +512,7 @@ linked if {
     assert linked(request_tags=[], response_tags=["PHI"]) is False
 
 
-# --- labels that reached the payload (label lineage, RISK_INHERITED_LABELS=on) ------
+# --- labels that reached the payload (label lineage; dg's RISK_INHERITED_LABELS=on) ---
 #
 # An inherited label is one more data item on the flow it reached; the shipped
 # catalog must treat it exactly as a label the classifier found there.
@@ -540,8 +527,9 @@ def test_an_inherited_pii_fires_dg001_on_the_egress_exactly_as_a_detected_one(op
     clean = _leg_opa_input(request_tags=[], response_tags=[])
     assert opa.decide(clean).enforcement_type != "block"
 
-    # dg's labels.data_item for an inherited SSN (PII) on the request, frozen in
-    # fixtures/engine_inputs.json.
-    inherited = opa.decide(engine_input("leg_request_inherited_pii"))
+    # An SSN (PII) the request inherited from an earlier hop, carried by build_opa_input.
+    inherited = opa.decide(
+        _engine_inputs.leg(request_tags=[], response_tags=[], inherited=_engine_inputs.INHERITED_SSN)
+    )
     assert inherited.enforcement_type == detected.enforcement_type == "block"
     assert inherited.triggered_rules == detected.triggered_rules == ["DG-001"]

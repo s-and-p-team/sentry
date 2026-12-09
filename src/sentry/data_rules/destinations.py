@@ -1,0 +1,323 @@
+"""The destination catalogue: a call's destination, its types, category and trust level,
+from the host the call went to. Moved from dg's ``data_governance/risk/destinations.py``
+(dg issue #394, dg's ``docs/policy-text-rules.md`` section 3), the pure half.
+
+Entries come from two kinds of source:
+
+- **the operator:** the catalogue file (sentry's ``destinations.json``, through
+  :func:`sentry.vocabulary.operator_destinations`, or a file the caller names), which
+  ships with the common hosts, plus the internal-host patterns the caller passes (dg's
+  ``RISK_INTERNAL_URL_WHITELIST_PATTERNS``), which become operator entries meaning what
+  they meant (internal, trust level ``UNKNOWN``);
+- **a writer:** another system, through its store. A written entry is never trusted and
+  never internal; a writer replaces or removes only its own entries. Storing written
+  entries is not this module's: it validates them (:func:`validate_entry`) and ranks
+  them (:class:`Catalogue`).
+
+Which entry decides a host: any matching operator entry wins over every written one;
+among one kind, the most specific pattern; between equally specific ones, the more
+cautious (untrusted before trusted, public before external before internal), then the
+source by name. A host no entry names is external and untrusted; a single-label host (a
+cluster Service short name) is internal with trust level ``UNKNOWN`` unless an operator
+entry names it.
+
+Nothing here reads the environment, a file at import, or a database.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import fnmatch
+import functools
+import ipaddress
+import json
+import os
+import re
+from collections.abc import Iterable, Sequence
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+from sentry import vocabulary
+
+__all__ = [
+    "OPERATOR",
+    "SINGLE_LABEL_HOST",
+    "UNKNOWN_HOST",
+    "Catalogue",
+    "Entry",
+    "EntryRefused",
+    "Resolved",
+    "default_catalogue",
+    "hostname",
+    "is_service_name",
+    "load_operator_entries",
+    "trust_level_category",
+    "validate_entry",
+]
+
+OPERATOR = "operator"
+
+_CATEGORIES = ("internal", "external", "public")
+_WRITTEN_CATEGORIES = ("external", "public")
+_SOURCE_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,62}")
+
+# More exposed first: the cautious answer between two equal entries.
+_EXPOSURE = {"public": 0, "external": 1, "internal": 2}
+
+# A Kubernetes Service name (an RFC 1035 label): the shape a cluster-DNS short name has.
+# Deliberately not "has no dot": an IPv6 literal has none.
+_SERVICE_NAME = re.compile(r"[a-z]([-a-z0-9]{0,61}[a-z0-9])?")
+
+_ENTRY_FIELDS = {
+    "host_pattern",
+    "data_destination_types",
+    "data_destination_category",
+    "data_destination_trust_level",
+}
+
+
+@functools.cache
+def _vocabulary() -> tuple[frozenset[str], frozenset[str]]:
+    """The schema's destination types and trust levels (the empty placeholder dropped)."""
+    defs = vocabulary.schema()["$defs"]
+    types = frozenset(defs["dataDestinationTypeValues"]["enum"])
+    levels = frozenset(v for v in defs["trustLevelValues"]["enum"] if v)
+    return types, levels
+
+
+class EntryRefused(ValueError):
+    """An entry the catalogue does not take, with why."""
+
+
+def trust_level_category(level: str) -> str:
+    """``TRUSTED`` for every ``TRUSTED_*`` level, else ``UNTRUSTED``: the policy's
+    ``trust_level_category.default_mapping``."""
+    return "TRUSTED" if level.startswith("TRUSTED") else "UNTRUSTED"
+
+
+@dataclasses.dataclass(frozen=True)
+class Entry:
+    host_pattern: str
+    data_destination_types: tuple[str, ...]
+    data_destination_category: str
+    data_destination_trust_level: str
+    source: str = OPERATOR
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "host_pattern": self.host_pattern,
+            "data_destination_types": list(self.data_destination_types),
+            "data_destination_category": self.data_destination_category,
+            "data_destination_trust_level": self.data_destination_trust_level,
+            "source": self.source,
+        }
+
+
+def _check_source(source: str) -> str:
+    if not isinstance(source, str) or not _SOURCE_NAME.fullmatch(source):
+        raise EntryRefused(f"source {source!r} is not a name of lower-case letters, digits, '.', '_' or '-'")
+    return source
+
+
+def validate_entry(raw: Any, *, source: str) -> Entry:
+    """*raw* as an :class:`Entry` of *source*, or :class:`EntryRefused`.
+
+    A written entry (any source but the operator) may not be trusted nor internal: it is
+    refused rather than changed."""
+    _check_source(source)
+    if not isinstance(raw, dict):
+        raise EntryRefused("an entry is an object")
+    extra = set(raw) - _ENTRY_FIELDS - {"source"}
+    if extra:
+        raise EntryRefused(f"unknown field(s): {', '.join(sorted(extra))}")
+    missing = _ENTRY_FIELDS - set(raw)
+    if missing:
+        raise EntryRefused(f"missing field(s): {', '.join(sorted(missing))}")
+    if raw.get("source", source) != source:
+        raise EntryRefused(f"the entry names source {raw['source']!r}, not {source!r}")
+    pattern = raw["host_pattern"]
+    if not isinstance(pattern, str) or not pattern.strip() or pattern != pattern.strip():
+        raise EntryRefused("host_pattern is a non-empty string without surrounding spaces")
+    known_types, known_levels = _vocabulary()
+    types = raw["data_destination_types"]
+    if not isinstance(types, list) or not types or not all(isinstance(t, str) for t in types):
+        raise EntryRefused("data_destination_types is a non-empty list of destination types")
+    unknown = [t for t in types if t not in known_types]
+    if unknown:
+        raise EntryRefused(f"unknown destination type(s): {', '.join(unknown)}")
+    category = raw["data_destination_category"]
+    level = raw["data_destination_trust_level"]
+    if level not in known_levels:
+        raise EntryRefused(f"unknown trust level {level!r}")
+    if source == OPERATOR:
+        if category not in _CATEGORIES:
+            raise EntryRefused(f"data_destination_category is one of {', '.join(_CATEGORIES)}")
+    else:
+        if category not in _WRITTEN_CATEGORIES:
+            raise EntryRefused(
+                f"a written entry's category is external or public, never {category!r}: "
+                "only the operator makes a destination internal"
+            )
+        if trust_level_category(level) == "TRUSTED":
+            raise EntryRefused(f"a written entry is never trusted ({level}): only the operator trusts a destination")
+    return Entry(pattern.lower(), tuple(dict.fromkeys(types)), category, level, source)
+
+
+def _address(value: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    try:
+        return ipaddress.ip_address(value)
+    except ValueError:
+        return None
+
+
+def _network(pattern: str) -> ipaddress.IPv4Network | ipaddress.IPv6Network | None:
+    try:
+        return ipaddress.ip_network(pattern, strict=False)
+    except ValueError:
+        return None
+
+
+def hostname(host: str) -> str:
+    """The lower-cased hostname of *host* (a ``host[:port]`` or a URL), tolerating a URL
+    with no scheme (``urlsplit`` parses a bare ``host/path`` string's leading segment as
+    ``path``, not ``netloc``, unless a scheme-like prefix is present).
+
+    ``""`` when the value is not ``host[:port]``: an unbalanced bracket, a bracket around
+    anything but an IP literal (``urlsplit`` accepts an IPvFuture such as
+    ``[v1.foo.svc]``), userinfo (``a@b``: a Host header carries none, RFC 9110), a port
+    that is not a number, or the producer's own ``…[truncated]`` marker on an over-long
+    host. The host is caller-controlled (the Host header), so a malformed one must
+    classify, never raise: an empty hostname matches no pattern.
+
+    dg's ``utils._hostname``; it lives here so the catalogue and the input builder
+    (:mod:`sentry.data_rules.opa_input`) share it without importing each other.
+    """
+    try:
+        parsed = urlsplit(host if "//" in host else f"//{host}")
+        _ = parsed.port  # raises ValueError unless the port is a number
+    except ValueError:
+        return ""
+    name = (parsed.hostname or "").lower()
+    if parsed.username is not None or ("[" in parsed.netloc and _address(name) is None):
+        return ""
+    # A trailing dot is DNS's absolute form of the same name.
+    return name.removesuffix(".")
+
+
+def is_service_name(name: str) -> bool:
+    """Whether *name* (a :func:`hostname`) is one Kubernetes Service-name label, the
+    shape of a cluster-DNS short name."""
+    return bool(name) and _SERVICE_NAME.fullmatch(name) is not None
+
+
+def _specificity(entry: Entry, host: str) -> tuple[int, int] | None:
+    """How specifically *entry* names *host*, or ``None`` when it does not: an exact name
+    over a glob, more literal characters over fewer, a longer prefix over a shorter. An
+    address pattern matches only an IP literal and a glob only a DNS name."""
+    if not host:
+        return None
+    network = _network(entry.host_pattern)
+    address = _address(host)
+    if network is not None:
+        if address is not None and address in network:
+            return (1, network.prefixlen)
+        return None
+    if address is not None or not fnmatch.fnmatch(host, entry.host_pattern):
+        return None
+    if not any(c in entry.host_pattern for c in "*?["):
+        return (2, len(entry.host_pattern))
+    return (1, sum(1 for c in entry.host_pattern if c not in "*?[]"))
+
+
+@dataclasses.dataclass(frozen=True)
+class Resolved:
+    """What the catalogue knows of a destination host."""
+
+    types: tuple[str, ...]
+    category: str
+    trust_level: str
+    entry: Entry | None = None
+
+    def destination_fields(self) -> dict[str, Any]:
+        return {
+            "data_destination_types": list(self.types),
+            "data_destination_categories": [self.category],
+            "data_destination_trust_level": self.trust_level,
+            "data_destination_trust_level_category": trust_level_category(self.trust_level),
+        }
+
+
+UNKNOWN_HOST = Resolved(("unknown",), "external", "UNTRUSTED_EXTERNAL")
+SINGLE_LABEL_HOST = Resolved(("unknown",), "internal", "UNKNOWN")
+
+
+class Catalogue:
+    """Operator and written entries, and the rule that picks one for a host."""
+
+    def __init__(self, entries: Iterable[Entry]) -> None:
+        self.entries: tuple[Entry, ...] = tuple(entries)
+
+    def __repr__(self) -> str:
+        return f"Catalogue({len(self.entries)} entries)"
+
+    def _best(self, host: str, entries: Iterable[Entry]) -> Entry | None:
+        ranked = []
+        for entry in entries:
+            spec = _specificity(entry, host)
+            if spec is not None:
+                cautious = (
+                    trust_level_category(entry.data_destination_trust_level) == "TRUSTED",
+                    _EXPOSURE[entry.data_destination_category],
+                    entry.source,
+                    entry.host_pattern,
+                )
+                ranked.append(((-spec[0], -spec[1], *cautious), entry))
+        return min(ranked, key=lambda pair: pair[0])[1] if ranked else None
+
+    def resolve(self, host: str) -> Resolved:
+        """The destination *host* (``host[:port]`` or a URL) is, by the rule in the
+        module docstring."""
+        name = hostname(host)
+        entry = self._best(name, (e for e in self.entries if e.source == OPERATOR))
+        if entry is None and is_service_name(name):
+            return SINGLE_LABEL_HOST
+        if entry is None:
+            entry = self._best(name, (e for e in self.entries if e.source != OPERATOR))
+        if entry is None:
+            return UNKNOWN_HOST
+        return Resolved(
+            entry.data_destination_types, entry.data_destination_category, entry.data_destination_trust_level, entry
+        )
+
+
+def _internal_entries(patterns: Sequence[str]) -> list[Entry]:
+    """Internal-host patterns as operator entries with their old meaning (dg's whitelist)."""
+    return [Entry(p.lower(), ("unknown",), "internal", "UNKNOWN", OPERATOR) for p in patterns if p]
+
+
+def load_operator_entries(
+    path: str | os.PathLike[str] | None = None,
+    internal_patterns: Sequence[str] = (),
+) -> list[Entry]:
+    """The operator's entries: the catalogue file's (*path*, else sentry's shipped
+    ``destinations.json``), then *internal_patterns* as internal entries.
+
+    *internal_patterns* is dg's ``RISK_INTERNAL_URL_WHITELIST_PATTERNS``: host globs
+    (``*.svc.cluster.local``) or addresses and networks (``10.96.0.0/16``). The caller
+    reads them from its own configuration; none is assumed here."""
+    if path is None:
+        document = vocabulary.operator_destinations()
+    else:
+        document = json.loads(Path(path).read_text(encoding="utf-8"))
+    entries = [validate_entry(raw, source=OPERATOR) for raw in document["entries"]]
+    return entries + _internal_entries(internal_patterns)
+
+
+def default_catalogue(
+    internal_patterns: Sequence[str] = (),
+    path: str | os.PathLike[str] | None = None,
+) -> Catalogue:
+    """The operator's entries alone (:func:`load_operator_entries`); add a writer's with
+    ``Catalogue([*catalogue.entries, *written])``."""
+    return Catalogue(load_operator_entries(path, internal_patterns))
