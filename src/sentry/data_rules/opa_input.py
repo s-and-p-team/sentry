@@ -486,7 +486,7 @@ def build_opa_input(
     *people* (optional; :func:`sentry.decide.decide`'s caller names each person
     behind a call), when given, says who the flow is for in place of the anchor's
     principal: one person is the ``accessing_user``; several are each in
-    ``accessing_users`` (``{username, user_roles}``, sorted by username), with
+    ``accessing_users`` (``{username, user_roles}``, sorted by username then roles), with
     ``accessing_user`` the principal they make together (the usernames joined, the
     roles every one holds); nobody (empty) states neither. A rule reads
     ``accessing_users`` when the flow states it, else ``[accessing_user]``

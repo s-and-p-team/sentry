@@ -43,8 +43,26 @@ def test_every_person_is_named_once_sorted_with_their_own_roles():
     ) == (Person("alice", ("developer",)), Person("bob", ("default-roles-platform", "tester")))
 
 
-def test_a_name_given_twice_is_one_person_holding_the_roles_both_hold():
-    assert persons([Person("bob", ("a",)), Person("bob", ("a", "b"))]) == (Person("bob", ("a",)),)
+def test_a_name_given_twice_is_two_entries_each_with_its_own_roles():
+    # Review round 3: merging them by intersecting their roles was less strict for a
+    # permissive rule's exception, which any one entry meets.
+    assert persons([Person("bob", ("a", "b")), Person("bob", ("a",))]) == (
+        Person("bob", ("a",)),
+        Person("bob", ("a", "b")),
+    )
+    assert principal([Person("bob", ("a", "b")), Person("bob", ("a",))]) == Principal("bob", ("a",))
+
+
+def test_an_exact_duplicate_is_one_entry():
+    assert persons([Person("bob", ("b", "a")), {"username": "bob", "roles": ["a", "b", "a"]}]) == (
+        Person("bob", ("a", "b")),
+    )
+
+
+def test_entries_are_sorted_by_username_then_roles_whatever_the_order_given():
+    given = [Person("bob", ("z",)), Person("alice", ("b",)), Person("bob", ("a",)), Person("alice", ("a", "c"))]
+    expected = (Person("alice", ("a", "c")), Person("alice", ("b",)), Person("bob", ("a",)), Person("bob", ("z",)))
+    assert persons(given) == persons(list(reversed(given))) == expected
 
 
 def test_a_person_with_no_name_still_counts_beside_one_with_a_name():
@@ -62,8 +80,8 @@ def test_persons_of_persons_is_the_same_tuple_not_a_second_pass():
     assert persons(everyone) is everyone
     assert persons(persons([])) == ()
     # A plain tuple of Person is still normalised: only persons()'s own result is taken as is.
-    plain = (Person("bob", ("tester",)), Person("bob", ("admin",)))
-    assert persons(plain) == (Person("bob", ()),)
+    plain = (Person("bob", ("tester",)), Person("bob", ("tester",)))
+    assert persons(plain) == (Person("bob", ("tester",)),)
 
 
 def test_one_people_alias():

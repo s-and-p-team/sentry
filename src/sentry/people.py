@@ -16,8 +16,9 @@ it). The same people are named the same way in every integration:
 - **one principal** (:func:`principal`) names them together where one name is all there is
   room for: the audit span's ``lineage.principal`` and a several-person flow's
   ``accessing_user``. Its **username** is every person's, distinct, sorted and joined with
-  ``,`` (``alice,bob``); its **roles** are the realm roles **every** person holds (the
-  intersection), the only roles that can be said of all of them at once;
+  ``,`` (``alice,bob``; a username given twice is in it once); its **roles** are the realm
+  roles **every** person holds (the intersection), the only roles that can be said of all
+  of them at once;
 - **nobody** (no people, or none with a username) is no person and no principal: the flow
   states no ``accessing_user``. No ``accessing_user`` condition holds, and no exception for
   a role of a restrictive rule is met (the rule applies), while that of a permissive rule
@@ -94,12 +95,18 @@ class Persons(tuple[Person, ...]):
 
 
 def persons(people: People | None) -> Persons:
-    """Every person of *people*, once each, sorted by username, their roles distinct and
-    sorted: what the flow names. Empty for nobody. *people* that are already this
+    """Every person of *people*, their roles distinct and sorted, sorted by username then
+    roles: what the flow names. Empty for nobody. *people* that are already this
     function's result are returned as they are: a decision reads its people once and
     passes the result down.
 
-    A username given twice is one person, holding the roles both entries hold. A person
+    Entries are never merged by username: a username given twice with different roles is
+    two persons, so each reading of an exception (every person for a restrictive rule,
+    any one for a permissive rule) applies to each entry and stays the stricter one.
+    (Merging them into one person holding the roles both hold met "allow unless
+    contractor" less often: an employee entry and a contractor entry made a person who
+    was neither.) An exact duplicate (the same username and roles) is one person, which
+    changes neither reading. A person
     with no username is kept (as ``""``), so the roles they lack still count: an
     exception is never met because a person without a name was left out. People none of
     whom has a username are nobody, as a span whose ``lineage.principal.sub`` is blank is
@@ -121,11 +128,8 @@ def persons(people: People | None) -> Persons:
     given = [Person.of(p) for p in people]
     if not any(p.username for p in given):
         return Persons()
-    roles: dict[str, set[str]] = {}
-    for person in given:
-        held = set(person.roles)
-        roles[person.username] = roles[person.username] & held if person.username in roles else held
-    return Persons(Person(username, tuple(sorted(roles[username]))) for username in sorted(roles))
+    distinct = {Person(p.username, tuple(sorted(set(p.roles)))) for p in given}
+    return Persons(sorted(distinct, key=lambda p: (p.username, p.roles)))
 
 
 def principal(people: People | None) -> Principal | None:

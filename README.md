@@ -680,8 +680,11 @@ The `Decision`:
 second `persons()` or `principal()` takes as it is, so a decision reads its people once and
 passes them down. `People` is the one alias for the people as a caller gives them:
 
-- each person once, sorted by username, with their own roles (a username given twice is one
-  person, holding the roles both entries hold);
+- each person with their own roles, sorted by username then roles. Entries are not merged
+  by username: a username given twice with different roles is two persons, so the
+  any/every readings below apply to each entry and stay the stricter (merging them into
+  one person holding only the shared roles let an employee entry and a contractor entry
+  through "allow unless contractor"). An exact duplicate is one person;
 - one person is the flow's `accessing_user`, as dg's pipeline sends it; several are each in
   the flow's `accessing_users` (`[{username, user_roles}]`), and `accessing_user` is then
   their principal;

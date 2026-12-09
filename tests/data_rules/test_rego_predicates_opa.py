@@ -517,6 +517,55 @@ def test_one_contractor_cancels_an_allow_unless_contractor_ahead_of_a_block(opa,
     assert decision.enforcement_type == ("allow" if mode == "first_fires" else "block")
 
 
+def _people_of(people):
+    """The flow's people fields, as :func:`sentry.data_rules.opa_input.build_opa_input`
+    states them for *people* (each a ``{"username", "roles"}``)."""
+    from sentry.data_rules.opa_input import _people_fields
+
+    return _people_fields(None, people)
+
+
+ALICE_TWICE = [{"username": "alice", "roles": ["employee"]}, {"username": "alice", "roles": ["contractor"]}]
+
+
+@pytest.mark.parametrize("mode", ["first_fires", "most_restrictive"])
+def test_a_username_given_twice_cancels_an_allow_unless_contractor_when_either_entry_is_a_contractor(opa, mode):
+    """Review round 3: alice given as an employee and as a contractor was merged into one
+    alice holding neither (the roles both entries hold), so "allow unless contractor"
+    allowed. Each entry is a person, so the contractor among them cancels it."""
+    _two_rule_policy(
+        opa,
+        mode=mode,
+        first=(
+            "ALLOW-SHARING",
+            "allow",
+            {"event_type": "external_sharing", "unless": {"accessing_user_roles": ["contractor"]}},
+        ),
+        second=("NEVER", "block", {"event_type": "never_sent"}),
+    )
+    people = _people_of(ALICE_TWICE)
+    assert people["accessing_user"] == {"username": "alice", "user_roles": []}
+    assert _fired(opa, {"event_type": "external_sharing", **people}) == [FALLBACK_RULE_ID]
+    employee_twice = _people_of([ALICE_TWICE[0], ALICE_TWICE[0]])  # an exact duplicate is one person
+    assert "accessing_users" not in employee_twice
+    assert _fired(opa, {"event_type": "external_sharing", **employee_twice}) == ["ALLOW-SHARING"]
+
+
+@pytest.mark.parametrize("mode", ["first_fires", "most_restrictive"])
+def test_a_username_given_twice_meets_a_block_unless_contractor_only_when_every_entry_is_one(opa, mode):
+    _two_rule_policy(
+        opa,
+        mode=mode,
+        first=(
+            "BLOCK-SHARING",
+            "block",
+            {"event_type": "external_sharing", "unless": {"accessing_user_roles": ["contractor"]}},
+        ),
+        second=("NEVER", "allow", {"event_type": "never_sent"}),
+    )
+    assert _fired(opa, {"event_type": "external_sharing", **_people_of(ALICE_TWICE)}) == ["BLOCK-SHARING"]
+
+
 # --- an exception for agents, read the stricter way for what the rule asks for ---------------
 
 SUPPORT, REVIEW = {"agent_name": "support-bot"}, {"agent_name": "review-bot"}
