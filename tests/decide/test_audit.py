@@ -228,11 +228,28 @@ def test_a_span_that_cannot_be_encoded_changes_nothing(monkeypatch):
     assert vars(with_audit) == vars(without)
 
 
-def test_arguments_that_are_not_json_are_on_the_span_as_the_decision_hashed_them():
+def _payload_hashes(monkeypatch) -> list[str | None]:
+    """The payload hashes ``decide()`` itself gives the request leg's evidence, as it decides."""
+    import sentry.decide as decide_module
+
+    hashed: list[str | None] = []
+    real = decide_module._request_input
+
+    def spy(verdict, **kwargs):
+        hashed.append(kwargs["payload_hash"])
+        return real(verdict, **kwargs)
+
+    monkeypatch.setattr(decide_module, "_request_input", spy)
+    return hashed
+
+
+def test_arguments_that_are_not_json_are_on_the_span_as_the_decision_hashed_them(monkeypatch):
     """The span's input.value is the arguments serialised as the decision serialises them
     for its content hash: a value JSON has no form for is its str, never a lost span."""
     import datetime
     import hashlib
+
+    hashed = _payload_hashes(monkeypatch)
 
     class Unencodable:
         def __str__(self):
@@ -256,9 +273,7 @@ def test_arguments_that_are_not_json_are_on_the_span_as_the_decision_hashed_them
     assert audit.flush(5)
     value = _otlp.spans(post.exports[0])[0]["attributes"]["input.value"]
     assert value == f'{{"body": "{EMAIL}", "when": "2026-12-09", "x": "unencodable"}}'
-    from sentry.decide import _content_hash
-
-    assert hashlib.sha256(value.encode()).hexdigest() == _content_hash(arguments)
+    assert hashed == [hashlib.sha256(value.encode()).hexdigest()]
 
 
 def test_a_real_receiver_gets_the_export_as_otlp_protobuf():
@@ -293,14 +308,17 @@ def test_the_namespace_is_a_dns_label(namespace):
         AuditSender("http://receiver.test", namespace=namespace)
 
 
-def test_no_arguments_are_on_the_span_as_the_decision_hashed_them():
-    """None arguments: the span's input.value and the payload hash are of one text ({})."""
+def test_no_arguments_are_on_the_span_as_the_decision_hashed_them(monkeypatch):
+    """None arguments: the span's input.value and the payload hash decide() uses are of one text ({})."""
     import hashlib
 
-    from sentry.audit import arguments_json, export_request, request_span
-    from sentry.decide import _content_hash
+    from sentry.audit import arguments_json
 
-    span = request_span(b"\0" * 16, b"\0" * 8, agent="a", namespace="dam", host="h", tool=None, arguments=None)
-    value = _otlp.spans(export_request([span]))[0]["attributes"]["input.value"]
+    hashed = _payload_hashes(monkeypatch)
+    post = Recorder()
+    audit = _sender(post)
+    decision = _decide(FakeOpa(BLOCKS), arguments=None, audit=audit)
+    assert decision.audit is not None and audit.flush(5)
+    value = _otlp.spans(post.exports[0])[0]["attributes"]["input.value"]
     assert value == arguments_json(None) == "{}"
-    assert hashlib.sha256(value.encode()).hexdigest() == _content_hash(None)
+    assert hashed == [hashlib.sha256(value.encode()).hexdigest()]

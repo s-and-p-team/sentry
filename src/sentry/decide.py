@@ -149,12 +149,9 @@ def labels_of(verdict: Verdict) -> tuple[str, ...]:
 
 
 def _text_hash(text: str) -> str:
+    """The payload hash of *text*: :func:`decide` hashes the same text the audit span carries
+    (:func:`sentry.audit.arguments_json`)."""
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
-def _content_hash(arguments: Any) -> str:
-    """The payload hash: of the same text the audit span carries (:func:`sentry.audit.arguments_json`)."""
-    return _text_hash(arguments_json(arguments))
 
 
 def _classifiable_text(arguments: Any, text: str) -> str | None:
