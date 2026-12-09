@@ -8,6 +8,7 @@ Every store test runs on the in-memory store and, with ``-m postgres``, on Postg
 from __future__ import annotations
 
 import json
+import threading
 
 import pytest
 
@@ -167,3 +168,40 @@ def test_the_cached_catalogue_reads_the_operators_file(tmp_path):
     path.write_text(json.dumps({"entries": [entry("only.example")]}))
     catalogue = CachedCatalogue(MemoryDestinationStore(), path=path).get()
     assert [e.host_pattern for e in catalogue.entries] == ["only.example"]
+
+
+class _HeldStore(MemoryDestinationStore):
+    """A store whose read takes its snapshot, then waits to be released: a read that
+    started before a write finishes after it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.hold = False
+        self.reading = threading.Event()
+        self.release = threading.Event()
+        self.reads = 0
+
+    def written_entries(self):
+        self.reads += 1
+        snapshot = super().written_entries()
+        if self.hold:
+            self.reading.set()
+            assert self.release.wait(5)
+        return snapshot
+
+
+def test_a_read_that_started_before_a_write_and_a_clear_is_not_kept():
+    store, clock = _HeldStore(), _Clock()
+    cache = CachedCatalogue(store, ttl=60, clock=clock)
+    store.hold = True
+    stale = []
+    reader = threading.Thread(target=lambda: stale.append(cache.get()))
+    reader.start()
+    assert store.reading.wait(5)  # the read has its snapshot: no written entry
+    store.replace_written("writer-a", [entry()])
+    cache.clear()  # the writer drops what the cache holds
+    store.hold = False
+    store.release.set()
+    reader.join(5)
+    assert _source(stale[0], "tool.example") is None  # what that read saw, given to its caller
+    assert _source(cache.get(), "tool.example") == "writer-a"  # but not kept

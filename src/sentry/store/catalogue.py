@@ -54,17 +54,24 @@ class CachedCatalogue:
         self._clock = clock
         self._lock = threading.Lock()
         self._value: tuple[float, Catalogue] | None = None
+        # Bumped by clear(): a read that started before it is not kept.
+        self._generation = 0
 
     def clear(self) -> None:
-        """Forget the catalogue held: the next :meth:`get` reads the store."""
+        """Forget the catalogue held: the next :meth:`get` reads the store. A read already
+        under way when it is called is not kept: it may have started before the write the
+        caller clears for."""
         with self._lock:
             self._value = None
+            self._generation += 1
 
     def get(self) -> Catalogue:
         with self._lock:
             if self._value is not None and self._clock() - self._value[0] < self._ttl:
                 return self._value[1]
+            generation = self._generation
         catalogue = live_catalogue(self._store, path=self._path, internal_patterns=self._internal_patterns)
         with self._lock:
-            self._value = (self._clock(), catalogue)
+            if self._generation == generation:
+                self._value = (self._clock(), catalogue)
         return catalogue
