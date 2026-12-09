@@ -110,6 +110,33 @@ def test_unless_reads_every_person_the_flow_names() -> None:
     ) in rego
 
 
+@pytest.mark.parametrize("enforcement", ["allow", "log_only", "audit", "notify", "warn"])
+def test_a_permissive_rules_exception_for_roles_is_met_when_any_person_holds_one_or_nobody_is_named(
+    enforcement,
+) -> None:
+    rule = _written(unless={"accessing_user_roles": ["contractor"]})
+    rule["rule_decision"] = {**rule["rule_decision"], "enforcement_type": enforcement}
+    rego = _compile(rule)
+    people = '    people := object.get(flow, "accessing_users", [u | u := flow.accessing_user])\n'
+    assert f"_unless_0(flow) if {{\n{people}    count(people) == 0\n}}" in rego
+    assert (
+        f"_unless_0(flow) if {{\n{people}    some p in people\n"
+        '    count([r | some r in p.user_roles; r in ["contractor"]]) > 0\n}'
+    ) in rego
+    assert "every p in people" not in rego
+
+
+@pytest.mark.parametrize("enforcement", ["block", "mask", "require_approval", "quarantine", "new", None])
+def test_a_restrictive_or_unknown_rules_exception_for_roles_is_met_only_when_every_person_holds_one(
+    enforcement,
+) -> None:
+    rule = _written(unless={"accessing_user_roles": ["tester"]})
+    rule["rule_decision"] = {**rule["rule_decision"], "enforcement_type": enforcement}
+    rego = _compile(rule)
+    assert "    count(people) > 0\n    every p in people {" in rego
+    assert "count(people) == 0" not in rego and "some p in people" not in rego
+
+
 @pytest.mark.parametrize("unless", [{"agents": ["a"]}])
 def test_an_unknown_exception_part_is_refused(unless) -> None:
     with pytest.raises(NotImplementedError, match="unless.agents"):

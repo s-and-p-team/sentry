@@ -332,8 +332,9 @@ def _accessing_user_clause(
       matches only when **every** person has them, so an allow for employees cannot fire
       for a contractor beside one, and win under ``first_fires``.
 
-    An exception (:func:`_unless_block`) is met only when every person meets it,
-    whatever the rule's outcome."""
+    An exception for roles (:func:`_unless_block`) is read the stricter way too: met
+    when every person holds a role for a restrictive rule, when any person does for a
+    permissive one."""
     _check_supported_fields(rule_id, user, {"username", "user_roles"}, path="accessing_user")
     # user_roles are each person's realm roles, as the gate validated them
     # (lineage.principal.roles); [] when the call names none.
@@ -379,12 +380,20 @@ def _unless_name(index: int) -> str:
     return f"_unless_{index}"
 
 
-def _unless_block(rule_id: str, unless: dict[str, Any], index: int) -> str:
-    """The exception of one rule as a Rego function, true when *flow* meets
-    it: every person the flow names holds one of the roles (:func:`_people`:
-    its ``accessing_users``, else its ``accessing_user``), or every processing
-    agent it names is listed. A flow naming no person, or no agent, does not
-    meet that part."""
+def _unless_block(rule_id: str, unless: dict[str, Any], index: int, *, permissive: bool = False) -> str:
+    """The exception of one rule as a Rego function, true when *flow* meets it. Whichever
+    reading is stricter for what the rule asks for (:func:`_permissive`):
+
+    - ``accessing_user_roles``, for a **restrictive** rule (or one of a missing or unknown
+      outcome): **every** person the flow names (:func:`_people`: its
+      ``accessing_users``, else its ``accessing_user``) holds one of the roles, so a
+      developer beside a tester still gets "block unless tester". A flow naming nobody
+      does not meet it: the rule applies;
+    - ``accessing_user_roles``, for a **permissive** rule: **any** person holds one of the
+      roles, so one contractor cancels "allow unless contractor". A flow naming nobody
+      meets it: who is behind the call is not known, and the permission does not apply;
+    - ``processing_agents``: every processing agent the flow names is listed; a flow
+      naming no agent does not meet it."""
     _check_supported_fields(
         rule_id,
         unless,
@@ -395,13 +404,18 @@ def _unless_block(rule_id: str, unless: dict[str, Any], index: int) -> str:
     blocks = []
     if unless.get("accessing_user_roles"):
         roles = _lit(unless["accessing_user_roles"])
-        blocks.append(
-            f"{name}(flow) if {{\n"
-            f"    {_people('people')}\n"
-            f"    count(people) > 0\n"
-            f"    every p in people {{ count([r | some r in p.user_roles; r in {roles}]) > 0 }}\n"
-            f"}}"
-        )
+        holds = f"count([r | some r in p.user_roles; r in {roles}]) > 0"
+        if permissive:
+            blocks.append(f"{name}(flow) if {{\n    {_people('people')}\n    count(people) == 0\n}}")
+            blocks.append(f"{name}(flow) if {{\n    {_people('people')}\n    some p in people\n    {holds}\n}}")
+        else:
+            blocks.append(
+                f"{name}(flow) if {{\n"
+                f"    {_people('people')}\n"
+                f"    count(people) > 0\n"
+                f"    every p in people {{ {holds} }}\n"
+                f"}}"
+            )
     if unless.get("processing_agents"):
         agents = _lit(unless["processing_agents"])
         blocks.append(
@@ -497,7 +511,7 @@ def _rule_block(rule: dict[str, Any], index: int = 0) -> str:
     body = "\n    ".join(["some flow in input.flows", *clauses])
     block = f"triggered_rules contains {rule_id_literal} if {{\n    {body}\n}}"
     if rule.get("unless"):
-        block += "\n\n" + _unless_block(rule["rule_id"], rule["unless"], index)
+        block += "\n\n" + _unless_block(rule["rule_id"], rule["unless"], index, permissive=_permissive(rule))
     return block
 
 

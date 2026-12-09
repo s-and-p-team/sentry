@@ -515,7 +515,7 @@
         },
 
         "ruleException": {
-            "description": "Who a rule does not apply to (docs/policy-text-rules.md). The rule does not fire on a flow that meets it: every person the flow names (its accessing_users, else its accessing_user) holds at least one of accessing_user_roles, or every processing agent it names is one of processing_agents. A flow naming no person, or no agent, does not meet that part.",
+            "description": "Who a rule does not apply to (docs/policy-text-rules.md). The rule does not fire on a flow that meets it, read whichever way is stricter for what the rule asks for. accessing_user_roles, for a restrictive rule (an enforcement_type ranked above notify, or one not known): every person the flow names (its accessing_users, else its accessing_user) holds at least one of the roles, and a flow naming no person does not meet it, so the rule applies. accessing_user_roles, for a permissive rule (notify, warn, log_only, audit, allow): any one person holds one of the roles, and a flow naming no person meets it, so the permission does not apply. processing_agents: every processing agent the flow names is one of them; a flow naming no agent does not meet it.",
             "type": "object",
             "minProperties": 1,
             "additionalProperties": false,

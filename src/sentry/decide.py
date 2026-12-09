@@ -13,7 +13,8 @@ seen on the wire:
    the caller and the one processing agent, ``https`` and ``/mcp``, and every one of the
    *people* (:func:`sentry.people.persons`): one is the flow's ``accessing_user``, several
    are its ``accessing_users``, so an exception for roles is met only when every person
-   holds one of them. Only the request leg is evidenced: the call has not been made.
+   holds one of them for a restrictive rule, and when any person does for a permissive
+   one. Only the request leg is evidenced: the call has not been made.
 3. **Ask OPA** (:meth:`sentry.data_rules.opa.OpaClient.evaluate`) for the decision of
    the compiled *policy*, which the caller has published to that OPA
    (:mod:`sentry.store.publish`).
@@ -344,7 +345,8 @@ def decide(
     - *agent*: the processing agent, by the name dg's rules use for it.
     - *people*: the people the call is made for, each a :class:`~sentry.people.Person`
       or a ``{"username", "roles"}`` mapping; empty or ``None`` for nobody. Every person
-      is in the flow: an exception for roles is met when each holds one of them.
+      is in the flow: an exception for roles of a restrictive rule is met when each holds
+      one of them, of a permissive rule when any one does.
     - *policy*: the :class:`~sentry.data_rules.written.ComposedPolicy` whose Rego *opa*
       serves.
     - *detector*: finds the arguments' findings (``None``: the no-op detector).

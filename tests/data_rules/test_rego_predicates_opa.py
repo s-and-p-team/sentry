@@ -437,3 +437,81 @@ def test_an_exception_for_roles_is_met_when_every_person_holds_one(opa, people, 
     _put_rule(opa, event_type="external_sharing", unless={"accessing_user_roles": ["tester", "admin"]})
     fired = _fired(opa, {"event_type": "external_sharing", **people})
     assert fired == ([FALLBACK_RULE_ID] if met else ["DG-001"])
+
+
+# --- an exception for roles, read the stricter way for what the rule asks for ----------------
+
+_PEOPLE_CASES = [
+    ({"accessing_user": _users(CONTRACTOR)[0]}, "contractor"),
+    ({"accessing_user": _users(EMPLOYEE)[0]}, "employee"),
+    (_several(CONTRACTOR, EMPLOYEE), "mixed"),
+    (_several(CONTRACTOR, ("cora", ["contractor"])), "contractors"),
+    (_several(EMPLOYEE, ("fred", ["employee"])), "employees"),
+    ({}, "nobody"),
+    ({"accessing_user": _users(EMPLOYEE)[0], "accessing_users": []}, "an-empty-list"),
+]
+
+
+@pytest.mark.parametrize("mode", ["first_fires", "most_restrictive"])
+@pytest.mark.parametrize(("people", "who"), _PEOPLE_CASES, ids=[who for _, who in _PEOPLE_CASES])
+def test_a_permissive_rules_exception_is_met_when_any_person_holds_a_role(opa, mode, people, who):
+    """ "Allow unless contractor": one contractor cancels it, beside anyone; and nobody
+    cancels it too (who is behind the call is not known), so it never fails open."""
+    _two_rule_policy(
+        opa,
+        mode=mode,
+        first=(
+            "ALLOW-SHARING",
+            "allow",
+            {"event_type": "external_sharing", "unless": {"accessing_user_roles": ["contractor"]}},
+        ),
+        second=("NEVER", "block", {"event_type": "never_sent"}),
+    )
+    fires = who in ("employee", "employees")
+    assert _fired(opa, {"event_type": "external_sharing", **people}) == (
+        ["ALLOW-SHARING"] if fires else [FALLBACK_RULE_ID]
+    )
+
+
+@pytest.mark.parametrize("mode", ["first_fires", "most_restrictive"])
+@pytest.mark.parametrize(("people", "who"), _PEOPLE_CASES, ids=[who for _, who in _PEOPLE_CASES])
+def test_a_restrictive_rules_exception_is_met_only_when_every_person_holds_a_role(opa, mode, people, who):
+    """ "Block unless contractor" (roles reversed, to use the same people): met only when
+    every person is a contractor; nobody does not meet it, so the block applies."""
+    _two_rule_policy(
+        opa,
+        mode=mode,
+        first=(
+            "BLOCK-SHARING",
+            "block",
+            {"event_type": "external_sharing", "unless": {"accessing_user_roles": ["contractor"]}},
+        ),
+        second=("NEVER", "allow", {"event_type": "never_sent"}),
+    )
+    met = who in ("contractor", "contractors")
+    assert _fired(opa, {"event_type": "external_sharing", **people}) == (
+        [FALLBACK_RULE_ID] if met else ["BLOCK-SHARING"]
+    )
+
+
+@pytest.mark.parametrize("mode", ["first_fires", "most_restrictive"])
+def test_one_contractor_cancels_an_allow_unless_contractor_ahead_of_a_block(opa, mode):
+    """Under first_fires, an "allow unless contractor" placed before a block would let a
+    contractor through beside an employee if the exception needed every person. It needs
+    any one, so the block decides."""
+    _two_rule_policy(
+        opa,
+        mode=mode,
+        first=(
+            "ALLOW-SHARING",
+            "allow",
+            {"event_type": "external_sharing", "unless": {"accessing_user_roles": ["contractor"]}},
+        ),
+        second=("BLOCK-SHARING", "block", {"event_type": "external_sharing"}),
+    )
+    decision = opa.decide({"flows": {"request": {"event_type": "external_sharing", **_several(CONTRACTOR, EMPLOYEE)}}})
+    assert decision.triggered_rules == ["BLOCK-SHARING"]
+    assert decision.enforcement_type == "block"
+    decision = opa.decide({"flows": {"request": {"event_type": "external_sharing", **_several(EMPLOYEE)}}})
+    assert decision.triggered_rules == ["ALLOW-SHARING", "BLOCK-SHARING"]
+    assert decision.enforcement_type == ("allow" if mode == "first_fires" else "block")

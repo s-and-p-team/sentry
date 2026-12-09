@@ -77,7 +77,7 @@ aiac, dg and the integrations depend on sentry. sentry never depends on any of t
 | **Grant / restrict** | The two kinds of role rule. A *grant* opens operations to a person holding one of its roles ("may", "can"). A *restrict* refuses them to a person holding none of its roles ("only", "used by ... only"). A rule of any other kind is refused, never guessed. |
 | **Data rule** | dg's side: dg's own rule object (`$defs/rule` of `policy.schema.json`) filled from one sentence, plus `source_text` (the sentence) and `unless`. A sentence whose decision needs the call's content. |
 | **The borderline** | A sentence that needs the content is a data rule even when it also names who. "Only testers may send personal data to GitHub." is a data rule with `unless.accessing_user_roles: [tester]`. "Only testers close an issue" is a role rule. A *who* that is not a known role or agent ("our staff") means inside the company: it is the destination, not an exception. |
-| **Unless** | Who a data rule does not apply to: realm roles (`accessing_user_roles`), agents (`processing_agents`), or both. The rule does not fire on a flow that meets the exception: every person behind the call holds at least one of the roles, or every agent is listed. Nobody never meets it. |
+| **Unless** | Who a data rule does not apply to: realm roles (`accessing_user_roles`), agents (`processing_agents`), or both. The rule does not fire on a flow that meets the exception, read the stricter way: for a restrictive rule, every person behind the call holds at least one of the roles (nobody does not meet it); for a permissive rule, any one person does (nobody meets it); or every agent is listed. |
 | **Agent policy** | One agent's own policy. It is split with that agent alone as the agents, and its scope (`agent_scope(name)`) puts the agent in every data rule's `processing_agents`. |
 | **Unclear** | A sentence the split reports with a reason instead of enforcing: one that no rule field expresses, the weaker side of a conflict, or an instruction inside the policy. |
 | **Write** | The data rules of one policy version for one scope (the organisation, or one agent). A write replaces its scope's rules, all or none. |
@@ -678,11 +678,14 @@ passes them down. `People` is the one alias for the people as a caller gives the
 - one person is the flow's `accessing_user`, as dg's pipeline sends it; several are each in
   the flow's `accessing_users` (`[{username, user_roles}]`), and `accessing_user` is then
   their principal;
-- a rule reads `accessing_users` when the flow states it, else `[accessing_user]`, so
-  `unless: {accessing_user_roles: [tester, admin]}` is met when **every** person holds at
-  least one of the roles: a tester with an admin meets it, a developer beside them does not
-  (dg's contract, and how DAM's access-control grants treat several people). A rule's own
-  `accessing_user` condition depends on what the rule asks for. A **restrictive** rule
+- a rule reads `accessing_users` when the flow states it, else `[accessing_user]`. Each
+  person-condition is read whichever way is stricter for what the rule asks for (the
+  table below). For a restrictive rule, `unless: {accessing_user_roles: [tester, admin]}`
+  is met when **every** person holds at least one of the roles: a tester with an admin
+  meets it, a developer beside them does not (dg's contract, and how DAM's access-control
+  grants treat several people). For a permissive rule it is met when **any** person holds
+  one, so one contractor cancels "allow unless contractor". A rule's own
+  `accessing_user` condition depends on what the rule asks for too. A **restrictive** rule
   (`block`, `quarantine`, `require_approval`, `redact`, `mask`, `anonymize`, `encrypt`,
   `escalate`, or an unknown type: `sentry.severity.RESTRICTIVE_ENFORCEMENT`) fires when
   **any** person matches it, so a contractor with an employee still fires "the user holds
@@ -692,8 +695,15 @@ passes them down. `People` is the one alias for the people as a caller gives the
   All of these fail closed: a refusal fires as soon as anyone matches, and a permission or
   an exception holds only when no one falls outside it, as a DAM restriction refuses as
   soon as anyone lacks the role;
-- no people (or none with a username) is nobody: the flow names no person, and no role
-  exception is met.
+- no people (or none with a username) is nobody: the flow names no person. Nobody meets no
+  `accessing_user` condition, and no exception for roles of a restrictive rule (the rule
+  applies), but meets the exception for roles of a permissive one (the permission does not
+  apply): who is behind the call is not known, so the stricter answer is the one taken.
+
+| A rule's condition on people | Restrictive rule (`block`, `mask`, ..., or unknown) | Permissive rule (`allow`, `log_only`, ...) |
+|---|---|---|
+| **Fires** (`accessing_user`) | when **any** person matches | when **every** person matches; never for nobody |
+| **Exception** (`unless.accessing_user_roles`) | when **every** person holds a listed role; never for nobody | when **any** person holds a listed role; always for nobody |
 
 `principal(people)` is the people as one name, for the audit span's `lineage.principal`
 (and a several-person flow's `accessing_user`): the usernames distinct, sorted and joined
@@ -938,7 +948,7 @@ slice issues it names hold the detail.
 | **Stores in memory and on Postgres, with sentry's own migrations** (#11) | Every integration keeps rules the same durable way. Two tables need no alembic; `IF NOT EXISTS` lets the same schema sit on dg's database until dg's switch-over. |
 | **Store, then publish, all or none** (#11) | A write OPA does not take is not kept, so what is stored and what is enforced never differ. |
 | **`decide()` is a direct call with no span pipeline, and fails closed** (#12) | It replaces a span through about seven dg processes and Postgres, and a wait of up to three seconds for a verdict. Fewer parts can fail, and any failure is `undecided`, never `allow`. |
-| **Every person is in the flow; an exception for roles is met when each holds one** | dg's contract says "every person the flow names holds one of" the roles, as DAM's access-control grants treat several people. Merging them into one principal holding only the shared roles was stricter: a tester with an admin did not meet `unless: [tester, admin]`. The audit span still names one principal, with the roles all hold. |
+| **Every person is in the flow; an exception for roles is read the stricter way** | dg's contract says "every person the flow names holds one of" the roles, as DAM's access-control grants treat several people: that is the stricter reading for a restrictive rule. For a permissive rule the stricter reading is "any person", so one contractor cancels "allow unless contractor", and nobody cancels it too. Merging the people into one principal holding only the shared roles was stricter still: a tester with an admin did not meet `unless: [tester, admin]`. The audit span still names one principal, with the roles all hold. |
 | **The audit span is optional and asynchronous** (#12) | dg's console still sees calls decided outside dg's pipeline, and dg's receiver can never slow or change a decision. |
 | **Soft outcomes are refused in the first version** (#12, dg's contract section 4) | dg decides `mask`, `redact`, `require_approval` and `escalate` as the policy asks, but nothing carries them out yet; the caller refuses them and names what the policy asked for. |
 | **Access control versus data rules** (#5) | A sentence decidable without the call's content is a role rule; one whose decision needs the content is a data rule, even when it also names who (its who becomes `unless`). Each rule then goes to the component that can decide it. |

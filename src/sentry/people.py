@@ -4,19 +4,24 @@ A tool call may be made for several people at once (DAM's gate names each person
 it). The same people are named the same way in every integration:
 
 - **every person** goes into the flow (:func:`persons`): the flow's ``accessing_users``
-  when there are several, its ``accessing_user`` when there is one. A rule's exception for
+  when there are several, its ``accessing_user`` when there is one. Each condition on the
+  people is read whichever way is stricter for what the rule asks for, so each fails
+  closed. For a restrictive rule (block, mask, ..., or an unknown outcome), the rule's own
+  ``accessing_user`` condition holds when **any** person matches it, and its exception for
   a role (``unless.accessing_user_roles``) is met when **every** person holds at least one
-  of the listed roles (dg's contract, as DAM's access-control grants treat several people),
-  while a rule's own ``accessing_user`` condition holds when **any** person matches it for
-  a restrictive rule (block, mask, ...) and only when **every** person matches it for a
-  permissive one (allow, log_only, ...): each fails closed;
+  of the listed roles (dg's contract, as DAM's access-control grants treat several people).
+  For a permissive rule (allow, log_only, ...) it is the other way round: the condition
+  holds when **every** person matches, the exception is met when **any** person holds a
+  listed role;
 - **one principal** (:func:`principal`) names them together where one name is all there is
   room for: the audit span's ``lineage.principal`` and a several-person flow's
   ``accessing_user``. Its **username** is every person's, distinct, sorted and joined with
   ``,`` (``alice,bob``); its **roles** are the realm roles **every** person holds (the
   intersection), the only roles that can be said of all of them at once;
 - **nobody** (no people, or none with a username) is no person and no principal: the flow
-  states no ``accessing_user``, and no exception for a role is met.
+  states no ``accessing_user``. No ``accessing_user`` condition holds, and no exception for
+  a role of a restrictive rule is met (the rule applies), while that of a permissive rule
+  is (the permission does not apply).
 
 Standard library only.
 """
