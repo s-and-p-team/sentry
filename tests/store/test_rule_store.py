@@ -223,3 +223,33 @@ def test_a_write_waits_for_the_one_in_progress_and_composes_with_it(rule_store):
     t2.join(10)
     assert [a.agent_name for a in first[0].agents] == ["a"]
     assert [a.agent_name for a in second[0].agents] == ["a", "b"]
+
+
+# --- the scope is the organisation or an agent (review round 4) -----------------------------
+
+
+def test_a_scope_kind_that_is_neither_is_refused_and_nothing_is_kept(rule_store):
+    # Postgres refused it with its CHECK (a psycopg error, not a WriteRefused); the memory
+    # store kept it, as an agent's write of kind 'bogus'.
+    body = write(rule(), scope={"kind": "agent", "processing_agents": [""]})
+    with pytest.raises(WriteRefused, match="scope_kind"):
+        rule_store.replace(body, scope_kind="bogus")
+    composed = rule_store.composed()
+    assert composed.organisation is None and composed.agents == ()
+
+
+def test_the_memory_store_refuses_a_row_the_tables_checks_refuse(monkeypatch):
+    """Whatever check_write let through, the memory store holds its writes to the Postgres
+    table's CHECKs: the organisation with no agent name, an agent with one."""
+    from sentry.data_rules import written
+    from sentry.store import memory
+
+    store = MemoryRuleStore()
+    taken = written.check_write(write(rule()), scope_kind=ORGANISATION)
+    for kind, name in (("bogus", ""), (ORGANISATION, "bot"), (AGENT, "")):
+        bad = written.Write(kind, name, taken.policy, taken.writer, taken.rules, taken.unclear)
+        monkeypatch.setattr(memory, "check_write", lambda *_a, _bad=bad, **_k: _bad)
+        with pytest.raises(WriteRefused):
+            store.replace(write(rule()), scope_kind=ORGANISATION)
+    composed = store.composed()
+    assert composed.organisation is None and composed.agents == ()

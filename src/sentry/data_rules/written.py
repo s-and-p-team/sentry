@@ -44,6 +44,7 @@ __all__ = [
     "DEST_FIELDS",
     "Write",
     "WriteRefused",
+    "check_scope",
     "check_write",
     "compose",
     "compile_composed",
@@ -216,13 +217,28 @@ def _check_rule(rule: Any, i: int, write_scope: tuple[str, str]) -> list[str]:
     return errors
 
 
+def check_scope(scope_kind: Any, agent_name: Any = "") -> None:
+    """:class:`WriteRefused` unless *scope_kind* is :data:`ORGANISATION` with no agent name,
+    or :data:`AGENT` with one: what the Postgres table's CHECKs hold a stored write to
+    (``scope_kind IN ('organisation', 'agent')``, ``(scope_kind = 'organisation') =
+    (agent_name = '')``), and the memory store holds its writes to the same."""
+    if scope_kind not in (ORGANISATION, AGENT):
+        raise WriteRefused([f"scope_kind {scope_kind!r} is {ORGANISATION!r} or {AGENT!r}"])
+    if scope_kind == ORGANISATION and agent_name != "":
+        raise WriteRefused([f"the organisation's write names no agent, not {agent_name!r}"])
+    if scope_kind == AGENT and (not isinstance(agent_name, str) or agent_name == ""):
+        raise WriteRefused([f"an agent's write names its agent, not {agent_name!r}"])
+
+
 def check_write(body: Any, *, scope_kind: str, agent_name: str = "") -> Write:
     """*body* as a :class:`Write` for the scope its path names, or
-    :class:`WriteRefused` with every reason. Does not compile."""
-    if scope_kind == AGENT and not _AGENT_NAME.fullmatch(agent_name or ""):
+    :class:`WriteRefused` with every reason. Does not compile. The scope is
+    :func:`check_scope`'s: the organisation, or one agent."""
+    if scope_kind == AGENT and not (isinstance(agent_name, str) and _AGENT_NAME.fullmatch(agent_name)):
         raise WriteRefused(
             [f"agent name {agent_name!r} is not a name (1 to {MAX_AGENT_NAME} letters, digits, '.', '_' or '-')"]
         )
+    check_scope(scope_kind, agent_name)
     if not isinstance(body, dict):
         raise WriteRefused(["a write is an object"])
     errors = []

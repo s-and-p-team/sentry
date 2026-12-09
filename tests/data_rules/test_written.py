@@ -206,3 +206,37 @@ def test_an_agent_name_or_a_rule_id_past_its_cap_is_refused():
         written.check_write(_write(_rule(), scope=_agent_scope(name)), scope_kind="agent", agent_name=name)
     with pytest.raises(written.WriteRefused, match="rule_id is 1 to 64"):
         written.check_write(_write(_rule("R" * 65)), scope_kind="organisation")
+
+
+# --- the scope is the organisation or an agent (review round 4) -----------------------------
+
+
+@pytest.mark.parametrize("scope_kind", ["bogus", "", "Organisation", "agents", None, 7])
+def test_a_scope_kind_that_is_neither_the_organisation_nor_an_agent_is_refused(scope_kind):
+    # The body's scope matches what check_write expected for a kind it did not know (an
+    # agent's, with no agent): the write was taken, as kind 'bogus'.
+    body = _write(_rule(), scope={"kind": "agent", "processing_agents": [""]})
+    with pytest.raises(written.WriteRefused, match="scope_kind"):
+        written.check_write(body, scope_kind=scope_kind)
+
+
+def test_the_organisations_write_names_no_agent():
+    with pytest.raises(written.WriteRefused, match="names no agent"):
+        written.check_write(_write(_rule()), scope_kind="organisation", agent_name="bot")
+
+
+@pytest.mark.parametrize(
+    ("scope_kind", "agent_name"),
+    [("organisation", ""), ("agent", "bot")],
+)
+def test_check_scope_takes_the_organisation_and_an_agent(scope_kind, agent_name):
+    written.check_scope(scope_kind, agent_name)
+
+
+@pytest.mark.parametrize(
+    ("scope_kind", "agent_name"),
+    [("bogus", ""), ("organisation", "bot"), ("agent", ""), ("agent", None)],
+)
+def test_check_scope_refuses_what_the_tables_checks_refuse(scope_kind, agent_name):
+    with pytest.raises(written.WriteRefused):
+        written.check_scope(scope_kind, agent_name)
