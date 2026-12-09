@@ -1,0 +1,225 @@
+"""The rule store (dg's ``test_written_rules_api.py``, its storage half): a write is
+checked and compiled before it is kept, all or none; the organisation's write and each
+agent's are kept apart; the stored policy answers the fired rules' sentences.
+
+Every test runs on the in-memory store and, with ``-m postgres``, on Postgres.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+
+import pytest
+
+from sentry.data_rules import catalog
+from sentry.data_rules.written import ORGANISATION, ComposedPolicy, WriteRefused
+from sentry.store import MemoryRuleStore, RuleStore
+from tests.store._writes import agent_scope, rule, write
+
+AGENT = "agent"
+
+
+def test_both_stores_are_rule_stores(rule_store):
+    assert isinstance(rule_store, RuleStore)
+
+
+def test_nothing_written_is_the_shipped_catalogue(rule_store):
+    composed = rule_store.composed()
+    assert composed.organisation is None and composed.agents == ()
+    assert composed.policy["rules"] == catalog.load_rules_source()["rules"]
+    assert "package data_governance" in composed.rego
+    assert rule_store.stored(ORGANISATION) is None
+    assert rule_store.stored(AGENT, "nobody") is None
+
+
+def test_a_write_is_compiled_and_stored(rule_store):
+    composed = rule_store.replace(
+        write(rule(), unclear=[{"text": "Be careful.", "reason": "no outcome"}]), scope_kind=ORGANISATION
+    )
+    assert isinstance(composed, ComposedPolicy)
+    assert [r["rule_id"] for r in composed.policy["rules"]] == ["org/R1"]
+    assert "org/R1" in composed.rego
+    stored = rule_store.stored(ORGANISATION)
+    assert stored.answer() == {
+        "policy": {"name": "Security policy", "version": "v1"},
+        "scope": {"kind": "organisation"},
+        "writer": "sentry",
+        "rules": ["org/R1"],
+        "unclear": [{"text": "Be careful.", "reason": "no outcome"}],
+    }
+    assert stored.stored_form()["rules"][0]["rule_id"] == "R1"
+    assert composed.stored(ORGANISATION) == stored
+    assert rule_store.composed().policy == composed.policy
+
+
+def test_a_write_replaces_its_scopes_rules(rule_store):
+    rule_store.replace(
+        write(rule("R1"), rule("R2", data_items=[{"list_of_entities": ["SSN"]}])), scope_kind=ORGANISATION
+    )
+    rule_store.replace(
+        write(rule("R3", data_items=[{"list_of_entities": ["SSN"]}]), version="v2"), scope_kind=ORGANISATION
+    )
+    assert [r["rule_id"] for r in rule_store.composed().policy["rules"]] == ["org/R3"]
+    assert rule_store.stored(ORGANISATION).policy["version"] == "v2"
+    rule_store.replace(write(version="v3"), scope_kind=ORGANISATION)
+    assert rule_store.composed().policy["rules"] == []
+
+
+def test_until_the_organisation_writes_the_shipped_rules_apply_with_the_agents(rule_store):
+    composed = rule_store.replace(
+        write(rule(), scope=agent_scope("qa-signoff")), scope_kind=AGENT, agent_name="qa-signoff"
+    )
+    ids = [r["rule_id"] for r in composed.policy["rules"]]
+    shipped = [r["rule_id"] for r in catalog.load_rules_source()["rules"]]
+    assert ids == [*shipped, "agent/qa-signoff/R1"]
+    assert composed.stored(AGENT, "qa-signoff").answer()["rules"] == ["agent/qa-signoff/R1"]
+
+
+def test_the_organisation_and_each_agent_are_kept_apart(rule_store):
+    rule_store.replace(write(rule(), scope=agent_scope("support-bot")), scope_kind=AGENT, agent_name="support-bot")
+    rule_store.replace(write(rule(), scope=agent_scope("qa-signoff")), scope_kind=AGENT, agent_name="qa-signoff")
+    rule_store.replace(write(), scope_kind=ORGANISATION)
+    rule_store.replace(
+        write(rule("R2"), scope=agent_scope("qa-signoff"), version="v2"), scope_kind=AGENT, agent_name="qa-signoff"
+    )
+    composed = rule_store.composed()
+    assert [a.agent_name for a in composed.agents] == ["qa-signoff", "support-bot"]
+    assert [r["rule_id"] for r in composed.policy["rules"]] == ["agent/qa-signoff/R2", "agent/support-bot/R1"]
+    assert composed.policy["rules"][0]["processing_agents"] == [{"agent_name": "qa-signoff"}]
+    assert rule_store.stored(AGENT, "qa-signoff").scope == agent_scope("qa-signoff")
+    assert rule_store.stored(AGENT, "support-bot").policy["version"] == "v1"
+    assert rule_store.stored(ORGANISATION).rules == []
+
+
+@pytest.mark.parametrize(
+    "bad,reason",
+    [
+        ({"data_items": [{"list_of_entities": ["NOT_AN_ENTITY"]}]}, "NOT_AN_ENTITY"),
+        ({"rule_decision": {"enforcement_type": "warn", "explanation": "x", "confidence": 1}}, "enforcement_type"),
+        ({"source_text": ""}, "source_text"),
+        ({"scope": [{"action_type": "send", "count": 1, "time_span": 1}]}, "does not use scope"),
+        ({"processing_agents": [{"agent_name": "qa-signoff"}]}, "processing_agents"),
+        (
+            {"data_destinations": [{"data_destination_types": ["github"]}, {"data_destination_types": ["slack"]}]},
+            "at most one",
+        ),
+    ],
+)
+def test_a_bad_rule_refuses_the_whole_write(rule_store, bad, reason):
+    rule_store.replace(write(rule()), scope_kind=ORGANISATION)
+    before = rule_store.composed()
+    with pytest.raises(WriteRefused) as refused:
+        rule_store.replace(
+            write(rule("R9", data_items=[{"list_of_entities": ["SSN"]}]), rule("R10", **bad), version="v2"),
+            scope_kind=ORGANISATION,
+        )
+    assert reason in str(refused.value) and refused.value.errors
+    assert rule_store.stored(ORGANISATION).policy["version"] == "v1"
+    assert rule_store.composed().policy == before.policy
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        write(rule(), scope={"kind": "agent", "processing_agents": ["qa-signoff"]}),
+        {**write(rule()), "policy": {"name": "p"}},
+        {**write(rule()), "unclear": [{"text": "x"}]},
+        {**write(rule()), "extra": 1},
+        write(rule("R1"), rule("R1")),
+        "not a write",
+    ],
+)
+def test_a_malformed_write_is_refused(rule_store, body):
+    with pytest.raises(WriteRefused):
+        rule_store.replace(body, scope_kind=ORGANISATION)
+    assert rule_store.stored(ORGANISATION) is None
+
+
+def test_an_agent_that_is_not_a_name_is_refused(rule_store):
+    with pytest.raises(WriteRefused, match="is not a name"):
+        rule_store.replace(write(rule(), scope=agent_scope("a b")), scope_kind=AGENT, agent_name="a b")
+
+
+def test_a_failing_before_commit_keeps_nothing(rule_store):
+    rule_store.replace(write(rule()), scope_kind=ORGANISATION)
+    seen = []
+
+    def refuse(composed):
+        seen.append(composed)
+        raise RuntimeError("OPA said no")
+
+    with pytest.raises(RuntimeError, match="OPA said no"):
+        rule_store.replace(write(rule("R2"), version="v2"), scope_kind=ORGANISATION, before_commit=refuse)
+    with pytest.raises(RuntimeError):
+        rule_store.replace(
+            write(rule(), scope=agent_scope("bot")), scope_kind=AGENT, agent_name="bot", before_commit=refuse
+        )
+    assert [r["rule_id"] for r in seen[0].policy["rules"]] == ["org/R2"]
+    assert rule_store.stored(ORGANISATION).policy["version"] == "v1"
+    assert rule_store.stored(AGENT, "bot") is None
+    assert [r["rule_id"] for r in rule_store.composed().policy["rules"]] == ["org/R1"]
+
+
+def test_before_commit_sees_the_policy_it_keeps(rule_store):
+    seen = []
+    kept = rule_store.replace(write(rule()), scope_kind=ORGANISATION, before_commit=seen.append)
+    assert seen == [kept]
+
+
+def test_the_sentences_of_fired_rules_come_from_the_composed_policy(rule_store):
+    rule_store.replace(write(rule(), rule("R2", text="SSNs stay inside.")), scope_kind=ORGANISATION)
+    rule_store.replace(
+        write(rule(text="Bots post nothing."), scope=agent_scope("bot")), scope_kind=AGENT, agent_name="bot"
+    )
+    composed = rule_store.composed()
+    assert composed.sentences(["org/R2", "DG-001", "org/R1", "org/R2", "agent/bot/R1"]) == [
+        "SSNs stay inside.",
+        "Email addresses must never be posted to GitHub.",
+        "Bots post nothing.",
+    ]
+    assert composed.sentences(["DG-001"]) == []
+
+
+def test_shipped_rules_have_no_sentences(rule_store):
+    composed = rule_store.composed()
+    shipped = [r["rule_id"] for r in composed.policy["rules"]]
+    assert shipped and composed.sentences(shipped) == []
+
+
+def test_a_catalogue_of_ones_own_composes_the_policy(tmp_path):
+    source = catalog.load_rules_source()
+    path = tmp_path / "rules_source.json"
+    path.write_text(json.dumps({**source, "rules": source["rules"][:1]}))
+    store = MemoryRuleStore(rules_source=path)
+    assert [r["rule_id"] for r in store.composed().policy["rules"]] == [source["rules"][0]["rule_id"]]
+
+
+def test_a_write_waits_for_the_one_in_progress_and_composes_with_it(rule_store):
+    """dg's advisory lock: two agents written at once both end up in the policy."""
+    entered, release = threading.Event(), threading.Event()
+
+    def hold(_composed):
+        entered.set()
+        assert release.wait(10)
+
+    def write_agent(name, out, before_commit=None):
+        out.append(
+            rule_store.replace(
+                write(rule(), scope=agent_scope(name)), scope_kind=AGENT, agent_name=name, before_commit=before_commit
+            )
+        )
+
+    first, second = [], []
+    t1 = threading.Thread(target=write_agent, args=("a", first, hold))
+    t1.start()
+    assert entered.wait(10)
+    t2 = threading.Thread(target=write_agent, args=("b", second))
+    t2.start()
+    t2.join(0.5)
+    assert t2.is_alive(), "the second write did not wait"
+    release.set()
+    t1.join(10)
+    t2.join(10)
+    assert [a.agent_name for a in first[0].agents] == ["a"]
+    assert [a.agent_name for a in second[0].agents] == ["a", "b"]

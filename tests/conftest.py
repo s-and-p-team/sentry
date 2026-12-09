@@ -69,8 +69,15 @@ def _postgres_session() -> Iterator[str]:
 def postgres_dsn(request: pytest.FixtureRequest) -> str:
     """libpq URL of a real Postgres (one container per session). Needs ``@pytest.mark.postgres``.
 
-    It points at the container's default database. Tests that need isolation create a
-    database of their own (dg's ``pg_dsn`` pattern), once a driver is installed.
+    It points at the container's default database, which tests share; a test that
+    needs a database of its own takes ``postgres_database``.
     """
     _require_marker(request, "postgres")
     return request.getfixturevalue("_postgres_session")
+
+
+@pytest.fixture()
+def postgres_database(postgres_dsn: str) -> Iterator[str]:
+    """libpq URL of a fresh, empty database for this test alone, dropped afterwards
+    (dg's ``pg_dsn``). Needs ``@pytest.mark.postgres`` and the ``postgres`` extra."""
+    yield from _services.fresh_database(postgres_dsn)

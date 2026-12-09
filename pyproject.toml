@@ -41,8 +41,12 @@ classifier = [
 ]
 # Keycloak realm-roles adapter, sentry.idp.keycloak (#7).
 keycloak = []
-# Postgres rule and destination stores, sentry.store.postgres (#11): psycopg.
-postgres = []
+# Postgres rule and destination stores, sentry.store.postgres (#11): psycopg and its pool.
+# Floors: dg's (lab-data-governance pyproject.toml; dg has no lock file).
+postgres = [
+    "psycopg[binary]>=3.2",
+    "psycopg-pool>=3.2",
+]
 # LLM client for the policy split and the rules builder, sentry.llm (#4). tenacity also
 # backs sentry.util.upstream's retry loop. Floors: the versions aiac's uv.lock resolves.
 llm = [

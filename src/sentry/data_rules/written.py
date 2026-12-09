@@ -12,14 +12,17 @@ one scope, the organisation or one agent; it replaces that scope's rules, all or
    ``org/<rule_id>`` or ``agent/<agent>/<rule_id>``;
 3. it is compiled with dg's own compiler (:func:`compile_composed`).
 
-Storing a write and publishing the compiled policy to OPA are not here: they need
-Postgres and OPA, and belong to the stores and to ``decide()``.
+:class:`ComposedPolicy` holds the three steps' result, the writes it was composed from,
+the policy and its Rego, and answers :meth:`ComposedPolicy.sentences` from memory, so
+the verdict path reads no store. Storing a write and publishing the compiled policy to
+OPA are not here: they are :mod:`sentry.store`'s.
 """
 
 from __future__ import annotations
 
 import copy
 import dataclasses
+import functools
 import json
 import re
 from typing import Any
@@ -41,6 +44,9 @@ __all__ = [
     "check_write",
     "compose",
     "compile_composed",
+    "ComposedPolicy",
+    "compose_policy",
+    "replace_scope",
 ]
 
 ORGANISATION = "organisation"
@@ -273,3 +279,48 @@ def compile_composed(policy: dict[str, Any]) -> str:
         raise WriteRefused([f"{path or 'policy'}: {exc.message}"]) from exc
     except NotImplementedError as exc:
         raise WriteRefused([str(exc)]) from exc
+
+
+def replace_scope(org: Write | None, agents: list[Write], new: Write) -> tuple[Write | None, list[Write]]:
+    """*org* and *agents* with *new* in place of its scope's write."""
+    if new.scope_kind == ORGANISATION:
+        return new, list(agents)
+    return org, [a for a in agents if a.agent_name != new.agent_name] + [new]
+
+
+@dataclasses.dataclass(frozen=True)
+class ComposedPolicy:
+    """The policy composed from the organisation's write and every agent's, compiled.
+
+    What OPA serves is :attr:`rego`; :meth:`sentences` maps the rules OPA says fired to
+    their sentences without reading a store."""
+
+    organisation: Write | None
+    agents: tuple[Write, ...]  # in name order
+    policy: dict[str, Any]
+    rego: str
+
+    @functools.cached_property
+    def _sentence_of(self) -> dict[str, str]:
+        writes = ([self.organisation] if self.organisation else []) + list(self.agents)
+        return {r["rule_id"]: r["source_text"] for w in writes for r in w.keyed_rules()}
+
+    def sentences(self, triggered_rule_ids: list[str]) -> list[str]:
+        """The sentences of the written rules among *triggered_rule_ids*, in their order,
+        each once; shipped rules have none (dg's ``written.sentences``)."""
+        text = self._sentence_of
+        return list(dict.fromkeys(text[k] for k in triggered_rule_ids if k in text))
+
+    def stored(self, scope_kind: str, agent_name: str = "") -> Write | None:
+        """The write of one scope, or ``None`` when none is written."""
+        if scope_kind == ORGANISATION:
+            return self.organisation
+        return next((a for a in self.agents if a.agent_name == agent_name), None)
+
+
+def compose_policy(org: Write | None, agents: list[Write], *, source: catalog.Source = None) -> ComposedPolicy:
+    """:func:`compose`, then :func:`compile_composed`; :class:`WriteRefused` when the
+    policy does not compile."""
+    policy = compose(org, agents, source=source)
+    rego = compile_composed(policy)
+    return ComposedPolicy(org, tuple(sorted(agents, key=lambda w: w.agent_name)), policy, rego)

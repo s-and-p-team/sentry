@@ -30,6 +30,7 @@ import httpx
 __all__ = [
     "DEFAULT_DECISION_PATH",
     "DEFAULT_MAX_RETRIES",
+    "DEFAULT_POLICY_ID",
     "DEFAULT_TIMEOUT_SECONDS",
     "OpaClient",
     "OpaDecision",
@@ -43,6 +44,8 @@ __all__ = [
 #: Where the compiled policy's decision is: every module :mod:`sentry.data_rules.rego`
 #: compiles declares ``package data_governance`` and a ``policy_decision`` rule.
 DEFAULT_DECISION_PATH = "/v1/data/data_governance/policy_decision"
+#: The id the compiled policy is PUT under (dg's ``RISK_OPA_POLICY_ID``).
+DEFAULT_POLICY_ID = "data_governance"
 #: Seconds one attempt may take.
 DEFAULT_TIMEOUT_SECONDS: float = 5
 #: Attempts after the first: 2 means at most 3 in all.
@@ -255,6 +258,23 @@ class OpaClient:
         if last_timeout is not None:
             raise OpaTimeoutError(f"OPA did not respond after {attempts} attempt(s)") from last_timeout
         raise OpaRequestError(f"OPA request failed after {attempts} attempt(s)") from last_request_error
+
+    def put_policy(self, rego: str, *, policy_id: str = DEFAULT_POLICY_ID) -> None:
+        """PUT *rego* as the policy *policy_id* (OPA's policy API), once, with no retry:
+        a publisher that wants retries is the caller (dg's ``_publish``).
+
+        :class:`OpaTimeoutError` or :class:`OpaRequestError` when OPA could not be
+        reached, or did not take the policy (any answer but 200)."""
+        try:
+            response = self._http_client.put(
+                f"/v1/policies/{policy_id}", content=rego.encode(), headers={"Content-Type": "text/plain"}
+            )
+        except httpx.TimeoutException as exc:
+            raise OpaTimeoutError(f"OPA did not respond to the policy PUT: {exc}") from exc
+        except httpx.HTTPError as exc:
+            raise OpaRequestError(f"OPA could not be reached: {exc}") from exc
+        if response.status_code != 200:
+            raise OpaRequestError(f"OPA refused the policy ({response.status_code}): {response.text[:500]}")
 
 
 def create_opa_client(

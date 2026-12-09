@@ -94,6 +94,43 @@ decision = opa.evaluate(interaction_id="ix-1", opa_input=flow)
 - `sentry.data_rules.opa`: `OpaClient` and `create_opa_client`; the base URL is required,
   the decision path, timeout and retries default to dg's.
 
+## Stores: written rules and destination entries
+
+```python
+from sentry.store import CachedCatalogue, publish_stored, write_and_publish
+from sentry.store.postgres import PostgresDestinationStore, PostgresRuleStore, create_pool, migrate
+
+migrate(dsn)                                  # sentry's schema, idempotent
+pool = create_pool(dsn)
+rules, destinations = PostgresRuleStore(pool), PostgresDestinationStore(pool)
+
+policy = publish_stored(rules, "http://opa:8181")        # at start: OPA serves what is stored
+policy = write_and_publish(rules, body, scope_kind="organisation", opa="http://opa:8181")
+policy.sentences(decision.triggered_rules)              # from memory, no database read
+
+destinations.replace_written("writer-a", [entry, ...])  # all or none
+catalogue = CachedCatalogue(destinations, ttl=5, internal_patterns=["*.svc.cluster.local"]).get()
+```
+
+- `sentry.store`: the interfaces (`RuleStore`, `DestinationStore`), the in-memory stores
+  (`MemoryRuleStore`, `MemoryDestinationStore`), store-then-publish (`write_and_publish`,
+  `publish_stored`, `publish`, `PublishFailed`) and the live catalogue (`live_catalogue`,
+  `CachedCatalogue`). No psycopg.
+- A rule store's `replace(body, scope_kind=, agent_name=, before_commit=)` checks the
+  write, composes and compiles the whole policy with it, runs `before_commit` and only
+  then keeps it; any error (`WriteRefused`, or OPA refusing in `write_and_publish`)
+  keeps nothing. It returns the `ComposedPolicy` (`sentry.data_rules.written`): the
+  writes, the policy, its Rego and `sentences(triggered_rule_ids)`.
+- A destination store's `replace_written(source, entries)` takes a source's entries all
+  or none (each through `validate_entry`, no pattern twice, never the operator);
+  `remove_written(source)` removes them.
+- How often to publish, and the catalogue's TTL, are the caller's.
+- `sentry.store.postgres` (the `postgres` extra) is dg's storage code. Its schema is
+  sentry's own: `migrate(dsn)` applies a small versioned DDL (`sentry_schema_version`;
+  version 1 is dg's migration 0034's two tables with `IF NOT EXISTS`), not alembic,
+  under an advisory lock. On a database where dg's alembic made the tables already it
+  creates nothing.
+
 ## Classification
 
 `sentry.classification` turns a payload's content into a sensitivity verdict and its

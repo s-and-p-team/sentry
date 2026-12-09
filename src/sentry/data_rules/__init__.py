@@ -8,7 +8,8 @@ client.
 - :mod:`sentry.data_rules.compile`: the bundle OPA serves (``compile_bundle``).
 - :mod:`sentry.data_rules.combining`: the Python oracle of the combining modes (``combine``).
 - :mod:`sentry.data_rules.written`: rules written from a policy's text, checked and
-  composed (``check_write``, ``compose``, ``compile_composed``).
+  composed (``check_write``, ``compose``, ``compile_composed``, ``compose_policy`` and
+  the in-memory ``ComposedPolicy`` with its ``sentences``).
 - :mod:`sentry.data_rules.policy_text`: a split's output against the reviewed scenarios,
   and the caller's rule (``check_output``, ``caller_verdict``).
 - :mod:`sentry.data_rules.destinations`: the destination catalogue, pure (``Entry``,
