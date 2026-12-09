@@ -21,6 +21,7 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+import uuid
 from collections.abc import Iterator
 from importlib.util import find_spec
 from pathlib import Path
@@ -127,3 +128,24 @@ def postgres_server(image: str = POSTGRES_IMAGE) -> Iterator[str]:
 
     with PostgresContainer(image, driver=None) as pg:
         yield pg.get_connection_url()
+
+
+def fresh_database(admin_dsn: str) -> Iterator[str]:
+    """Create a database on the server at *admin_dsn*, yield its libpq URL, then drop it
+    (closing any connection a test left open). psycopg is imported here, when a
+    ``postgres`` test first asks."""
+    import psycopg
+
+    name = f"t_{uuid.uuid4().hex[:12]}"
+    with psycopg.connect(admin_dsn, autocommit=True) as conn:
+        conn.execute(f'CREATE DATABASE "{name}"')
+    try:
+        head, _, _ = admin_dsn.rpartition("/")
+        yield f"{head}/{name}"
+    finally:
+        with psycopg.connect(admin_dsn, autocommit=True) as conn:
+            conn.execute(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = %s AND pid <> pg_backend_pid()",
+                (name,),
+            )
+            conn.execute(f'DROP DATABASE IF EXISTS "{name}"')
