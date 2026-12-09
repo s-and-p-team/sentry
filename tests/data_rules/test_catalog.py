@@ -607,3 +607,20 @@ def test_both_ranked_fields_share_the_same_unranked_contract(_varied):
         enforcement_order = _ids(catalog.list_rules(source=_VARIED, sort_by="enforcement", descending=descending))
         expected_position = 0 if descending else -1
         assert risk_order[expected_position] == enforcement_order[expected_position] == "FX-NO-DECISION"
+
+
+@pytest.mark.parametrize("field", ["risk_level", "enforcement"])
+def test_a_ranked_sort_reads_the_shared_rank_map(monkeypatch, field):
+    # Review round 4: _sort_key built a rank dict on every sort.
+    from sentry import severity
+
+    asked = []
+
+    def spy(order):
+        asked.append(order)
+        return severity.rank_map(order)
+
+    monkeypatch.setattr(catalog, "rank_map", spy)
+    rules = catalog.list_rules(sort_by=field)
+    assert asked == [catalog._RANKED_FIELDS[field]]
+    assert rules == sorted(rules, key=lambda r: severity.rank_map(asked[0]).get(r.get(field), len(asked[0])))

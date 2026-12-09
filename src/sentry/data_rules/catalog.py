@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import Any
 
 from sentry import vocabulary
-from sentry.severity import ENFORCEMENT_ORDER, RISK_LEVEL_ORDER
+from sentry.severity import ENFORCEMENT_ORDER, RISK_LEVEL_ORDER, rank_map
 
 __all__ = [
     "CatalogUnavailable",
@@ -157,8 +157,8 @@ def _sort_key(field: str) -> Callable[[dict[str, Any]], Any]:
     lexicographic otherwise; missing or unrecognised values last either way."""
     if field in _RANKED_FIELDS:
         order = _RANKED_FIELDS[field]
-        ranks = {value: rank for rank, value in enumerate(order)}
-        return lambda rule: ranks.get(rule.get(field), len(order))
+        ranks, last = rank_map(order), len(order)  # the order's ranks, built once
+        return lambda rule: ranks.get(rule.get(field), last)
     # (0, value) for present values, (1, "") for missing: absent values after every
     # present one, ascending or reversed.
     return lambda rule: (0, rule[field]) if rule.get(field) is not None else (1, "")
