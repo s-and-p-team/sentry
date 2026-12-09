@@ -238,23 +238,6 @@ def test_a_scope_kind_that_is_neither_is_refused_and_nothing_is_kept(rule_store)
     assert composed.organisation is None and composed.agents == ()
 
 
-def test_the_memory_store_refuses_a_row_the_tables_checks_refuse(monkeypatch):
-    """Whatever check_write let through, the memory store holds its writes to the Postgres
-    table's CHECKs: the organisation with no agent name, an agent with one."""
-    from sentry.data_rules import written
-    from sentry.store import memory
-
-    store = MemoryRuleStore()
-    taken = written.check_write(write(rule()), scope_kind=ORGANISATION)
-    for kind, name in (("bogus", ""), (ORGANISATION, "bot"), (AGENT, "")):
-        bad = written.Write(kind, name, taken.policy, taken.writer, taken.rules, taken.unclear)
-        monkeypatch.setattr(memory, "check_write", lambda *_a, _bad=bad, **_k: _bad)
-        with pytest.raises(WriteRefused):
-            store.replace(write(rule()), scope_kind=ORGANISATION)
-    composed = store.composed()
-    assert composed.organisation is None and composed.agents == ()
-
-
 # --- rows stored before the write check are held to it when read (review round 5) ---------
 
 
@@ -294,3 +277,22 @@ def test_a_stored_row_that_fails_the_write_check_is_skipped_when_read(postgres_p
     kept = store.replace(write(rule(), scope=agent_scope("bot")), scope_kind=AGENT, agent_name="bot")
     assert [a.agent_name for a in kept.agents] == ["bot"]
     assert store.stored(AGENT, "bot") is not None
+
+
+def test_the_memory_store_checks_a_writes_scope_once_through_check_write(monkeypatch):
+    """Review round 5, finding 9: check_write already holds the scope to check_scope; the
+    memory store's second call of it was dead. One replace, one scope check."""
+    from sentry.data_rules import written
+    from sentry.store import memory
+
+    calls: list[tuple[str, str]] = []
+    real = written.check_scope
+
+    def counted(scope_kind, agent_name=""):
+        calls.append((scope_kind, agent_name))
+        return real(scope_kind, agent_name)
+
+    monkeypatch.setattr(written, "check_scope", counted)
+    monkeypatch.setattr(memory, "check_scope", counted, raising=False)
+    MemoryRuleStore().replace(write(rule()), scope_kind=ORGANISATION)
+    assert calls == [(ORGANISATION, "")]

@@ -17,7 +17,6 @@ from sentry.data_rules.written import (
     ORGANISATION,
     ComposedPolicy,
     Write,
-    check_scope,
     check_write,
     compose_policy,
     replace_scope,
@@ -62,8 +61,6 @@ class MemoryRuleStore:
         before_commit: BeforeCommit | None = None,
     ) -> ComposedPolicy:
         new = check_write(body, scope_kind=scope_kind, agent_name=agent_name)
-        # The row the Postgres table's CHECKs would refuse is refused here too.
-        check_scope(new.scope_kind, new.agent_name)
         with self._lock:
             org, agents = replace_scope(*self._load(), new)
             composed = compose_policy(org, agents, source=self._rules_source)

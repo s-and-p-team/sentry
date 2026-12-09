@@ -455,8 +455,8 @@ policy.sentences(["agent/support-bot/R1", "0000"])
   use: at most one `data_items` and one `data_destinations` entry, `data_lineage` naming
   `transformations` only, `processing_agents` only from an agent's scope, an outcome in
   `ENFORCEMENT_TYPES`, unique rule ids, and a scope that is `organisation` (no agent name)
-  or `agent` (with one; `check_scope`, which the memory store also holds each write to, as
-  the Postgres table's CHECKs do). It raises `WriteRefused` with every reason.
+  or `agent` (with one; `check_scope`, what the Postgres table's CHECKs hold a row to, so
+  both stores refuse the same writes). It raises `WriteRefused` with every reason.
 - `compose` puts together the organisation's rules (the shipped catalogue's while none is
   written) and every agent's, keyed `org/<rule_id>` and `agent/<agent>/<rule_id>`. Each
   written rule's `rule_decision.explanation` is its sentence. `check_write` caps a rule id at
