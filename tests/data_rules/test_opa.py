@@ -305,8 +305,37 @@ def test_a_negative_retry_budget_is_no_retry_and_opa_is_still_asked(max_retries)
     assert calls["n"] == 1
 
 
+def test_the_retry_budget_is_clamped_once_in_the_client(monkeypatch):
+    # Review round 4: clamped in create_opa_client, again in OpaClient, and once more on
+    # every evaluate.
+    from sentry.data_rules import opa as opa_module
+
+    clamped = []
+    real = opa_module.attempts
+
+    def spy(retries):
+        clamped.append(retries)
+        return real(retries)
+
+    monkeypatch.setattr(opa_module, "attempts", spy)
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        return httpx.Response(500)
+
+    client = _client(handler, max_retries=-2)
+    assert clamped == [-2]
+    for _ in range(2):
+        with pytest.raises(OpaRequestError, match="after 1 attempt"):
+            client.evaluate(interaction_id="ix1", opa_input=_opa_input())
+    assert clamped == [-2] and calls["n"] == 2
+    create_opa_client(base_url="http://opa:8181", max_retries=-3)
+    assert clamped == [-2, -3]
+
+
 def test_create_opa_client_clamps_a_negative_retry_budget():
-    assert create_opa_client(base_url="http://opa:8181", max_retries=-3)._max_retries == 0
+    assert create_opa_client(base_url="http://opa:8181", max_retries=-3)._attempts == 1
 
 
 # --- create_opa_client factory --------------------------------------------------
@@ -360,7 +389,7 @@ def test_create_opa_client_uses_the_defaults(monkeypatch: pytest.MonkeyPatch):
     assert decision.risk_level == "low"
     assert calls["n"] == 1
     assert built == {"base_url": "http://opa-test:8181", "timeout": DEFAULT_TIMEOUT_SECONDS}
-    assert client._max_retries == DEFAULT_MAX_RETRIES == 2
+    assert client._attempts == DEFAULT_MAX_RETRIES + 1 == 3
     assert DEFAULT_DECISION_PATH == "/v1/data/data_governance/policy_decision"
 
 
@@ -370,12 +399,12 @@ def test_create_opa_client_reads_no_environment(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setenv("RISK_OPA_MAX_RETRIES", "7")
     client = create_opa_client(base_url="http://opa:8181")
     assert client._decision_path == DEFAULT_DECISION_PATH
-    assert client._max_retries == DEFAULT_MAX_RETRIES
+    assert client._attempts == DEFAULT_MAX_RETRIES + 1
 
 
 def test_create_opa_client_honors_max_retries_override():
     client = create_opa_client(base_url="http://opa:8181", max_retries=0)
-    assert client._max_retries == 0
+    assert client._attempts == 1
 
 
 def test_create_opa_client_honors_decision_path_override():

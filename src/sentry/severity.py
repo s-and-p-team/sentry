@@ -66,11 +66,8 @@ _RANKS: dict[tuple[str, ...], dict[str, int]] = {
 
 def rank_map(order: tuple[str, ...]) -> dict[str, int]:
     """*order*'s ranks: :data:`RISK_LEVEL_RANK` or :data:`ENFORCEMENT_RANK` for those
-    orders (built once, never per call), else built for *order*. Read-only."""
-    if order is RISK_LEVEL_ORDER:
-        return RISK_LEVEL_RANK
-    if order is ENFORCEMENT_ORDER:
-        return ENFORCEMENT_RANK
+    orders (built once, never per call; an equal tuple is the same order), else built for
+    *order*. Read-only."""
     known = _RANKS.get(order) if isinstance(order, tuple) else None
     return known if known is not None else {value: rank for rank, value in enumerate(order)}
 

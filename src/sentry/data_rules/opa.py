@@ -201,8 +201,9 @@ class OpaClient:
     ) -> None:
         self._http_client = http_client
         self._decision_path = decision_path
-        # Clamped as the LLM client and upstream clamp theirs: a negative is no retry, never no attempt.
-        self._max_retries = attempts(max_retries) - 1
+        # Clamped once, here, as the LLM client and upstream clamp theirs: a negative is no
+        # retry, never no attempt. The attempts each evaluate makes.
+        self._attempts = attempts(max_retries)
 
     def evaluate(
         self,
@@ -235,7 +236,7 @@ class OpaClient:
 
         last_timeout: httpx.TimeoutException | None = None
         last_request_error: Exception | None = None
-        tries = attempts(self._max_retries)
+        tries = self._attempts
         for _ in range(tries):
             try:
                 response = self._http_client.post(self._decision_path, json=payload)
@@ -292,4 +293,4 @@ def create_opa_client(
     the caller passes its own settings. Tests that need control over the transport
     construct an :class:`OpaClient` directly."""
     http_client = httpx.Client(base_url=base_url, timeout=timeout_seconds)
-    return OpaClient(http_client=http_client, decision_path=decision_path, max_retries=attempts(max_retries) - 1)
+    return OpaClient(http_client=http_client, decision_path=decision_path, max_retries=max_retries)
