@@ -21,7 +21,7 @@ consumer can specialise the vocabulary.
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from typing import Any, NoReturn, TypeVar
 
 from langchain_core.messages import BaseMessage
@@ -69,7 +69,10 @@ class LLMSettings:
     """A single LLM consumer's fully-resolved parameter set — client params (endpoint, model, key,
     per-request timeout) and the dedicated retry cadence (attempt count + backoff bounds). Each
     consumer gets its OWN ``LLMSettings`` (built by the caller, or ``load_llm_settings`` from the
-    environment) so consumers can differ on every knob."""
+    environment) so consumers can differ on every knob.
+
+    The key never appears in its ``repr`` or ``str`` (as :class:`sentry.util.secrets.Secret`):
+    only whether it is set, ``api_key=<set>`` or ``api_key=<unset>``."""
 
     base_url: str | None
     model: str
@@ -78,6 +81,17 @@ class LLMSettings:
     max_retries: int
     backoff_min: float
     backoff_max: float
+
+    def __repr__(self) -> str:
+        shown = (
+            f"{f.name}=<{'set' if self.api_key else 'unset'}>"
+            if f.name == "api_key"
+            else f"{f.name}={getattr(self, f.name)!r}"
+            for f in fields(self)
+        )
+        return f"LLMSettings({', '.join(shown)})"
+
+    __str__ = __repr__
 
 
 def _raw(namespace: str, suffix: str) -> str | None:

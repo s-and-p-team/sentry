@@ -164,6 +164,17 @@ def test_the_api_key_is_never_shown_by_the_client() -> None:
     assert "sk-SUPERSECRET" not in repr(llm) and "sk-SUPERSECRET" not in str(llm)
 
 
+def test_the_api_key_is_never_shown_by_the_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = replace(_SETTINGS, api_key="sk-SUPERSECRET")
+    for shown in (repr(settings), str(settings), f"{settings}", repr([settings])):
+        assert "sk-SUPERSECRET" not in shown
+        assert "api_key=<set>" in shown
+    assert "api_key=<unset>" in repr(replace(_SETTINGS, api_key=""))
+    _clear(monkeypatch)
+    monkeypatch.setenv("LLM_API_KEY", "sk-FROMENV")
+    assert "sk-FROMENV" not in repr(load_llm_settings())
+
+
 # --------------------------------------------------------------------------- #
 # call_with_retry — schema-agnostic, driven by settings                       #
 # --------------------------------------------------------------------------- #
