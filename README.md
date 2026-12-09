@@ -668,10 +668,16 @@ The `Decision`:
   `unless: {accessing_user_roles: [tester, admin]}` is met when **every** person holds at
   least one of the roles: a tester with an admin meets it, a developer beside them does not
   (dg's contract, and how DAM's access-control grants treat several people). A rule's own
-  `accessing_user` condition is the opposite: it holds when **any** person matches it, so
-  a contractor with an employee still fires "the user holds contractor". Both fail closed:
-  a rule fires as soon as anyone matches, an exception holds only when no one falls outside
-  it, as a DAM restriction refuses as soon as anyone lacks the role;
+  `accessing_user` condition depends on what the rule asks for. A **restrictive** rule
+  (`block`, `quarantine`, `require_approval`, `redact`, `mask`, `anonymize`, `encrypt`,
+  `escalate`, or an unknown type: `sentry.severity.RESTRICTIVE_ENFORCEMENT`) fires when
+  **any** person matches it, so a contractor with an employee still fires "the user holds
+  contractor". A **permissive** rule (`notify`, `warn`, `log_only`, `audit`, `allow`:
+  `PERMISSIVE_ENFORCEMENT`) fires only when **every** person matches it, so an allow for
+  employees does not fire for a contractor beside one, and cannot win under `first_fires`.
+  All of these fail closed: a refusal fires as soon as anyone matches, and a permission or
+  an exception holds only when no one falls outside it, as a DAM restriction refuses as
+  soon as anyone lacks the role;
 - no people (or none with a username) is nobody: the flow names no person, and no role
   exception is met.
 

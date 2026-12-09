@@ -55,7 +55,7 @@ from typing import Any
 import jsonschema
 
 from sentry import vocabulary
-from sentry.severity import ENFORCEMENT_ORDER, RISK_LEVEL_ORDER
+from sentry.severity import ENFORCEMENT_ORDER, PERMISSIVE_ENFORCEMENT, RISK_LEVEL_ORDER
 
 __all__ = ["FALLBACK_RULE_ID", "compile_policy"]
 
@@ -319,12 +319,21 @@ def _accessing_user_clause(
     user: dict[str, Any],
     *,
     any_of: bool = False,
+    every_person: bool = False,
 ) -> list[str]:
-    """``accessing_user``: matched when **some** person the flow names (:func:`_people`)
-    has the username and the roles; a flow naming nobody does not match. The opposite
-    of an exception (:func:`_unless_block`, met only when every person meets it), and
-    deliberately so: both fail closed, a rule firing as soon as anyone matches it and
-    an exception holding only when no one falls outside it."""
+    """``accessing_user``: who the rule is for, over the people the flow names
+    (:func:`_people`). A flow naming nobody never matches. Which of them must match
+    depends on what the rule asks for, so that a mixed group fails closed either way:
+
+    - a **restrictive** rule (*every_person* false: its outcome stops or changes the data,
+      or is unknown) matches when **some** person has the username and the roles, so a
+      contractor beside an employee still fires "the user holds contractor";
+    - a **permissive** rule (*every_person* true: :data:`sentry.severity.PERMISSIVE_ENFORCEMENT`)
+      matches only when **every** person has them, so an allow for employees cannot fire
+      for a contractor beside one, and win under ``first_fires``.
+
+    An exception (:func:`_unless_block`) is met only when every person meets it,
+    whatever the rule's outcome."""
     _check_supported_fields(rule_id, user, {"username", "user_roles"}, path="accessing_user")
     # user_roles are each person's realm roles, as the gate validated them
     # (lineage.principal.roles); [] when the call names none.
@@ -342,7 +351,16 @@ def _accessing_user_clause(
         )
     if not each:
         return []
+    if every_person:
+        return [_people("_people"), "count(_people) > 0", f"every p in _people {{ {'; '.join(each)} }}"]
     return [_people("_people"), "some p in _people", *each]
+
+
+def _permissive(rule: dict[str, Any]) -> bool:
+    """Whether *rule* lets the data go as it is (:data:`sentry.severity.PERMISSIVE_ENFORCEMENT`);
+    a missing or unknown outcome is not."""
+    decision = rule.get("rule_decision")
+    return isinstance(decision, dict) and decision.get("enforcement_type") in PERMISSIVE_ENFORCEMENT
 
 
 def _data_lineage_clause(rule_id: str, lineage: dict[str, Any], *, any_of: bool) -> list[str]:
@@ -436,6 +454,7 @@ def _rule_predicate_clauses(rule: dict[str, Any], index: int = 0) -> list[str]:
                 rule["rule_id"],
                 rule["accessing_user"],
                 any_of=any_of,
+                every_person=_permissive(rule),
             )
         )
 

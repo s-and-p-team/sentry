@@ -297,6 +297,96 @@ def test_a_role_constraint_holds_when_any_person_has_the_role(opa, people, fires
     assert _fired(opa, people) == (["DG-001"] if fires else [FALLBACK_RULE_ID])
 
 
+def _two_rule_policy(client, *, mode, first, second):
+    """The shipped policy's envelope with two rules from DG-001's metadata: *first* and
+    *second*, each ``(rule_id, enforcement_type, predicates)``, in that catalogue order."""
+    policy = copy.deepcopy(catalog.load_rules_source())
+    template = policy["rules"][0]
+    for field in ("event_type", "data_items", "data_destinations"):
+        template.pop(field)
+    rules = []
+    for rule_id, enforcement, predicates in (first, second):
+        rule = copy.deepcopy(template)
+        rule["rule_id"] = rule_id
+        rule["rule_decision"]["enforcement_type"] = enforcement
+        rule.update(predicates)
+        rules.append(rule)
+    policy["rules"] = rules
+    policy["rule_combining_mode"] = mode
+    response = client.put_policy(compile_policy(policy, validate=False))
+    assert response.status_code == 200, response.text
+
+
+@pytest.mark.parametrize(
+    ("people", "fires"),
+    [
+        ({"accessing_user": _users(EMPLOYEE)[0]}, True),
+        (
+            {
+                "accessing_user": {"username": "erin,fred", "user_roles": ["employee"]},
+                "accessing_users": _users(EMPLOYEE, ("fred", ["employee"])),
+            },
+            True,
+        ),
+        (
+            {
+                "accessing_user": {"username": "carl,erin", "user_roles": []},
+                "accessing_users": _users(CONTRACTOR, EMPLOYEE),
+            },
+            False,
+        ),
+        ({"accessing_user": _users(CONTRACTOR)[0]}, False),
+        ({"accessing_user": _users(EMPLOYEE)[0], "accessing_users": []}, False),
+        ({}, False),
+    ],
+    ids=["an-employee", "employees-only", "a-contractor-and-an-employee", "a-contractor", "an-empty-list", "nobody"],
+)
+def test_a_permissive_rules_user_condition_holds_only_when_every_person_matches(opa, people, fires):
+    _two_rule_policy(
+        opa,
+        mode="first_fires",
+        first=("ALLOW-EMPLOYEES", "allow", {"accessing_user": {"user_roles": ["employee"]}}),
+        second=("NEVER", "block", {"event_type": "never_sent"}),
+    )
+    assert _fired(opa, people) == (["ALLOW-EMPLOYEES"] if fires else [FALLBACK_RULE_ID])
+
+
+@pytest.mark.parametrize("mode", ["first_fires", "most_restrictive"])
+def test_a_mixed_group_cannot_reach_a_permissive_rule_ahead_of_a_block(opa, mode):
+    """Under first_fires, an allow for employees placed before a block of external sharing
+    would let a contractor through beside an employee if it fired for anyone. It fires
+    only when every person is an employee, so the block decides."""
+    _two_rule_policy(
+        opa,
+        mode=mode,
+        first=("ALLOW-EMPLOYEES", "allow", {"accessing_user": {"user_roles": ["employee"]}}),
+        second=("BLOCK-SHARING", "block", {"event_type": "external_sharing"}),
+    )
+    mixed = {"event_type": "external_sharing", **_several(CONTRACTOR, EMPLOYEE)}
+    decision = opa.decide({"flows": {"request": mixed}})
+    assert decision.triggered_rules == ["BLOCK-SHARING"]
+    assert decision.enforcement_type == "block"
+    employees = {"event_type": "external_sharing", **_several(EMPLOYEE, ("fred", ["employee"]))}
+    decision = opa.decide({"flows": {"request": employees}})
+    assert decision.triggered_rules == ["ALLOW-EMPLOYEES", "BLOCK-SHARING"]
+    assert decision.enforcement_type == ("allow" if mode == "first_fires" else "block")
+
+
+def test_a_restrictive_rules_user_condition_fires_for_a_mixed_group_under_first_fires(opa):
+    _two_rule_policy(
+        opa,
+        mode="first_fires",
+        first=("BLOCK-CONTRACTORS", "require_approval", {"accessing_user": {"user_roles": ["contractor"]}}),
+        second=("ALLOW-SHARING", "allow", {"event_type": "external_sharing"}),
+    )
+    decision = opa.decide({"flows": {"request": {"event_type": "external_sharing", **_several(CONTRACTOR, EMPLOYEE)}}})
+    assert decision.triggered_rules == ["ALLOW-SHARING", "BLOCK-CONTRACTORS"]
+    assert decision.enforcement_type == "require_approval"
+    decision = opa.decide({"flows": {"request": {"event_type": "external_sharing", **_several(EMPLOYEE)}}})
+    assert decision.triggered_rules == ["ALLOW-SHARING"]
+    assert decision.enforcement_type == "allow"
+
+
 def _several(*people):
     return {
         "accessing_user": {"username": ",".join(sorted(n for n, _ in people)), "user_roles": []},

@@ -498,7 +498,7 @@
                 "declared_operational_intent": { "type": "string" },
                 "observed_operational_intent": { "type": "string" },
                 "accessing_user": {
-                    "description": "A condition on who the flow is for: it holds when some one person the flow names (its accessing_users, else its accessing_user) has the username and the roles. A flow naming nobody does not meet it. The opposite of unless, which every person must meet: both fail closed.",
+                    "description": "A condition on who the flow is for, over the people the flow names (its accessing_users, else its accessing_user). For a restrictive rule (an enforcement_type ranked above notify: block, quarantine, require_approval, redact, mask, anonymize, encrypt, escalate, or one not known) it holds when some one person has the username and the roles; for a permissive rule (notify, warn, log_only, audit, allow) only when every person has them. A flow naming nobody does not meet it. Either way it fails closed: a refusal fires as soon as anyone matches, a permission only when no one falls outside it. unless is met only when every person meets it, whatever the outcome.",
                     "$ref": "#/$defs/accessingUser"
                 },
                 "processing_agents": {

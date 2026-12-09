@@ -7,8 +7,9 @@ it). The same people are named the same way in every integration:
   when there are several, its ``accessing_user`` when there is one. A rule's exception for
   a role (``unless.accessing_user_roles``) is met when **every** person holds at least one
   of the listed roles (dg's contract, as DAM's access-control grants treat several people),
-  while a rule's own ``accessing_user`` condition holds when **any** person matches it: both
-  fail closed;
+  while a rule's own ``accessing_user`` condition holds when **any** person matches it for
+  a restrictive rule (block, mask, ...) and only when **every** person matches it for a
+  permissive one (allow, log_only, ...): each fails closed;
 - **one principal** (:func:`principal`) names them together where one name is all there is
   room for: the audit span's ``lineage.principal`` and a several-person flow's
   ``accessing_user``. Its **username** is every person's, distinct, sorted and joined with

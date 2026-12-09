@@ -109,6 +109,29 @@ def test_empty_accessing_user_roles_constraint_emits_a_subset_clause():
     assert "some p in _people\n    every r in [] { r in p.user_roles }" in rego
 
 
+@pytest.mark.parametrize(
+    "enforcement", ["block", "require_approval", "redact", "mask", "escalate", "quarantine", "new"]
+)
+def test_a_restrictive_or_unknown_rules_user_condition_holds_for_some_person(enforcement):
+    rule = _rule("R-1", accessing_user={"user_roles": ["contractor"]})
+    rule["rule_decision"]["enforcement_type"] = enforcement
+    rego = _compile(_policy([rule]))
+    assert f"{PEOPLE}\n    some p in _people\n" in rego
+    assert "every p in _people" not in rego
+
+
+@pytest.mark.parametrize("enforcement", ["allow", "log_only", "audit", "notify", "warn"])
+def test_a_permissive_rules_user_condition_holds_only_for_every_person(enforcement):
+    rule = _rule("R-1", accessing_user={"username": "alice", "user_roles": ["employee"]})
+    rule["rule_decision"]["enforcement_type"] = enforcement
+    rego = _compile(_policy([rule]))
+    assert (
+        f"{PEOPLE}\n    count(_people) > 0\n"
+        '    every p in _people { p.username == "alice"; every r in ["employee"] { r in p.user_roles } }'
+    ) in rego
+    assert "some p in _people" not in rego
+
+
 def test_data_items_classification_level_emits_an_equality_clause():
     rego = _compile(_policy([_rule("R-1", data_items=[{"classification_level": "RESTRICTED"}])]))
     assert "some" in rego and "flow.data_items" in rego
