@@ -54,7 +54,12 @@ policy_decision := decision if {
 
     same := [risk_winner | risk_winner == enf_winner]
     chosen := array.concat(same, [id | some id in [risk_winner, enf_winner]; risk_winner != enf_winner])
-    explanation := concat("; ", [_rule_decisions[id].explanation | some id in chosen])
+    explanation := concat("; ", [said |
+        some id in chosen
+        said := object.get(_rule_decisions[id], "explanation", "")
+        is_string(said)
+        said != ""
+    ])
 
     decision := {
         "risk_level": object.get(_rule_decisions[risk_winner], "risk_level", null),

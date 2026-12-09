@@ -21,7 +21,8 @@ Two modes, both drawn from ``schema/policy.schema.json``'s
   (so those three stay one rule's consistent judgment); ``explanation``
   concatenates the risk-level winner's and enforcement-type winner's
   explanations with ``"; "``, deduplicated to one when the same rule wins
-  both axes. A rule that fires but wins neither axis contributes nothing to
+  both axes, a winner with no explanation (missing, null or empty) adding
+  nothing. A rule that fires but wins neither axis contributes nothing to
   the combined decision beyond its id in ``triggered_rules``. Ties (same
   rank on an axis) break on rule id, lowest first — deterministic, not
   arbitrary.
@@ -119,7 +120,8 @@ def _most_restrictive(
     The merged explanation is the risk winner's and enforcement winner's
     explanations joined with ``"; "``, deduplicated to one when the same
     rule wins both axes — rules that fired but won neither axis contribute
-    nothing.
+    nothing, and neither does a winner with no explanation (missing, null or
+    empty), as in the Rego.
     """
     ranked_by_risk = sorted(
         firing_decisions,
@@ -132,8 +134,12 @@ def _most_restrictive(
     risk_winner_id, risk_winner = ranked_by_risk[0]
     enf_winner_id, enf_winner = ranked_by_enforcement[0]
 
-    if risk_winner_id == enf_winner_id:
-        explanation = risk_winner.get("explanation") or ""
-    else:
-        explanation = "; ".join(winner.get("explanation") or "" for winner in (risk_winner, enf_winner))
+    winners = (risk_winner,) if risk_winner_id == enf_winner_id else (risk_winner, enf_winner)
+    explanation = "; ".join(said for winner in winners if (said := _explanation(winner)))
     return risk_winner, enf_winner, explanation
+
+
+def _explanation(decision: dict[str, Any]) -> str:
+    """*decision*'s explanation, ``""`` when it has none (missing, null, or not a string)."""
+    said = decision.get("explanation")
+    return said if isinstance(said, str) else ""

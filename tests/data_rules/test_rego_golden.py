@@ -1,8 +1,10 @@
 """Golden-file test: the shipped catalog compiles byte-for-byte to a
 committed Rego file (dg issue #173).
 
-The golden file is dg's ``tests/risk/rules/fixtures/rules_source.rego``, copied
-unchanged: sentry's compiler emits the same Rego for the shipped catalogue as dg's.
+The golden file is dg's ``tests/risk/rules/fixtures/rules_source.rego``, with one
+change: ``most_restrictive``'s explanation skips a winner with no explanation (review
+round 3, as the Python oracle does). The shipped rules all have one, so they decide as
+under dg's Rego, explanations included.
 
 This test detects **drift**, not correctness — it does not evaluate the
 Rego in OPA (``test_rego_opa.py``'s ``@pytest.mark.opa`` suite does that

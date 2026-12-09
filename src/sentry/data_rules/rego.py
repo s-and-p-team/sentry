@@ -38,8 +38,9 @@ firing rule ranks most severe on :data:`RISK_LEVEL_ORDER`; ``enforcement_type``,
 firing rule ranks most severe on :data:`ENFORCEMENT_ORDER` (so those three
 stay one rule's consistent judgment); ``explanation`` concatenates the two
 winners' explanations with ``"; "``, deduplicated to one when the same rule
-wins both axes. A rule that fires but wins neither axis contributes nothing
-beyond its id in ``triggered_rules``.
+wins both axes, a winner with no explanation (missing, null or empty) adding
+nothing, as in the Python oracle. A rule that fires but wins neither axis
+contributes nothing beyond its id in ``triggered_rules``.
 
 Every string emitted into the generated Rego source goes through
 ``json.dumps`` (which doubles as a safe Rego string literal — both languages
@@ -618,7 +619,12 @@ def _combining_block(policy: dict[str, Any]) -> str:
             "\n"
             "    same := [risk_winner | risk_winner == enf_winner]\n"
             "    chosen := array.concat(same, [id | some id in [risk_winner, enf_winner]; risk_winner != enf_winner])\n"
-            '    explanation := concat("; ", [_rule_decisions[id].explanation | some id in chosen])\n'
+            '    explanation := concat("; ", [said |\n'
+            "        some id in chosen\n"
+            '        said := object.get(_rule_decisions[id], "explanation", "")\n'
+            "        is_string(said)\n"
+            '        said != ""\n'
+            "    ])\n"
             "\n"
             "    decision := {\n"
             '        "risk_level": object.get(_rule_decisions[risk_winner], "risk_level", null),\n'

@@ -347,6 +347,54 @@ def test_opa_response_parses_through_the_real_opa_client_unchanged(opa):
     assert decision.triggered_rules == ["R-1"]
 
 
+# --- most_restrictive's explanation agrees with the Python oracle (review round 3) ------------
+
+_MISSING = object()
+_EXPLANATIONS = [_MISSING, None, "", "said"]
+
+
+def _explained(rule_id: str, explanation: Any, **decision: Any) -> dict[str, Any]:
+    rule_decision = {"allowed_actions": [], "confidence": 0.5, **decision}
+    if explanation is not _MISSING:
+        rule_decision["explanation"] = explanation
+    return _rule(rule_id, event_type="x", rule_decision=rule_decision)
+
+
+@pytest.mark.parametrize("risk_says", _EXPLANATIONS, ids=["missing", "null", "empty", "said"])
+@pytest.mark.parametrize("enforcement_says", _EXPLANATIONS, ids=["missing", "null", "empty", "said"])
+def test_most_restrictive_explains_as_the_oracle_skipping_an_empty_explanation(opa, risk_says, enforcement_says):
+    """A winner with no explanation (missing, null or empty) adds nothing, in the Rego and in
+    the oracle alike; the Rego once skipped a missing one and the oracle joined it as ``""``."""
+    from sentry.data_rules import combining
+
+    rules = [
+        _explained("RISK", risk_says, risk_level="critical", enforcement_type="warn"),
+        _explained("ENF", enforcement_says, risk_level="low", enforcement_type="block"),
+    ]
+    put = opa.put_policy(compile_policy(_policy(rules), validate=False))
+    assert put.status_code == 200, put.text
+    raw = _raw_policy_decision(opa, {"flows": {"request": {"event_type": "x"}}})
+    expected = combining.combine([(r["rule_id"], r["rule_decision"]) for r in rules], mode="most_restrictive")
+    assert raw["explanation"] == expected["explanation"]
+    said = [e for e in (risk_says, enforcement_says) if e == "said"]
+    assert raw["explanation"] == "; ".join(said)
+
+
+@pytest.mark.parametrize("says", _EXPLANATIONS, ids=["missing", "null", "empty", "said"])
+def test_most_restrictive_explains_one_winner_of_both_axes_as_the_oracle(opa, says):
+    from sentry.data_rules import combining
+
+    rules = [
+        _explained("BOTH", says, risk_level="critical", enforcement_type="block"),
+        _explained("NEITHER", "not a winner", risk_level="low", enforcement_type="warn"),
+    ]
+    put = opa.put_policy(compile_policy(_policy(rules), validate=False))
+    assert put.status_code == 200, put.text
+    raw = _raw_policy_decision(opa, {"flows": {"request": {"event_type": "x"}}})
+    expected = combining.combine([(r["rule_id"], r["rule_decision"]) for r in rules], mode="most_restrictive")
+    assert raw["explanation"] == expected["explanation"] == ("said" if says == "said" else "")
+
+
 # --- opa_output.schema.json conformance -------------------------------------
 #
 # Requirement: the policy_decision OPA returns must validate against

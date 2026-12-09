@@ -348,3 +348,16 @@ def test_most_restrictive_same_rule_winning_both_axes_deduplicates_explanation()
     }
     result = combine([("BOTH-1", both), ("LOSER-1", loser)], mode="most_restrictive")
     assert result["explanation"] == "both"
+
+
+@pytest.mark.parametrize("empty", ["missing", None, ""])
+def test_most_restrictive_skips_a_winner_with_no_explanation(empty):
+    # Review round 3: the oracle joined a missing explanation as "", giving "; enforcement".
+    risk = {"risk_level": "critical", "enforcement_type": "warn"}
+    if empty != "missing":
+        risk["explanation"] = empty
+    enforcement = {"risk_level": "low", "enforcement_type": "block", "explanation": "enforcement"}
+    result = combine([("RISK", risk), ("ENF", enforcement)], mode="most_restrictive")
+    assert result["explanation"] == "enforcement"
+    no_one = combine([("RISK", risk), ("ENF", {**enforcement, "explanation": ""})], mode="most_restrictive")
+    assert no_one["explanation"] == ""
