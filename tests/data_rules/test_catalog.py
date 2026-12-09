@@ -624,3 +624,12 @@ def test_a_ranked_sort_reads_the_shared_rank_map(monkeypatch, field):
     rules = catalog.list_rules(sort_by=field)
     assert asked == [catalog._RANKED_FIELDS[field]]
     assert rules == sorted(rules, key=lambda r: severity.rank_map(asked[0]).get(r.get(field), len(asked[0])))
+
+
+def test_a_one_shot_iterator_filter_is_read_once_for_every_rule(_varied):
+    """Review round 5, finding 1: a generator criterion is turned into a set once, in
+    list_rules, so every rule is matched against all of it, not only the first rule."""
+    result = catalog.list_rules(source=_VARIED, risk_level=(level for level in ["critical", "low"]))
+    assert _ids(result) == ["FX-CRIT-BLOCK", "FX-LOW-ALLOW"]
+    result = catalog.list_rules(source=_VARIED, category=iter(["data_leakage"]))
+    assert _ids(result) == ["FX-CRIT-BLOCK", "FX-LOW-ALLOW"]

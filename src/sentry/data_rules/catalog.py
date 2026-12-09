@@ -137,19 +137,28 @@ def _flatten_rule(raw_rule: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _accepts(value: Any, criterion: str | Iterable[str] | None) -> bool:
-    """Whether *value* satisfies one optional filter criterion.
+def _criterion(criterion: str | Iterable[str] | None) -> str | frozenset[str] | None:
+    """One filter criterion as :func:`_accepts` reads it: ``None`` and a bare string as
+    they are, any other iterable read once into a set (so a one-shot iterator is read
+    whole, once, and every rule is matched against all of it)."""
+    if criterion is None or isinstance(criterion, str):
+        return criterion
+    return frozenset(criterion)
 
-    ``None`` accepts everything; a bare string matches exactly; any other iterable
-    matches when *value* is among its members, so an empty collection accepts
-    nothing (a caller narrowing to zero accepted values gets no rules, not all).
-    Matching is exact and case-sensitive: the values are opaque strings.
+
+def _accepts(value: Any, criterion: str | frozenset[str] | None) -> bool:
+    """Whether *value* satisfies one optional filter criterion, made by :func:`_criterion`.
+
+    ``None`` accepts everything; a bare string matches exactly; a set matches when
+    *value* is among its members, so an empty collection accepts nothing (a caller
+    narrowing to zero accepted values gets no rules, not all). Matching is exact and
+    case-sensitive: the values are opaque strings.
     """
     if criterion is None:
         return True
     if isinstance(criterion, str):
         return value == criterion
-    return value in set(criterion)
+    return value in criterion
 
 
 def _sort_key(field: str) -> Callable[[dict[str, Any]], Any]:
@@ -186,6 +195,8 @@ def list_rules(
     if sort_by is not None and sort_by not in SORT_KEYS:
         raise ValueError(f"sort_by must be one of {sorted(SORT_KEYS)}, got {sort_by!r}")
 
+    risk_level, enforcement = _criterion(risk_level), _criterion(enforcement)
+    category, event_type = _criterion(category), _criterion(event_type)
     rules = [_flatten_rule(r) for r in load_rules_source(source).get("rules") or []]
     rules = [
         rule
