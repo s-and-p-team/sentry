@@ -216,13 +216,33 @@ def test_a_dead_receiver_changes_nothing():
     assert audit.flush(5) and audit.failed == 1 and audit.sent == 0
 
 
-def test_a_span_that_cannot_be_encoded_changes_nothing():
-    class Unencodable:
-        pass
+def test_a_span_that_cannot_be_encoded_changes_nothing(monkeypatch):
+    def broken(*args, **kwargs):
+        raise ValueError("cannot encode")
 
+    monkeypatch.setattr("sentry.audit.request_span", broken)
     audit = _sender()
+    with_audit = _decide(FakeOpa(BLOCKS), audit=audit, interaction_id="i")
+    without = _decide(FakeOpa(BLOCKS), interaction_id="i")
+    assert with_audit.outcome == BLOCK and with_audit.audit is None
+    assert vars(with_audit) == vars(without)
+
+
+def test_arguments_that_are_not_json_are_on_the_span_as_the_decision_hashed_them():
+    """The span's input.value is the arguments serialised as the decision serialises them
+    for its content hash: a value JSON has no form for is its str, never a lost span."""
+    import datetime
+    import hashlib
+
+    class Unencodable:
+        def __str__(self):
+            return "unencodable"
+
+    post = Recorder()
+    audit = _sender(post)
+    arguments = {"when": datetime.date(2026, 12, 9), "x": Unencodable(), "body": EMAIL}
     decision = decide(
-        {"x": Unencodable()},
+        arguments,
         host="api.github.com",
         agent="qa-signoff",
         people=[],
@@ -232,7 +252,13 @@ def test_a_span_that_cannot_be_encoded_changes_nothing():
         opa=FakeOpa(BLOCKS).client,
         audit=audit,
     )
-    assert decision.outcome == BLOCK and decision.audit is None
+    assert decision.outcome == BLOCK and decision.audit is not None
+    assert audit.flush(5)
+    value = _otlp.spans(post.exports[0])[0]["attributes"]["input.value"]
+    assert value == f'{{"body": "{EMAIL}", "when": "2026-12-09", "x": "unencodable"}}'
+    from sentry.decide import _content_hash
+
+    assert hashlib.sha256(value.encode()).hexdigest() == _content_hash(arguments)
 
 
 def test_a_real_receiver_gets_the_export_as_otlp_protobuf():

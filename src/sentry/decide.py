@@ -44,14 +44,13 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
-import json
 import logging
 import uuid
 from collections.abc import Iterable, Mapping
 from typing import Any, Protocol
 
 from sentry import carries as _carries
-from sentry.audit import AuditSender
+from sentry.audit import AuditSender, arguments_json
 from sentry.classification import Detector, Verdict, classify
 from sentry.data_rules import destinations
 from sentry.data_rules.opa import OpaClient, OpaError
@@ -150,8 +149,8 @@ def labels_of(verdict: Verdict) -> tuple[str, ...]:
 
 
 def _content_hash(arguments: Any) -> str:
-    canonical = json.dumps(arguments, sort_keys=True, ensure_ascii=False, default=str)
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    """The payload hash: of the same text the audit span carries (:func:`sentry.audit.arguments_json`)."""
+    return hashlib.sha256(arguments_json(arguments).encode("utf-8")).hexdigest()
 
 
 def _catalogue(catalogue: destinations.Catalogue | _CatalogueSource) -> destinations.Catalogue:

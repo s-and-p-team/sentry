@@ -707,7 +707,8 @@ roles, and the intersection is the only one true of each person.
   (encoded by hand, standard library only), and a full queue drops the record. A missing,
   slow or failing receiver costs a log line and never changes or delays a decision.
   `namespace` is `lineage.self.namespace`, a DNS label. `flush(timeout)` waits for the queue,
-  for tests and shutdown.
+  for tests and shutdown. The span's `input.value` is the arguments as the decision hashes
+  them (`arguments_json`: keys sorted, a value JSON has no form for as its `str`).
 
 Recording refusals for security is the integration's own log's job; the audit span is for
 dg's console.

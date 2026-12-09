@@ -43,6 +43,7 @@ __all__ = [
     "MCP_PATH",
     "SPAN_KIND_CLIENT",
     "AuditSender",
+    "arguments_json",
     "denied_response_span",
     "export_request",
     "principal_attributes",
@@ -152,6 +153,14 @@ def principal_attributes(principal: Principal | None) -> dict[str, Any]:
     return {"lineage.principal.sub": principal.sub, "lineage.principal.roles": list(principal.roles)}
 
 
+def arguments_json(arguments: Any) -> str:
+    """A tool call's arguments as one JSON text: keys sorted, non-ASCII kept, and a value
+    JSON has no form for (a date, an object) as its ``str``. The decision hashes this text
+    (:func:`sentry.decide.decide`'s payload hash) and the request span carries it as
+    ``input.value``, so the two always agree and odd arguments never lose their span."""
+    return json.dumps(arguments, sort_keys=True, ensure_ascii=False, default=str)
+
+
 def request_span(
     trace_id: bytes,
     span_id: bytes,
@@ -165,9 +174,9 @@ def request_span(
     max_payload_bytes: int = DEFAULT_MAX_PAYLOAD_BYTES,
 ) -> bytes:
     """The contract's outbound MCP request span for one tool call, its arguments as
-    ``input.value`` (cut at *max_payload_bytes*)."""
+    ``input.value`` (:func:`arguments_json`, cut at *max_payload_bytes*)."""
     now = time.time_ns()
-    value = json.dumps(arguments if arguments is not None else {}, separators=(",", ":"), ensure_ascii=False)
+    value = arguments_json(arguments if arguments is not None else {})
     size = len(value.encode())
     if size > max_payload_bytes:
         value = value.encode()[:max_payload_bytes].decode("utf-8", errors="ignore") + "…[truncated]"
