@@ -4,8 +4,9 @@
    third-party packages, anywhere in its source (top level or inside a function).
    ``psycopg`` is allowed only in ``sentry.store.postgres``.
 2. Importing ``sentry`` and every core module loads neither the optional modules
-   (``sentry.idp.keycloak``) nor heavy optional libraries (``torch``): those load only
-   when an integration imports them itself.
+   (``sentry.idp.keycloak``, ``sentry.classification.model``, ...) nor heavy optional
+   libraries (``torch``, ``transformers``): those load only when an integration
+   imports them itself.
 
 Both guards hold trivially while the modules they protect do not exist yet; the
 self-tests below show that the checks catch what they are meant to catch.
@@ -31,7 +32,13 @@ CONFINED = {"psycopg": "sentry.store.postgres", "psycopg_pool": "sentry.store.po
 # Optional modules: they need an extra, so the core never imports them and the
 # import-time guard does not import them either. A slice that adds an optional
 # module (for example the classifier's model detector) adds it here.
-OPTIONAL_MODULES = ("sentry.idp.keycloak", "sentry.store.postgres", "sentry.llm")
+OPTIONAL_MODULES = (
+    "sentry.idp.keycloak",
+    "sentry.store.postgres",
+    "sentry.llm",
+    # The NER model detector: the classifier extra (torch, transformers).
+    "sentry.classification.model",
+)
 # Must not be loaded by `import sentry` plus every core module.
 NOT_AT_IMPORT_TIME = (
     "torch",
