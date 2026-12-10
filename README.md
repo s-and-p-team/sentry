@@ -803,7 +803,8 @@ roles, and the intersection is the only one true of each person.
   its bytes; a pair given as two code units stays its character), and the payload hash is
   of the same bytes. `decide()` refuses such arguments (`undecided`) and still records the
   call. `arguments_json` never raises: arguments JSON cannot serialise (keys of mixed types,
-  a cycle, nesting too deep) are `{"sentry.not_serialisable": <error type>, "repr": <a
+  a cycle, nesting deeper than `MAX_ARGUMENTS_DEPTH`, 256 levels of objects and arrays,
+  `ArgumentsTooDeep` on every Python) are `{"sentry.not_serialisable": <error type>, "repr": <a
   bounded, cycle-safe repr>}`; `decide()` refuses them (`undecided`) and sends that span with
   the denied response. `decide()` serialises the arguments once: the payload hash, the span and, where the
   projection is that same text (arguments serialised whole), the classification all read it.

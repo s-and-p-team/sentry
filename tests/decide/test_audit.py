@@ -450,4 +450,63 @@ def test_arguments_json_never_raises():
         text = arguments_json(arguments)
         assert NOT_SERIALISABLE in text and len(text) < 70_000
         assert serialise_arguments(arguments)[1] is not None
+    # Too deep on every Python (review round 7, finding 3): 3.13's encoder serialised it.
+    assert serialise_arguments(deep)[1] == "ArgumentsTooDeep"
     assert serialise_arguments({"a": 1}) == ('{"a": 1}', None)
+
+
+# --- one nesting-depth limit, the same on every Python (review round 7, finding 3) -------------
+
+
+def _nested(levels: int) -> list:
+    """A list nesting *levels* levels of lists (the outermost is one)."""
+    root: list = []
+    node = root
+    for _ in range(levels - 1):
+        node.append([])
+        node = node[0]
+    return root
+
+
+def test_arguments_deeper_than_the_limit_are_not_serialisable_on_every_python():
+    """5000 levels raised RecursionError in 3.11's encoder and serialised on 3.13, so the
+    same arguments were refused on one and decided on the other. Deeper than
+    MAX_ARGUMENTS_DEPTH is refused on both, flagged, before the encoder runs."""
+    import json
+
+    from sentry.audit import MAX_ARGUMENTS_DEPTH, NOT_SERIALISABLE, serialise_arguments
+
+    assert MAX_ARGUMENTS_DEPTH == 256
+    text, error = serialise_arguments(_nested(MAX_ARGUMENTS_DEPTH))
+    assert error is None and text == json.dumps(_nested(MAX_ARGUMENTS_DEPTH))
+    for levels in (MAX_ARGUMENTS_DEPTH + 1, 900, 5000):
+        text, error = serialise_arguments(_nested(levels))
+        assert error == "ArgumentsTooDeep", levels
+        assert json.loads(text)[NOT_SERIALISABLE] == "ArgumentsTooDeep"
+    deep_in_a_dict = {"a": [{"b": _nested(MAX_ARGUMENTS_DEPTH - 2)}]}
+    assert serialise_arguments(deep_in_a_dict)[1] == "ArgumentsTooDeep"
+
+
+def test_a_container_shared_deep_is_measured_where_it_is_deepest():
+    """A container met again counts its height where it is met, the deeper place included."""
+    from sentry.audit import MAX_ARGUMENTS_DEPTH, serialise_arguments
+
+    def holding(shared: list, levels: int) -> list:
+        outer = _nested(levels)
+        node = outer
+        while node:
+            node = node[0]
+        node.append(shared)
+        return [shared, outer]  # shared first at level 2, then below *levels* + 1 levels
+
+    shared = _nested(10)
+    assert serialise_arguments(holding(shared, MAX_ARGUMENTS_DEPTH - 11))[1] is None  # its bottom at MAX
+    assert serialise_arguments(holding(shared, MAX_ARGUMENTS_DEPTH - 10))[1] == "ArgumentsTooDeep"
+
+
+def test_decide_refuses_too_deep_arguments_and_records_them():
+    post = Recorder()
+    audit = _sender(post)
+    decision = _decide(FakeOpa(BLOCKS), arguments={"body": _nested(5000)}, audit=audit, tool="t")
+    assert decision.outcome == UNDECIDED and "ArgumentsTooDeep" in decision.reason
+    assert decision.audit is not None and audit.flush(5)

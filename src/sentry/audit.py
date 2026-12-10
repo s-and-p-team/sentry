@@ -40,9 +40,11 @@ __all__ = [
     "DEFAULT_MAX_PAYLOAD_BYTES",
     "DEFAULT_MAX_PENDING",
     "DEFAULT_TIMEOUT_SECONDS",
+    "MAX_ARGUMENTS_DEPTH",
     "MCP_PATH",
     "SPAN_KIND_CLIENT",
     "NOT_SERIALISABLE",
+    "ArgumentsTooDeep",
     "AuditSender",
     "arguments_json",
     "denied_response_span",
@@ -61,6 +63,11 @@ NOT_SERIALISABLE = "sentry.not_serialisable"
 #: The longest repr of such arguments, in characters, and the deepest it goes.
 _REPR_MAX_CHARS = 65_536
 _REPR_MAX_DEPTH = 32
+#: The deepest nesting of objects and arrays the arguments may have (a top-level object is
+#: one level): deeper ones are not serialisable (:func:`serialise_arguments`), on every
+#: Python. Without it, the limit was the interpreter's recursion limit as the JSON encoder
+#: met it, which differs between versions (5000 levels raised on 3.11 and serialised on 3.13).
+MAX_ARGUMENTS_DEPTH = 256
 
 #: The request's ``input.value`` is cut at this many bytes (dg's ``DG_MAX_PAYLOAD_BYTES``).
 DEFAULT_MAX_PAYLOAD_BYTES = 4096
@@ -191,9 +198,12 @@ def serialise_arguments(arguments: Any) -> tuple[str, str | None]:
     """:func:`arguments_json`'s text, and ``None``; or, for arguments JSON cannot serialise
     (keys of mixed types to sort, a cycle, nesting too deep, a value whose ``str`` raises),
     a JSON object flagging them, ``{NOT_SERIALISABLE: <the error's type>, "repr": <a safe
-    repr>}``, and the error's type. The repr is bounded (``_REPR_MAX_CHARS``, depth
+    repr>}``, and the error's type. Nesting deeper than :data:`MAX_ARGUMENTS_DEPTH` levels
+    is :class:`ArgumentsTooDeep`, found before the encoder runs, so the same arguments are
+    refused on every Python. The repr is bounded (``_REPR_MAX_CHARS``, depth
     ``_REPR_MAX_DEPTH``), shows a cycle as ``<cycle>``, and never raises. Never raises."""
     try:
+        _check_depth(arguments)
         return (
             json.dumps({} if arguments is None else arguments, sort_keys=True, ensure_ascii=False, default=str),
             None,
@@ -202,6 +212,54 @@ def serialise_arguments(arguments: Any) -> tuple[str, str | None]:
         error = type(exc).__name__
     flagged = {NOT_SERIALISABLE: error, "repr": _safe_repr(arguments)}
     return json.dumps(flagged, ensure_ascii=False), error
+
+
+class ArgumentsTooDeep(ValueError):
+    """Arguments nested deeper than :data:`MAX_ARGUMENTS_DEPTH` levels."""
+
+
+_NESTED = (dict, list, tuple)  # what the JSON encoder nests: objects and arrays
+
+
+def _children(value: Any) -> list[Any]:
+    return list(value.values()) if isinstance(value, dict) else list(value)
+
+
+def _check_depth(arguments: Any, limit: int = MAX_ARGUMENTS_DEPTH) -> None:
+    """:class:`ArgumentsTooDeep` when *arguments* nest objects and arrays deeper than *limit*
+    levels; ``ValueError`` for a cycle, as the encoder raises it. Walked without recursion,
+    each container once (a container met again adds the height already found), so neither a
+    deep value nor one shared many times runs away."""
+    if not isinstance(arguments, _NESTED):
+        return
+    height: dict[int, int] = {}  # a finished container's levels, by id
+    on_path = {id(arguments)}
+    # Each open container: itself, what is left of its children, and its levels so far.
+    stack: list[list[Any]] = [[arguments, iter(_children(arguments)), 1]]
+    while stack:
+        frame = stack[-1]
+        for child in frame[1]:
+            if not isinstance(child, _NESTED):
+                continue
+            if id(child) in on_path:
+                raise ValueError("Circular reference detected")
+            known = height.get(id(child))
+            if known is not None:
+                if len(stack) + known > limit:
+                    raise ArgumentsTooDeep(f"the arguments nest deeper than {limit} levels")
+                frame[2] = max(frame[2], known + 1)
+                continue
+            if len(stack) + 1 > limit:
+                raise ArgumentsTooDeep(f"the arguments nest deeper than {limit} levels")
+            on_path.add(id(child))
+            stack.append([child, iter(_children(child)), 1])
+            break
+        else:
+            stack.pop()
+            on_path.discard(id(frame[0]))
+            height[id(frame[0])] = frame[2]
+            if stack:
+                stack[-1][2] = max(stack[-1][2], frame[2] + 1)
 
 
 def _safe_repr(value: Any) -> str:
