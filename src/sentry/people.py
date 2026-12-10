@@ -53,13 +53,33 @@ class Person:
         ``roles`` must be a list or a tuple of strings (or absent): a string such as
         ``"admin"`` is refused with a :class:`TypeError`, never read as the roles ``a``,
         ``d``, ``m``, ``i``, ``n``. So is a person that is neither a :class:`Person` nor a
-        mapping. :func:`sentry.decide.decide` answers such people undecided."""
+        mapping.
+
+        ``username`` is a string, or a scalar read as its string (``0`` is ``"0"``, never
+        the nameless person); absent or ``None`` is the nameless person ``""``. One that is
+        not a scalar (a mapping, a list, bytes) is malformed, refused with a
+        :class:`TypeError`. :func:`sentry.decide.decide` answers such people undecided."""
         if isinstance(person, Person):
-            roles = _roles(person.roles, person.username)
-            return person if roles is person.roles else cls(person.username, roles)
+            username = _username(person.username)
+            roles = _roles(person.roles, username)
+            return person if roles is person.roles and username is person.username else cls(username, roles)
         if not isinstance(person, Mapping):
             raise TypeError(f"a person is a Person or a {{'username', 'roles'}} mapping, not {type(person).__name__}")
-        return cls(str(person.get("username") or ""), _roles(person.get("roles"), person.get("username")))
+        username = _username(person.get("username"))
+        return cls(username, _roles(person.get("roles"), username))
+
+
+def _username(value: Any) -> str:
+    """A person's username: a string as it is, ``None`` as ``""`` (the nameless person),
+    another scalar (a number, a bool) as its string, so a falsy one (``0``, ``False``) is
+    still that name. Anything else is refused: it is no name."""
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (bool, int, float)):
+        return str(value)
+    raise TypeError(f"the username of a person is a string or a scalar, not {type(value).__name__}")
 
 
 def _roles(roles: Any, username: Any) -> tuple[str, ...]:

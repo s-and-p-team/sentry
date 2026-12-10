@@ -163,3 +163,38 @@ def test_roles_as_a_list_or_absent_are_read():
     assert Person.of({"username": "bob", "roles": None}) == Person("bob", ())
     given = Person("bob", ("a",))
     assert Person.of(given) is given
+
+
+# --- review round 11, finding 5: a falsy username is a name, a non-scalar one is refused ----
+
+
+def test_a_falsy_but_present_username_is_that_name_not_the_nameless_person():
+    # `str(v or "")` made 0 and False the nameless person "".
+    assert Person.of({"username": 0, "roles": ["contractor"]}) == Person("0", ("contractor",))
+    assert Person.of({"username": False}) == Person("False", ())
+    assert Person.of({"username": 0.0}) == Person("0.0", ())
+    assert Person.of({"username": ""}) == Person("", ())
+    assert Person.of({"username": None}) == Person("", ())
+    assert Person.of({"roles": ["a"]}) == Person("", ("a",))
+    assert principal([{"username": 0, "roles": ["a"]}]) == Principal("0", ("a",))
+
+
+def test_a_username_that_is_not_a_scalar_is_refused():
+    import pytest
+
+    for bad in ({"name": "bob"}, ["bob"], ("bob",), {"bob"}, b"bob"):
+        with pytest.raises(TypeError, match="the username of a person is a string"):
+            Person.of({"username": bad, "roles": ["tester"]})
+        with pytest.raises(TypeError, match="the username of a person is a string"):
+            persons([Person(bad, ("tester",))])  # type: ignore[arg-type]
+
+
+def test_decide_answers_a_non_scalar_username_undecided():
+    from sentry.decide import UNDECIDED
+    from tests.decide._fake_opa import FakeOpa
+    from tests.decide.test_decide import _decide
+
+    fake = FakeOpa()
+    decision = _decide(fake, people=[{"username": {"name": "bob"}, "roles": ["tester"]}])
+    assert decision.outcome == UNDECIDED and decision.reason == "the people could not be read (TypeError)"
+    assert fake.inputs == []

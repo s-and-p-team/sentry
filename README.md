@@ -885,7 +885,10 @@ passes them down. `People` is the one alias for the people as a caller gives the
   All of these fail closed: a refusal fires as soon as anyone matches, and a permission or
   an exception holds only when no one falls outside it, as a DAM restriction refuses as
   soon as anyone lacks the role;
-- a person with no username is a person all the same (`""`): alone, they are the
+- a username is a string, or a scalar read as its string (`0` is `"0"`, `False` is
+  `"False"`, never the nameless person); one that is not a scalar (a mapping, a list) is
+  malformed, and `decide()` answers undecided;
+- a person with no username (absent or `None`) is a person all the same (`""`): alone, they are the
   `accessing_user` with their roles, so a nameless contractor still fires "block when
   contractor", and the audit span carries their roles with a blank `lineage.principal.sub`;
 - no people (no entries at all) is nobody: the flow names no person. Nobody meets no
