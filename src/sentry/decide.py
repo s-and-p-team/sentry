@@ -18,8 +18,11 @@ seen on the wire:
 3. **Ask OPA** (:meth:`sentry.data_rules.opa.OpaClient.evaluate`) for the decision of
    the compiled *policy*, which the caller has published to that OPA
    (:mod:`sentry.store.publish`).
-4. **Map the fired rules to their sentences** (:meth:`ComposedPolicy.sentences`), from
-   memory.
+4. **Map the fired rules to their sentences** from OPA's answer
+   (``rule_explanations``: the policy OPA serves states each written rule's sentence), so
+   another replica's write, which renumbers the rule ids, never makes them stale; a fired
+   rule the answer gives none for (a policy compiled before it was emitted) is looked up in
+   *policy* (:meth:`ComposedPolicy.sentences`). A shipped rule has none.
 5. **Return** a :class:`Decision`: the outcome, OPA's enforcement type and risk level,
    the fired rules, their sentences, the data's labels, what the data carries in plain
    words (:mod:`sentry.carries`), and the caller's verdict
@@ -104,7 +107,7 @@ class Decision:
       compiled policy gives it (``triggered_rules`` keyed ``org/<id>`` or
       ``agent/<agent>/<id>``, and the policy's fallback rule when nothing else fired).
     - ``sentences``: the written rules' sentences among ``triggered_rules``, in order,
-      each once; a shipped rule has none.
+      each once, as OPA's answer states them (``rule_explanations``); a shipped rule has none.
     - ``labels``: the distinct categories of the arguments' findings (a finding's entity
       type when it has none), sorted: what dg's verdict service answers as ``labels``.
     - ``carries``: for a block, what the data carries in plain words, and for a soft
@@ -350,9 +353,19 @@ def _decided(
         return _failed(interaction_id, "OPA's decision could not be mapped to its sentences", exc, labels)
 
 
+def _sentences(answer: Any, policy: ComposedPolicy) -> tuple[str, ...]:
+    """The sentences of *answer*'s fired rules, in their order, each once: OPA's own
+    (``rule_explanations``), from the policy it serves; for a fired rule it gives none, the
+    one *policy* holds (:meth:`ComposedPolicy.sentences`: none for a shipped rule). Read from
+    *policy* alone, they were stale once another replica's write renumbered the rule ids."""
+    said = answer.rule_explanations
+    found = (said[k] if k in said else next(iter(policy.sentences([k])), None) for k in answer.triggered_rules)
+    return tuple(dict.fromkeys(text for text in found if text))
+
+
 def _answered(answer: Any, *, policy: ComposedPolicy, labels: tuple[str, ...], interaction_id: str) -> Decision:
     """OPA's *answer* as a :class:`Decision`: its fired rules' sentences, and the caller's verdict."""
-    sentences = tuple(policy.sentences(answer.triggered_rules))
+    sentences = _sentences(answer, policy)
     said = caller_verdict(answer.enforcement_type, list(sentences))
     if said["verdict"] == "undecided":
         log.warning("decide: %s", said["reason"])

@@ -366,6 +366,26 @@ def test_an_allow_lets_the_call_through_and_says_nothing():
     assert decision.labels == ("person.contact",)
 
 
+def test_the_sentences_are_opas_not_a_stale_local_policy():
+    """Review round 7, finding 4: the sentences came from the local ComposedPolicy, but
+    another replica's write renumbers the rule ids, so org/R1 may be another rule in the
+    policy OPA serves. OPA's answer states each fired rule's sentence; the local policy is
+    read only for a fired rule it gives none for."""
+    theirs = "Another replica's org/R1: never post a phone number."
+    fake = FakeOpa(
+        {
+            "risk_level": "high",
+            "enforcement_type": "block",
+            "triggered_rules": ["DG-001", "agent/qa-signoff/R1", "org/R1"],
+            "rule_explanations": {"org/R1": theirs},
+        }
+    )
+    decision = _decide(fake)
+    # org/R1 is OPA's; agent/qa-signoff/R1 (none in the answer: an older policy) is the local one.
+    assert decision.sentences == (AGENT_SENTENCE, theirs)
+    assert decision.verdict["verdict"] == "block" and sorted(decision.verdict["quotes"]) == sorted(decision.sentences)
+
+
 def test_a_block_by_a_rule_no_sentence_states_has_no_sentence():
     """A shipped rule's block (no policy written yet): the caller decides what to say (DAM: undecided)."""
     fake = FakeOpa({"risk_level": "critical", "enforcement_type": "block", "triggered_rules": ["DG-001"]})

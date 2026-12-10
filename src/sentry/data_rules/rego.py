@@ -26,7 +26,10 @@ authored policy, not a deployment-level config parameter), falling back to
 ``runtime_enforcement_mode.unknown_behavior_enforcement_type`` when nothing
 fires. The shape of the returned ``policy_decision`` value is
 ``schema/opa_output.schema.json`` — the fallback and combined decisions both
-emit exactly that key set (no ``rule_id``/``rule_name``). The combining
+emit exactly that key set (no ``rule_id``/``rule_name``), with
+``rule_explanations``: each fired rule written from text, by id, to its
+sentence (its ``source_text``; ``{}`` when none fired, as in the fallback),
+so a caller maps fired rules to sentences from the policy OPA serves. The combining
 semantics mirror :func:`sentry.data_rules.combining.combine` — that
 module is the Python oracle this Rego is tested against, not a second
 implementation callers should pick between.
@@ -627,6 +630,7 @@ def _fallback_decision(policy: dict[str, Any], *, mode: str) -> dict[str, Any]:
         "confidence": 1.0,
         "triggered_rules": [FALLBACK_RULE_ID],
         "rule_combining_mode": mode,
+        "rule_explanations": {},
     }
 
 
@@ -662,10 +666,20 @@ def _combining_block(policy: dict[str, Any]) -> str:
     # rule_id -> its position in catalog order, for first_fires' "earliest
     # in catalog order" tie-break.
     order_by_id = ", ".join(f"{_lit(rule['rule_id'])}: {index}" for index, rule in enumerate(rules))
+    # rule_id -> its sentence (source_text), for the rules written from text: every decision
+    # answers each fired rule's sentence (rule_explanations), so a caller reads it from OPA,
+    # which serves the policy, never from a copy of the policy that another write has made
+    # stale (the ids are renumbered on every write).
+    explanations_by_id = ", ".join(
+        f"{_lit(rule['rule_id'])}: {_lit(rule['source_text'])}"
+        for rule in rules
+        if isinstance(rule.get("source_text"), str) and rule["source_text"]
+    )
 
     lines = [
         f"_rule_decisions := {{{decisions_by_id}}}",
         f"_rule_order := {{{order_by_id}}}",
+        f"_rule_explanations := {{{explanations_by_id}}}",
         f"_risk_level_rank := {_rank_object(RISK_LEVEL_ORDER)}",
         f"_enforcement_rank := {_rank_object(ENFORCEMENT_ORDER)}",
         "",
@@ -684,6 +698,7 @@ def _combining_block(policy: dict[str, Any]) -> str:
             "    decision := object.union(_rule_decisions[first_id], {\n"
             '        "triggered_rules": sort([id | some id in triggered_rules]),\n'
             '        "rule_combining_mode": "first_fires",\n'
+            '        "rule_explanations": {id: said | some id in triggered_rules; said := _rule_explanations[id]},\n'
             "    })\n"
             "}\n"
         )
@@ -733,6 +748,7 @@ def _combining_block(policy: dict[str, Any]) -> str:
             '        "confidence": object.get(_rule_decisions[enf_winner], "confidence", null),\n'
             '        "triggered_rules": ids,\n'
             '        "rule_combining_mode": "most_restrictive",\n'
+            '        "rule_explanations": {id: said | some id in ids; said := _rule_explanations[id]},\n'
             "    }\n"
             "}\n"
         )

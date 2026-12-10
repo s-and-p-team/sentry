@@ -7,8 +7,10 @@ round 3, as the Python oracle does), and an enforcement type ``ENFORCEMENT_ORDER
 not rank (unknown, empty, null or missing) ranks as restrictive, before every permissive
 type (review round 5, ``_UNKNOWN_ENFORCEMENT``), a missing risk level or enforcement type
 read through ``object.get``, and an unknown or missing risk level ranks as severe as
-``critical`` (review round 7, ``_UNKNOWN_RISK_LEVEL``). The shipped rules all have an explanation, a risk level and a
-ranked type, so they decide as under dg's Rego, explanations included.
+``critical`` (review round 7, ``_UNKNOWN_RISK_LEVEL``), and every decision carries
+``rule_explanations`` (review round 7: ``_rule_explanations``, empty for the shipped rules).
+The shipped rules all have an explanation, a risk level and a ranked type, so they decide
+as under dg's Rego, explanations included, with that one field more.
 
 This test detects **drift**, not correctness — it does not evaluate the
 Rego in OPA (``test_rego_opa.py``'s ``@pytest.mark.opa`` suite does that

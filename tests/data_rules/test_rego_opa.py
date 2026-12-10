@@ -27,6 +27,7 @@ Deselected by default; run with ``-m opa`` (podman or docker must be up).
 
 from __future__ import annotations
 
+import copy
 import json
 from pathlib import Path
 from typing import Any
@@ -715,3 +716,53 @@ def test_a_written_block_with_no_risk_level_blocks(opa, stated):
     assert put.status_code == 200, put.text
     answer = opa.decide({"flows": {"request": {"data_items": [{"regulatory_tags": ["PII"]}]}}})
     assert (answer.enforcement_type, answer.risk_level, answer.triggered_rules) == ("block", "high", ["org/R1"])
+
+
+# --- every decision states its fired rules' sentences (review round 7, finding 4) -------------
+
+
+@pytest.mark.parametrize("mode", ["first_fires", "most_restrictive"])
+def test_every_decision_states_the_sentence_of_each_fired_written_rule(opa, mode):
+    """rule_explanations maps each fired rule written from text to its source_text: the
+    shipped rule beside them has none, nor does a rule that did not fire; the fallback's is {}."""
+    from sentry.data_rules import written
+
+    sentences = {"R1": "Never post an email.", "R2": "Never post a phone number.", "R3": "Never post an SSN."}
+    rules = [
+        {
+            "rule_id": rid,
+            "source_text": text,
+            "data_items": [{"list_of_entities": [entity]}],
+            "rule_decision": {"enforcement_type": "block", "explanation": text, "confidence": 1.0},
+        }
+        for (rid, text), entity in zip(sentences.items(), ("EMAIL", "PHONE", "SSN"))
+    ]
+    body = {
+        "policy": {"name": "P", "version": "v1"},
+        "scope": {"kind": "organisation"},
+        "writer": "test",
+        "rules": rules,
+        "unclear": [],
+    }
+    policy = written.compose(written.check_write(body, scope_kind="organisation"), [])
+    policy["rule_combining_mode"] = mode
+    shipped = copy.deepcopy(catalog.load_rules_source()["rules"][0])  # DG-001: PII to untrusted external
+    policy["rules"].append(shipped)
+    assert opa.put_policy(compile_policy(policy)).status_code == 200
+    validator = _opa_output_validator()
+    flow = {
+        "event_type": "external_sharing",
+        "data_items": [{"list_of_entities": ["EMAIL", "PHONE"], "regulatory_tags": ["PII"]}],
+        "data_destinations": [
+            {"data_destination_categories": ["external"], "data_destination_trust_level": "UNTRUSTED_EXTERNAL"}
+        ],
+    }
+    raw = _raw_policy_decision(opa, {"flows": {"request": flow}})
+    validator.validate(raw)
+    assert raw["triggered_rules"] == ["DG-001", "org/R1", "org/R2"]
+    assert raw["rule_explanations"] == {"org/R1": sentences["R1"], "org/R2": sentences["R2"]}
+    answer = opa.decide({"flows": {"request": flow}})
+    assert answer.rule_explanations == raw["rule_explanations"]
+    fallback = _raw_policy_decision(opa, {"flows": {"request": {"event_type": "internal_view"}}})
+    validator.validate(fallback)
+    assert fallback["triggered_rules"] == [FALLBACK_RULE_ID] and fallback["rule_explanations"] == {}

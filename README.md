@@ -115,7 +115,7 @@ flowchart TB
     decide --> classify["classify the arguments<br/>(Detector)"]
     classify --> input["build the request flow<br/>(destination catalogue, principal)"]
     input --> opa2["OPA<br/>policy_decision"]
-    opa2 --> sentences["fired rules to sentences<br/>(ComposedPolicy, in memory)"]
+    opa2 --> sentences["fired rules to sentences<br/>(OPA's rule_explanations)"]
     sentences --> decision["Decision: allow / block / undecided,<br/>sentences, labels, carries"]
     decide -. optional, async .-> audit["audit span to dg's receiver"]
   end
@@ -485,7 +485,13 @@ policy.sentences(["agent/support-bot/R1", "0000"])
   is at most the 256 characters the OPA client takes as a fired rule's id.
 - `compile_composed` compiles with the schema check; a failure is a `WriteRefused`.
 - `ComposedPolicy.sentences(triggered_rule_ids)` maps fired rules to their sentences, in
-  order, each once, from memory. Shipped rules have none.
+  order, each once, from memory. Shipped rules have none. `decide()` reads them from OPA
+  instead (below): a write renumbers the rule ids, so the copy one replica holds is stale
+  once another replica writes.
+- Every decision the compiled policy answers, the fallback included, carries
+  `rule_explanations`: each fired rule written from text, by id, to its sentence (its
+  `source_text`), `{}` when none fired. The shipped rules have none, and their decisions
+  are otherwise unchanged.
 
 #### Policy-text checker and the caller's rule
 
@@ -595,6 +601,7 @@ from sentry.data_rules.opa import OpaError, create_opa_client
 opa = create_opa_client(base_url="http://opa:8181")    # decision path, timeout 5 s, 2 retries: dg's defaults
 answer = opa.evaluate(interaction_id="ix-1", opa_input=flow)
 answer.enforcement_type, answer.risk_level, answer.triggered_rules
+answer.rule_explanations                                # {"org/R1": "the sentence"}: the fired written rules'
 opa.put_policy(rego)                                    # PUT /v1/policies/data_governance, no retry
 ```
 
@@ -715,7 +722,10 @@ It runs five steps:
    and every person: one is the flow's `accessing_user`, several are its `accessing_users`
    (`sentry.people.persons`);
 3. ask OPA for the compiled policy's decision;
-4. map the fired rules to their sentences (`ComposedPolicy.sentences`);
+4. map the fired rules to their sentences from OPA's answer (`rule_explanations`, from the
+   policy OPA serves, so another replica's write never makes them stale); a fired rule the
+   answer states none for (a policy compiled before it did) is looked up in *policy*
+   (`ComposedPolicy.sentences`);
 5. apply the caller's rule (`caller_verdict`).
 
 The `Decision`:
@@ -724,7 +734,7 @@ The `Decision`:
 |---|---|
 | `outcome` | `"allow"`, `"block"` or `"undecided"` (`ALLOW`, `BLOCK`, `UNDECIDED`); `allowed` is `outcome == "allow"` |
 | `enforcement_type`, `risk_level`, `triggered_rules` | OPA's decision; rules keyed `org/<id>` or `agent/<agent>/<id>`, or the fallback `0000` |
-| `sentences` | the fired written rules' sentences, in order, each once (a shipped rule has none) |
+| `sentences` | the fired written rules' sentences, in order, each once, as OPA's answer states them (a shipped rule has none) |
 | `labels` | the findings' distinct categories, sorted |
 | `carries` | for a block, what the data carries in plain words; for a soft outcome, also what the policy asked for |
 | `verdict` | the caller's verdict, `{"verdict", "note"?, "quotes"?}`; `None` when undecided |

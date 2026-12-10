@@ -146,6 +146,16 @@ def test_missing_optional_fields_default_sensibly():
     assert decision.triggered_rules == []
     assert decision.confidence is None
     assert decision.policy_version is None
+    assert decision.rule_explanations == {}
+
+
+def test_parses_the_fired_rules_sentences():
+    """Review round 7, finding 4: OPA states each fired written rule's sentence."""
+    body = _full_decision_body()
+    body["result"]["rule_explanations"] = {"r1": "Email addresses must never be posted to GitHub."}
+    client = _client(lambda r: httpx.Response(200, json=body))
+    decision = client.evaluate(interaction_id="ix1", opa_input=_opa_input())
+    assert decision.rule_explanations == {"r1": "Email addresses must never be posted to GitHub."}
 
 
 def test_missing_result_key_raises_response_error():
@@ -175,6 +185,10 @@ def test_missing_risk_level_raises_response_error():
         ("enforcement_type", ["block"]),
         ("explanation", 42),
         ("policy_version", 3),
+        ("rule_explanations", ["S."]),
+        ("rule_explanations", {"org/R1": 3}),
+        ("rule_explanations", {"org/R1": "a\u0000b"}),
+        ("rule_explanations", {"x" * 257: "S."}),
         # Valid JSON strings Postgres TEXT cannot store: the decision insert
         # would raise DataError / UnicodeEncodeError instead.
         ("explanation", "a\u0000b"),

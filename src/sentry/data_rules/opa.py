@@ -111,6 +111,9 @@ class OpaDecision:
     triggered_rules: list[str]
     confidence: float | None
     policy_version: str | None
+    #: Each fired rule written from text, by id, to its sentence, as the policy OPA serves
+    #: states it (``rule_explanations``); empty for a policy compiled before it was emitted.
+    rule_explanations: dict[str, str] = dataclasses.field(default_factory=dict)
 
 
 _SHOWN = 300  # characters of a rejected answer quoted in the error (logged every wake)
@@ -160,6 +163,15 @@ def _str_list(result: dict[str, Any], key: str, accept: Callable[[Any], bool] = 
     return list(value)
 
 
+def _explanations(result: dict[str, Any]) -> dict[str, str]:
+    value = result.get("rule_explanations")
+    if value is None:
+        return {}
+    if not isinstance(value, dict) or not all(_is_identifier(k) and _is_text(v) for k, v in value.items()):
+        raise OpaResponseError(f"OPA result 'rule_explanations' must map rule ids to their sentences: {_brief(result)}")
+    return dict(value)
+
+
 def _confidence(result: dict[str, Any]) -> float | None:
     value = result.get("confidence")
     if value is None:
@@ -203,6 +215,7 @@ def _parse_decision(body: Any) -> OpaDecision:
         triggered_rules=_str_list(result, "triggered_rules", _is_identifier),
         confidence=_confidence(result),
         policy_version=_optional_str(result, "policy_version"),
+        rule_explanations=_explanations(result),
     )
 
 

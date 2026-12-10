@@ -239,6 +239,41 @@ def test_publish_takes_a_client_or_a_base_url(opa):
     assert opa.decide(flow(types=("slack",))).triggered_rules == ["DG-001"]
 
 
+@pytest.mark.opa
+def test_a_replicas_sentences_are_the_policy_opa_serves(rule_store, opa):
+    """Review round 7, finding 4: replica A holds the policy it published; replica B's write
+    renumbers the rules (its R1 is another sentence) and OPA serves B's. A decided with its
+    own stale sentence for org/R1; it now reads the sentence from OPA's answer."""
+    from sentry.data_rules import destinations
+    from sentry.decide import BLOCK, decide
+    from tests.decide._probes import Findings
+
+    held_by_a = write_and_publish(rule_store, write(rule()), scope_kind=ORGANISATION, opa=opa.client)
+    theirs = "SSNs must never be posted to GitHub."
+    ssn = [{"list_of_entities": ["SSN"]}]
+    write_and_publish(
+        rule_store,
+        write(rule("R1", text=theirs, data_items=ssn), version="v2"),
+        scope_kind=ORGANISATION,
+        opa=opa.client,
+    )
+    text = "The SSN is 123-45-6789."
+    at = text.index("123")
+    decision = decide(
+        text,
+        host="api.github.com",
+        agent="support-bot",
+        people=[],
+        policy=held_by_a,
+        catalogue=destinations.default_catalogue(),
+        detector=Findings([(at, at + len("123-45-6789"), "SSN")]),
+        opa=opa.client,
+    )
+    assert decision.outcome == BLOCK and decision.triggered_rules == ("org/R1",)
+    assert decision.sentences == (theirs,)
+    assert held_by_a.sentences(["org/R1"]) == ["Email addresses must never be posted to GitHub."]
+
+
 # --- a commit that fails after OPA took the policy (review round 5) -----------------------
 
 
