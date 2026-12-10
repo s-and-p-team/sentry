@@ -295,8 +295,9 @@ mine = split(agent_text, own_operations, {"support-bot": agents["support-bot"]},
 
 - **Verbatim.** A role rule's text must be a verbatim clause of the policy, and a data
   rule's a whole sentence. One that is not is asked for once more, then refused. A data rule
-  refused so takes the other rules of its sentence with it: the sentence is reported once in
-  `unclear`, and none of its rules is kept.
+  refused so is always reported in `unclear`, as the model gave it, and takes with it the
+  rules of every sentence its text overlaps where it is verbatim: each such sentence is
+  reported once, and none of its rules is kept.
 - **Every sentence is placed.** A statement of the policy (a sentence, or a line; a heading,
   a list item and a blank line always start a new one, and a heading itself, a list marker
   or a blank line is none) that no kept role rule, data rule, `unclear`, `unmatched` or

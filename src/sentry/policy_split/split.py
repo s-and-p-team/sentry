@@ -351,9 +351,8 @@ _WORD = re.compile(r"\w+")
 def _attributed(texts: list[str], sentences: Collection[str], policy: str) -> list[str]:
     """The sentences, of those quoted whole, that a refused data rule's texts come from: the ones
     a text overlaps where it occurs verbatim in the policy (a part of the sentence quoted, say).
-    None, when no text is verbatim or none overlaps one of them: then nothing else is dropped,
-    and the refused rule is reported on its own. Never told by shared words: a guess could drop
-    another sentence's valid rules."""
+    None, when no text is verbatim or none overlaps one of them: then nothing else is dropped.
+    Never told by shared words: a guess could drop another sentence's valid rules."""
     spans = {s: list(_verbatim_spans(s, policy)) for s in sentences}
     found = [
         s
@@ -384,9 +383,9 @@ def written(
     """The split's data rules as dg's rule format, and the sentences reported instead.
 
     Each rule's sentence is quoted whole and verbatim (asked for once more when not; then refused).
-    A refused rule takes the other rules of its sentence with it (the sentence its text, where
-    verbatim, lies in or overlaps): that sentence is reported once, and none of its rules is kept.
-    A refused rule that overlaps no such sentence is reported on its own.
+    A refused rule is always reported on its own (its text as the model gave it), and takes the
+    rules of every sentence its text, where verbatim, lies in or overlaps with it: that sentence is
+    reported once too, and none of its rules is kept.
 
     The rules of one sentence are checked together (``errors_of``); when any fails, the model is
     asked once more for that sentence's rules, given the errors; when they still fail, or the model
@@ -404,17 +403,15 @@ def written(
             continue
         by_sentence.setdefault(sentence, []).append(draft.model_copy(update={"text": sentence}))
 
-    # A rule refused for its quote takes its sentence's other rules with it: never half a sentence.
+    # A rule refused for its quote is always reported, as the model gave it: which sentence it came
+    # from cannot be told for sure. Every sentence it overlaps also drops all its rules: never
+    # half a sentence kept by a guess.
     dropped: dict[str, None] = {}
     for draft, texts in unquoted:
-        sentences = _attributed(texts, by_sentence, policy)
-        if not sentences:
-            reported.append(
-                Unclear(
-                    text=draft.text, reason=f"{NOT_VERBATIM}: the rule's sentence is not copied whole from the policy"
-                )
-            )
-        dropped.update(dict.fromkeys(sentences))
+        reported.append(
+            Unclear(text=draft.text, reason=f"{NOT_VERBATIM}: the rule's sentence is not copied whole from the policy")
+        )
+        dropped.update(dict.fromkeys(_attributed(texts, by_sentence, policy)))
     for sentence in dropped:
         del by_sentence[sentence]
         reported.append(

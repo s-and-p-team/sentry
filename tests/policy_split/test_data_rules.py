@@ -425,7 +425,7 @@ def _mixed(text: str, **data) -> DataRule:
 
 def test_a_sentence_one_of_whose_rules_is_refused_for_its_quote_keeps_none_of_them():
     """The sentence's two rules: one quotes it whole, one quotes a part of it, even when asked once
-    more. Neither is kept, and the sentence is reported once."""
+    more. Neither is kept; the refused rule and the sentence are reported, the sentence once."""
     bad = "restricted data must not be sent to an untrusted external destination."
     policy = f"{MIXED} {EMAILS}"
     whole = _mixed(MIXED, regulatory_tags=["PII"])
@@ -433,8 +433,29 @@ def test_a_sentence_one_of_whose_rules_is_refused_for_its_quote_keeps_none_of_th
     with fake_llm(whole, part, emails(), quotes=[bad]):
         found = split(policy, *FACTS)
     assert [r["source_text"] for r in found.data_rules] == [EMAILS], "the other sentence is kept"
-    (reported,) = found.unclear
-    assert reported.text == MIXED and reported.reason.startswith("not quoted verbatim")
+    assert [(u.text, u.reason.split(":")[0]) for u in found.unclear] == [
+        (bad, "not quoted verbatim"),
+        (MIXED, "not quoted verbatim"),
+    ]
+
+
+def test_a_refused_rule_that_quotes_another_sentence_is_still_reported_on_its_own():
+    """Review round 2: the refused rule (MIXED's restricted data) quotes a part of EMAILS. EMAILS
+    is dropped, as the rule overlaps it, but the rule itself was never reported, and MIXED was
+    kept with its PII rule alone: half a sentence, silently. The refused rule is always reported."""
+    bad = "must never be posted to GitHub"
+    with fake_llm(
+        _mixed(MIXED, regulatory_tags=["PII"]),
+        emails(),
+        _mixed(bad, classification_levels=["RESTRICTED"]),
+        quotes=[bad],
+    ):
+        found = split(f"{MIXED} {EMAILS}", *FACTS)
+    assert [r["source_text"] for r in found.data_rules] == [MIXED]
+    assert [(u.text, u.reason.split(":")[0]) for u in found.unclear] == [
+        (bad, "not quoted verbatim"),
+        (EMAILS, "not quoted verbatim"),
+    ]
 
 
 def test_a_refused_rule_that_overlaps_no_sentence_drops_no_other_sentences_rules():
