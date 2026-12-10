@@ -123,40 +123,52 @@ def split(
     rules, unclear = written(draft.data_rules, text, facts, policy_version=policy_version, settings=settings)
     out.data_rules = rules
     out.unclear += unclear
-    out.already_allowed = list(dict.fromkeys(a for a in (_allowed(t, text) for t in draft.already_allowed) if a))
+    out.already_allowed = [a for a in (_allowed(t, text) for t in draft.already_allowed) if a]
     out.unclear += _not_split(text, out)
     return out
 
 
 def _allowed(entry: str, policy: str) -> str | None:
     """An ``already_allowed`` entry as the policy writes it: a whole sentence, or a verbatim clause
-    (a permission inside a sentence that is a rule); ``None`` when it is neither, and then it covers
-    nothing (:func:`_not_split`)."""
+    (a permission inside a sentence that is a rule); ``None`` when it is neither. Only a whole
+    sentence places what it says (:func:`_not_split`): a clause, or clauses of several entries
+    together, never cover a sentence."""
     return _full_sentence(entry, policy) or _verbatim(entry, policy)
 
 
 # Where a statement of the policy may end: after its final punctuation, or at a line's end; either
-# only when what follows does not go on in lower case (an abbreviation, a line wrapped mid-sentence).
-_BREAK = re.compile(r"[.!?][\"')\]]*(?=\s)|\n")
+# only when what follows does not go on in lower case (an abbreviation, a line wrapped mid-sentence),
+# but always before a heading, a list item or a blank line, and at a heading's own line end.
+_BREAK = re.compile(r"[.!?…][\"')\]]*(?=\s)|[。！？]|\n")
 # A list marker, or a heading's, at a statement's start: not part of what it says.
 _MARKER = re.compile(r"\s*(?:(?:[-*•]|\d+[.)]|#+)(?=\s|\Z))?\s*")
+# A line that is a heading, or that starts a list item (matched at the line's start).
+_HEADING = re.compile(r"\s*#+(?=\s|\Z)")
+_NEW_LINE_STARTS = re.compile(r"[ \t]*(?:#+|[-*•]|\d+[.)])(?=\s|\Z)|[ \t]*(?:\n|\Z)")
 # What may join two clauses that are each placed: left over, they say nothing on their own.
 _CONNECTIVES = frozenset({"and", "but", "or", "so", "also", "then", "while", "whereas", "yet", "however"})
 
 
 def _statement_spans(policy: str) -> Iterator[tuple[int, int]]:
     """Each statement of the policy as ``(start, end)``, its list marker left out; a piece with no
-    word (a blank line, a bullet alone) is none. Used only to report what the split placed nowhere,
-    never to make a rule's text."""
+    word (a blank line, a bullet alone) or a heading is none. Used only to report what the split
+    placed nowhere, never to make a rule's text."""
     start = 0
     for found in _BREAK.finditer(policy):
         end = found.end()
-        rest = policy[end:].lstrip()
-        if rest and rest[0].islower():
+        if not _ends(policy, start, end, at_line_end=found.group() == "\n"):
             continue
         yield from _content(policy, start, end)
         start = end
     yield from _content(policy, start, len(policy))
+
+
+def _ends(policy: str, start: int, end: int, *, at_line_end: bool) -> bool:
+    """Whether the statement begun at *start* ends at *end*."""
+    if at_line_end and (_HEADING.match(policy, start) or _NEW_LINE_STARTS.match(policy, end)):
+        return True
+    rest = policy[end:].lstrip()
+    return not (rest and rest[0].islower())
 
 
 def _content(policy: str, start: int, end: int) -> Iterator[tuple[int, int]]:
@@ -172,27 +184,36 @@ def _content(policy: str, start: int, end: int) -> Iterator[tuple[int, int]]:
         yield begin, stop
 
 
-def _covering(found: Split) -> Iterator[str]:
-    """The texts of the policy the split placed: its kept role rules, its data rules, its reports
-    (unclear, unmatched without the reason it was refused for) and what is allowed anyway."""
+def _covering(found: Split, policy: str) -> Iterator[str]:
+    """The texts of the policy the split placed: its kept role rules, its data rules' sentences
+    (each once: several rules of one sentence place it once), its reports (unclear, unmatched
+    without the reason it was refused for) and the whole sentences allowed anyway."""
     yield from (r.text for r in found.role_rules)
-    yield from (r.get("source_text") or "" for r in found.data_rules)
+    yield from dict.fromkeys(r.get("source_text") or "" for r in found.data_rules)
     yield from (u.text for u in found.unclear)
     for entry in found.unmatched:
         for reason in (NOT_VERBATIM, KIND_UNCLEAR, GRANT_NAMES_NOTHING):
             entry = entry.removeprefix(f"{reason}: ")
         yield entry
-    yield from found.already_allowed
+    yield from (a for a in found.already_allowed if _full_sentence(a, policy) is not None)
 
 
 def _not_split(policy: str, found: Split) -> list[Unclear]:
     """Each statement of the policy the split placed nowhere, or placed only in part (a word left
     over that is not a connective), reported once with :data:`NOT_SPLIT`: a sentence the model left
-    out is never silently lost. A text the split placed counts wherever it occurs verbatim."""
+    out is never silently lost. Each text the split placed places one occurrence of it in the
+    policy, one no other text placed when there is one: a rule for one of two identical sentences
+    never places both."""
     covered = bytearray(len(policy))
-    for text in _covering(found):
-        for start, end in _verbatim_spans(text, policy):
-            covered[start:end] = b"\x01" * (end - start)
+    claimed: list[tuple[int, int]] = []
+    for text in _covering(found, policy):
+        spans = list(_verbatim_spans(text, policy))
+        if not spans:
+            continue
+        free = [(s, e) for s, e in spans if not any(s < ce and cs < e for cs, ce in claimed)]
+        start, end = (free or spans)[0]
+        claimed.append((start, end))
+        covered[start:end] = b"\x01" * (end - start)
     out: dict[str, Unclear] = {}
     for start, end in _statement_spans(policy):
         rest = "".join(" " if covered[i] else policy[i] for i in range(start, end))

@@ -493,9 +493,81 @@ def test_a_restriction_filed_as_allowed_anyway_in_other_words_is_not_carried_and
 
 def test_a_permission_allowed_anyway_is_carried_verbatim_as_the_policy_writes_it():
     policy = "Public data may be shared\nanywhere."
-    with fake_llm(already_allowed=["Public data may be shared anywhere.", "Public data may be shared anywhere."]):
+    with fake_llm(already_allowed=["Public data may be shared anywhere."]):
         found = split(policy, *FACTS)
     assert found.already_allowed == [policy] and found.unclear == []
+
+
+# --- review round 1: statements after headings, one occurrence per text, clauses allowed anyway ----
+
+
+@pytest.mark.parametrize(
+    ("policy", "statements"),
+    [
+        ("# Deploy\nonly admins may run the deploy tool.", ["only admins may run the deploy tool."]),
+        (
+            "## billing\nrefunds are for finance only.\n## support\nrefunds are for finance only.",
+            ["refunds are for finance only."],
+        ),
+        ("- emails stay in\n- cards stay in", ["emails stay in", "cards stay in"]),
+        ("Only admins deploy\n\nthis matters.", ["Only admins deploy", "this matters."]),
+        (
+            "Only admins deploy… Interns never deploy。Contractors never refund！",
+            ["Only admins deploy…", "Interns never deploy。", "Contractors never refund！"],
+        ),
+    ],
+)
+def test_a_heading_a_list_item_or_a_blank_line_always_starts_a_statement(policy, statements):
+    """Review round 1: a heading followed by a line in lower case swallowed it, so nothing after
+    it was ever reported."""
+    with fake_llm():
+        found = split(policy, *FACTS)
+    assert [u.text for u in found.unclear] == statements
+    assert all(u.reason == "not split: the split placed it nowhere" for u in found.unclear)
+
+
+def test_a_rule_for_one_of_two_identical_sentences_places_one_of_them():
+    """Review round 1: one covering text covered every occurrence, so the support agent's sentence
+    was placed by the billing agent's rule."""
+    from sentry.policy_split import RoleRule
+
+    policy = "## Billing agent\nOnly finance may run refunds.\n## Support agent\nOnly finance may run refunds."
+    billing = RoleRule(text="Only finance may run refunds.", kind="restrict", agents=["support-bot"], roles=["tester"])
+    with patch(_SEAM, return_value=Draft(role_rules=[billing])):
+        found = split(policy, *FACTS)
+    assert found.role_rules == [billing]
+    assert found.unclear == [
+        Unclear(text="Only finance may run refunds.", reason="not split: the split placed it nowhere")
+    ]
+    with patch(_SEAM, return_value=Draft(role_rules=[billing, billing])):
+        assert split(policy, *FACTS).unclear == [], "two rules place both"
+
+
+def test_several_rules_of_one_sentence_place_it_once():
+    policy = f"{LEVELS}\n{LEVELS}"
+    levels = [
+        DataRule(text=LEVELS, classification_levels=[level], destination_categories=["external"], outcome="block")
+        for level in ("CONFIDENTIAL", "RESTRICTED")
+    ]
+    with fake_llm(*levels):
+        found = split(policy, *FACTS)
+    assert len(found.data_rules) == 2
+    assert [u.text for u in found.unclear] == [LEVELS], "the second sentence is placed by no rule"
+
+
+@pytest.mark.parametrize(
+    "allowed",
+    [
+        ["Interns may never"],  # a clause: it places nothing, here or in another sentence
+        ["Interns may never", "deploy to prod."],  # clauses of two entries never combine
+    ],
+)
+def test_a_clause_allowed_anyway_places_no_sentence(allowed):
+    policy = "Interns may never deploy. Interns may never deploy to prod."
+    with fake_llm(already_allowed=allowed):
+        found = split(policy, *FACTS)
+    assert found.already_allowed == allowed, "carried, verbatim"
+    assert [u.text for u in found.unclear] == ["Interns may never deploy.", "Interns may never deploy to prod."]
 
 
 def test_a_clause_no_rule_covers_reports_its_sentence():
