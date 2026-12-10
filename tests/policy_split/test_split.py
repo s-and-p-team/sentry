@@ -8,7 +8,6 @@ retry, chosen quotes (``Quote``). ``test_split_the_story_policy`` calls the real
 
 from __future__ import annotations
 
-import importlib
 import json
 from pathlib import Path
 from unittest.mock import patch
@@ -382,8 +381,8 @@ def _llm_answering(*answers):
     mock, and each call answers the next of ``answers``."""
     replies = iter(answers)
     return (
-        patch("sentry.policy_split.split.build_llm"),
-        patch("sentry.policy_split.split.call_with_retry", side_effect=lambda *a, **k: next(replies)),
+        patch("sentry.llm.build_llm"),
+        patch("sentry.llm.call_with_retry", side_effect=lambda *a, **k: next(replies)),
     )
 
 
@@ -478,8 +477,6 @@ def test_the_splits_llm_errors_are_sanitised(monkeypatch, status, expected):
 
     from sentry import llm
 
-    split_module = importlib.import_module("sentry.policy_split.split")
-
     cls = {
         503: openai.InternalServerError,
         500: openai.InternalServerError,
@@ -487,7 +484,7 @@ def test_the_splits_llm_errors_are_sanitised(monkeypatch, status, expected):
         403: openai.PermissionDeniedError,
     }[status]
     raw = _status_error(cls, status)
-    monkeypatch.setattr(split_module, "build_llm", lambda settings: _raising(raw))
+    monkeypatch.setattr(llm, "build_llm", lambda settings: _raising(raw))
     settings = LLMSettings(
         base_url=_LLM_URL, model="m", api_key="sk-live-SECRET", request_timeout=1,
         max_retries=0, backoff_min=0.001, backoff_max=0.001,
@@ -503,8 +500,6 @@ def test_the_splits_llm_errors_are_sanitised(monkeypatch, status, expected):
 def test_an_answer_that_does_not_parse_is_an_unparseable_llm_error(monkeypatch):
     from sentry import llm
 
-    split_module = importlib.import_module("sentry.policy_split.split")
-
     class Runnable:
         def invoke(self, messages):
             return {"role_rules": "not a list", "secret": _LLM_BODY}
@@ -513,7 +508,7 @@ def test_an_answer_that_does_not_parse_is_an_unparseable_llm_error(monkeypatch):
         def with_structured_output(self, schema):
             return Runnable()
 
-    monkeypatch.setattr(split_module, "build_llm", lambda settings: Client())
+    monkeypatch.setattr(llm, "build_llm", lambda settings: Client())
     settings = LLMSettings(
         base_url=_LLM_URL, model="m", api_key="k", request_timeout=1, max_retries=0, backoff_min=0.001,
         backoff_max=0.001,
@@ -533,7 +528,6 @@ def test_a_failure_building_the_splits_client_is_a_sanitised_llm_access_error(mo
     configuration: an LLMAccessError, its message static, the raw error on __cause__."""
     from sentry import llm
 
-    split_module = importlib.import_module("sentry.policy_split.split")
     leaky = ValueError(f"bad client for {_LLM_URL} key=sk-live-SECRET")
 
     class Client:
@@ -545,7 +539,7 @@ def test_a_failure_building_the_splits_client_is_a_sanitised_llm_access_error(mo
             raise leaky
         return Client()
 
-    monkeypatch.setattr(split_module, "build_llm", build)
+    monkeypatch.setattr(llm, "build_llm", build)
     settings = LLMSettings(
         base_url=_LLM_URL, model="m", api_key="sk-live-SECRET", request_timeout=1, max_retries=0,
         backoff_min=0.001, backoff_max=0.001,

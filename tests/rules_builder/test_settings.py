@@ -108,7 +108,7 @@ def test_the_real_seam_builds_the_client_from_the_given_settings():
     llm.with_structured_output.return_value = runnable
     with ExitStack() as stack:
         stack.enter_context(patch(_SOURCE, return_value=_Source()))
-        build = stack.enter_context(patch("sentry.rules_builder.graph._build_llm", return_value=llm))
+        build = stack.enter_context(patch("sentry.llm.build_llm", return_value=llm))
         build_role_rules(_role(), [_scope()], settings=given)
     assert [c.args[0] for c in build.call_args_list] == [given, given]
 

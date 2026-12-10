@@ -432,3 +432,47 @@ def test_the_sanitized_message_names_the_status_and_nothing_else(cause, error, m
         raise_sanitized(cause)
     assert str(ei.value).endswith(message)
     assert _POISON not in str(ei.value)
+
+
+# --- review round 13, finding 8: one structured call for the rules builder and the split -------
+
+
+@pytest.mark.parametrize("fails", ["build", "invoke", "answer", "none"])
+def test_structured_call_raises_the_callers_error_types(fails):
+    """sentry.llm.structured_call is the body graph._structured_call and split._split_call
+    repeated: a build failure is the caller's access error, a call failure is classified by
+    raise_sanitized into the caller's types, an answer that does not validate is its
+    unparseable error, and a valid answer is returned as the schema."""
+    from pydantic import BaseModel
+
+    from sentry.llm import LLMError, structured_call
+
+    class Answer(BaseModel):
+        x: int
+
+    class Access(LLMError): ...
+
+    class Unparseable(LLMError): ...
+
+    class Credentials(LLMError): ...
+
+    runnable = MagicMock()
+    runnable.invoke.side_effect = [ConnectionError("down")] if fails == "invoke" else None
+    runnable.invoke.return_value = {"x": "not an int"} if fails == "answer" else {"x": 1}
+    client = MagicMock()
+    client.with_structured_output.return_value = runnable
+    build = (
+        MagicMock(side_effect=ValueError("bad"), return_value=client)
+        if fails == "build"
+        else MagicMock(return_value=client)
+    )
+    types = {"access_error": Access, "unparseable_error": Unparseable, "credentials_error": Credentials}
+    with patch("sentry.llm.build_llm", build), patch("time.sleep"):
+        if fails == "none":
+            assert structured_call(Answer, [], replace(_SETTINGS, max_retries=0), **types) == Answer(x=1)
+            client.with_structured_output.assert_called_once_with(Answer)
+            return
+        with pytest.raises(LLMError) as caught:
+            structured_call(Answer, [], replace(_SETTINGS, max_retries=0), **types)
+    assert type(caught.value) is {"build": Access, "invoke": Access, "answer": Unparseable}[fails]
+    assert caught.value.__cause__ is not None

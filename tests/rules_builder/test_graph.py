@@ -3,7 +3,7 @@
 The LLM is mocked at the module's structured-call boundary
 (sentry.rules_builder.graph._structured_call) so no live endpoint is
 touched; the policy source is stubbed at graph.get_policy_source. Transport
-retries (slice 9) patch graph._build_llm + time.sleep instead.
+retries (slice 9) patch sentry.llm.build_llm + time.sleep instead.
 """
 
 from contextlib import ExitStack
@@ -223,7 +223,7 @@ def test_llm_unavailable_raises_after_llm_max_retries(monkeypatch):
 
     with ExitStack() as stack:
         stack.enter_context(patch("sentry.rules_builder.graph.get_policy_source", return_value=_Source()))
-        stack.enter_context(patch("sentry.rules_builder.graph._build_llm", return_value=llm))
+        stack.enter_context(patch("sentry.llm.build_llm", return_value=llm))
         stack.enter_context(patch("time.sleep"))  # NOT tenacity.nap.sleep (ineffective)
         with pytest.raises(LLMAccessError) as exc:
             build_role_rules(_role(), [_scope("s-write", "write")])
@@ -278,7 +278,7 @@ def test_llm_timeout_is_retried_then_reraised(monkeypatch):
 
     with ExitStack() as stack:
         stack.enter_context(patch("sentry.rules_builder.graph.get_policy_source", return_value=_Source()))
-        stack.enter_context(patch("sentry.rules_builder.graph._build_llm", return_value=llm))
+        stack.enter_context(patch("sentry.llm.build_llm", return_value=llm))
         stack.enter_context(patch("time.sleep"))
         with pytest.raises(LLMAccessError) as exc:
             build_role_rules(_role(), [_scope("s-write", "write")])
@@ -298,7 +298,7 @@ def test_llm_timeout_is_retried_then_reraised(monkeypatch):
 # view an unreachable LLM (after retries) and a reachable-but-unparseable        #
 # response are two distinct, catchable types, and NEITHER message leaks the      #
 # endpoint / host / API key. Exercised at the same seam the transport slices     #
-# use: patch _build_llm so the real _structured_call runs against a mock invoke. #
+# use: patch sentry.llm.build_llm so the real _structured_call runs against a mock invoke. #
 # The underlying error is loaded with a fake endpoint/host/key so the            #
 # sanitization assertion is meaningful.                                          #
 # =========================================================================== #
@@ -321,7 +321,7 @@ def _run_with_failing_invoke(error, monkeypatch):
 
     with ExitStack() as stack:
         stack.enter_context(patch("sentry.rules_builder.graph.get_policy_source", return_value=_Source()))
-        stack.enter_context(patch("sentry.rules_builder.graph._build_llm", return_value=llm))
+        stack.enter_context(patch("sentry.llm.build_llm", return_value=llm))
         stack.enter_context(patch("time.sleep"))
         with pytest.raises(PolicyRulesBuilderBaseError) as exc:
             build_role_rules(_role(), [_scope("s-write", "write")])
@@ -898,7 +898,7 @@ def test_shared_scope_decision_gives_one_rule_for_each_owner_copy(selection, eff
 # the shared sentry.llm.load_llm_settings() and tolerant of unset /          #
 # non-numeric values. Exercised at the same seam the transport slices use: set   #
 # the env knobs and patch                                                        #
-# _build_llm so the real _structured_call runs its retry loop against a mock     #
+# build_llm so the real _structured_call runs its retry loop against a mock     #
 # invoke; time.sleep is patched so tenacity's backoff waits are skipped.        #
 # =========================================================================== #
 def _failing_llm(error):
@@ -922,7 +922,7 @@ def test_structured_call_honors_llm_max_retries(monkeypatch):
 
     with ExitStack() as stack:
         stack.enter_context(patch("sentry.rules_builder.graph.get_policy_source", return_value=_Source()))
-        stack.enter_context(patch("sentry.rules_builder.graph._build_llm", return_value=llm))
+        stack.enter_context(patch("sentry.llm.build_llm", return_value=llm))
         stack.enter_context(patch("time.sleep"))
         with pytest.raises(LLMAccessError):
             build_role_rules(_role(), [_scope("s-write", "write")])
@@ -942,7 +942,7 @@ def test_structured_call_backoff_bounds_from_env(monkeypatch):
 
     with ExitStack() as stack:
         stack.enter_context(patch("sentry.rules_builder.graph.get_policy_source", return_value=_Source()))
-        stack.enter_context(patch("sentry.rules_builder.graph._build_llm", return_value=llm))
+        stack.enter_context(patch("sentry.llm.build_llm", return_value=llm))
         stack.enter_context(patch("time.sleep", side_effect=waits.append))
         with pytest.raises(LLMAccessError):
             build_role_rules(_role(), [_scope("s-write", "write")])
@@ -964,7 +964,7 @@ def test_structured_call_decoupled_from_upstream_max_retries(monkeypatch):
 
     with ExitStack() as stack:
         stack.enter_context(patch("sentry.rules_builder.graph.get_policy_source", return_value=_Source()))
-        stack.enter_context(patch("sentry.rules_builder.graph._build_llm", return_value=llm))
+        stack.enter_context(patch("sentry.llm.build_llm", return_value=llm))
         stack.enter_context(patch("time.sleep"))
         with pytest.raises(LLMAccessError):
             build_role_rules(_role(), [_scope("s-write", "write")])
@@ -1111,7 +1111,7 @@ def _structured_with_answer(answer, schema=AuditVerdict):
     settings = LLMSettings(
         base_url=None, model="m", api_key="", request_timeout=1.0, max_retries=0, backoff_min=1.0, backoff_max=1.0
     )
-    with patch("sentry.rules_builder.graph._build_llm", return_value=llm):
+    with patch("sentry.llm.build_llm", return_value=llm):
         return _structured_call(schema, [], settings=settings)
 
 
@@ -1140,7 +1140,7 @@ def test_a_none_answer_to_the_auditor_fails_the_build_typed(monkeypatch):
     monkeypatch.setenv("LLM_MAX_RETRIES", "0")
     with (
         patch("sentry.rules_builder.graph.get_policy_source", return_value=_Source()),
-        patch("sentry.rules_builder.graph._build_llm", return_value=llm),
+        patch("sentry.llm.build_llm", return_value=llm),
         pytest.raises(UnparseableLLMResponseError),
     ):
         build_role_rules(_role(), [_scope("s-write", "write")])
@@ -1169,7 +1169,7 @@ def test_a_failure_building_the_client_raises_a_sanitised_llm_error(where):
         backoff_min=1.0,
         backoff_max=1.0,
     )
-    with patch("sentry.rules_builder.graph._build_llm", build), pytest.raises(LLMError) as exc:
+    with patch("sentry.llm.build_llm", build), pytest.raises(LLMError) as exc:
         _structured_call(AuditVerdict, [], settings=settings)
     # The endpoint's configuration, not the answer (review round 13, finding 5).
     assert type(exc.value) is LLMAccessError

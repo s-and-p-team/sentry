@@ -26,7 +26,7 @@ from typing import Any, NoReturn, TypeVar
 
 from langchain_core.messages import BaseMessage
 from langchain_openai import ChatOpenAI
-from pydantic import SecretStr
+from pydantic import BaseModel, SecretStr
 
 from sentry.util.env import env_num
 from sentry.util.upstream import attempts, http_status, is_transient, upstream_retrying
@@ -38,6 +38,7 @@ _DEFAULT_LLM_RETRY_BACKOFF_MIN = 1.0
 _DEFAULT_LLM_RETRY_BACKOFF_MAX = 30.0
 
 _N = TypeVar("_N", int, float)
+_Schema = TypeVar("_Schema", bound=BaseModel)
 
 
 class LLMError(Exception):
@@ -207,3 +208,48 @@ def raise_sanitized(
     if status in _CREDENTIALS_STATUSES:
         raise credentials_error("LLM endpoint rejected the credentials (HTTP 401/403)") from err
     raise unparseable_error(f"LLM returned an unparseable or schema-invalid response{suffix}") from err
+
+
+#: The message of the access error a failure building the client raises: static, so the
+#: endpoint and the key in the raw error never reach it (it is on ``__cause__``).
+_BUILD_FAILED = "LLM client could not be built from its settings"
+
+
+def structured_call(
+    schema: type[_Schema],
+    messages: list[BaseMessage],
+    settings: LLMSettings | None,
+    *,
+    access_error: type[LLMError],
+    unparseable_error: type[LLMError],
+    credentials_error: type[LLMError],
+) -> _Schema:
+    """One structured LLM call: the client for ``settings`` (with none given, the ``LLM_*``
+    environment, :func:`load_llm_settings`) bound to ``schema``, invoked on ``messages`` with
+    :func:`call_with_retry`, and the answer validated against ``schema``. The seam of the
+    rules builder (``graph._structured_call``) and the policy split (``split._split_call``),
+    which pass their own error types.
+
+    Every failure is raised as one of those, sanitised (its message static; the raw error
+    on ``__cause__``, for internal logs only):
+
+    - a failure building the client (:func:`build_llm`, or binding it to ``schema``: a bad
+      setting, a client error naming the endpoint) is ``access_error``, the endpoint's
+      configuration, as an unreachable endpoint is;
+    - a failure of the call, or an answer that is not one (``None``, a dict that does not
+      validate), is classified by :func:`raise_sanitized`: ``access_error`` (unreachable after
+      the retries), ``credentials_error`` (401 or 403) or ``unparseable_error`` (anything
+      else)."""
+    if settings is None:
+        settings = load_llm_settings()
+    try:
+        runnable = build_llm(settings).with_structured_output(schema)
+    except Exception as err:  # noqa: BLE001 - a client error can name the endpoint and the key
+        raise access_error(_BUILD_FAILED) from err
+    try:
+        result = call_with_retry(runnable, messages, settings=settings)
+        return result if isinstance(result, schema) else schema.model_validate(result)
+    except Exception as err:  # noqa: BLE001 - raw openai/httpx errors carry the URL and the body
+        raise_sanitized(
+            err, access_error=access_error, unparseable_error=unparseable_error, credentials_error=credentials_error
+        )

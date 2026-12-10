@@ -17,7 +17,7 @@ from pydantic import BaseModel
 
 from sentry.llm import LLMAccessError as _LLMAccessError
 from sentry.llm import LLMCredentialsError as _LLMCredentialsError
-from sentry.llm import LLMSettings, build_llm, call_with_retry, load_llm_settings, raise_sanitized
+from sentry.llm import LLMSettings, load_llm_settings, structured_call
 from sentry.llm import UnparseableLLMResponseError as _UnparseableLLMResponseError
 from sentry.models import PolicyRule, Role, RuleEffect, Scope
 
@@ -158,55 +158,29 @@ class ScopeRulesState(_PRBWorking):
 T = TypeVar("T", bound=BaseModel)
 
 
-#: The message of the :class:`LLMAccessError` a failure building the client raises: static,
-#: so the endpoint and the key in the raw error never reach it (it is on ``__cause__``).
-_BUILD_FAILED = "LLM client could not be built from its settings"
-
-
-def _build_llm(settings: LLMSettings):  # lazy -- NEVER called at import. Patchable seam kept for the PRB's tests.
-    """Build the PRB's LLM client for ``settings``."""
-    return build_llm(settings)
-
-
 def _structured_call(schema: type[T], messages: list[BaseMessage], *, settings: LLMSettings | None = None) -> T:
-    """THE seam. Behavior tests patch this. Delegates the client build + transport retry to the
-    shared ``sentry.llm`` seam (on ``settings``; with none given, the ``LLM_*`` environment), then
-    folds any surviving failure into the PRB's own typed, sanitized error subclasses (so consumers
-    that catch ``PolicyRulesBuilderBaseError`` are unaffected).
+    """THE seam. Behavior tests patch this. The shared :func:`sentry.llm.structured_call` (on
+    ``settings``; with none given, the bare ``LLM_*`` environment, the PRB profile), with the
+    PRB's own typed, sanitized error subclasses, so consumers that catch
+    ``PolicyRulesBuilderBaseError`` are unaffected.
 
     Only transient failures (``sentry.util.upstream.is_transient``: connection errors / timeouts /
     5xx / HTTP 408 and 429) are retried — a permanent failure (e.g. a bad request, a validation
     error, or a 429 for an exhausted quota) fails identically on every attempt, so it is surfaced
     immediately.
 
-    The answer is validated against ``schema`` inside the same guard, as the split's
-    ``_split_call`` does: an answer that is not one (``None``, a dict that does not validate)
-    raises ``UnparseableLLMResponseError``, never an ``AttributeError`` in the node that reads it.
-    A failure building the client raises ``LLMAccessError`` (the endpoint's configuration, as
-    an unreachable endpoint is), its message static."""
-    if settings is None:
-        settings = load_llm_settings()  # PRB profile: the bare LLM_* vars
-    try:
-        # A failure building the client (a bad setting, a client error naming the endpoint) is
-        # the endpoint's configuration, not the answer's: LLMAccessError, sanitised, never raw.
-        runnable = _build_llm(settings).with_structured_output(schema)
-    except Exception as err:
-        raise LLMAccessError(_BUILD_FAILED) from err
-    try:
-        result = call_with_retry(runnable, messages, settings=settings)
-        return result if isinstance(result, schema) else schema.model_validate(result)
-    except Exception as err:
-        # raise_sanitized classifies the ORIGINAL error exactly as the retry loop did (transient
-        # exhaustion -> LLMAccessError; refused credentials, HTTP 401/403 -> LLMCredentialsError;
-        # reachable-but-unparseable -> UnparseableLLMResponseError), with a STATIC endpoint-free
-        # message and the raw error chained on __cause__. The PRB subclasses are passed so the
-        # raised type stays inside PolicyRulesBuilderBaseError.
-        raise_sanitized(
-            err,
-            access_error=LLMAccessError,
-            unparseable_error=UnparseableLLMResponseError,
-            credentials_error=LLMCredentialsError,
-        )
+    An answer that is not one of ``schema`` (``None``, a dict that does not validate) raises
+    ``UnparseableLLMResponseError``, never an ``AttributeError`` in the node that reads it. A
+    failure building the client raises ``LLMAccessError`` (the endpoint's configuration, as an
+    unreachable endpoint is), its message static."""
+    return structured_call(
+        schema,
+        messages,
+        settings,
+        access_error=LLMAccessError,
+        unparseable_error=UnparseableLLMResponseError,
+        credentials_error=LLMCredentialsError,
+    )
 
 
 # shared node helpers (typed against _PRBWorking; direction specifics passed as kwargs)

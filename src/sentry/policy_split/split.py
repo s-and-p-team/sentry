@@ -14,7 +14,14 @@ from typing import Any, TypeVar
 
 from langchain_core.messages import BaseMessage
 
-from sentry.llm import LLMAccessError, LLMSettings, build_llm, call_with_retry, load_llm_settings, raise_sanitized
+from sentry.llm import (
+    LLMAccessError,
+    LLMCredentialsError,
+    LLMSettings,
+    UnparseableLLMResponseError,
+    load_llm_settings,
+    structured_call,
+)
 
 from .dg_catalogue import shipped_catalogue
 from .dg_rules import ORGANISATION, Scope, errors_of, numbered, template
@@ -42,22 +49,21 @@ def _split_call(
     """THE split's LLM seam: the split's pass (``Draft``), each quote's retry (``Quote``) and each data
     sentence's retry (``DataRetry``), with the settings the entry point resolved.
 
-    Every failure is raised sanitised (:func:`sentry.llm.raise_sanitized`), as the rules
-    builder's and the digester's are: ``LLMAccessError`` (unreachable after the retries: a
-    timeout, a 5xx, a 408 or 429; or the client could not be built from the settings),
-    ``LLMCredentialsError`` (401 or 403) or ``UnparseableLLMResponseError`` (anything else, an
-    answer that does not validate included). Their messages never carry the endpoint, the key or what the LLM answered;
+    The shared :func:`sentry.llm.structured_call`, with :mod:`sentry.llm`'s error types. Every
+    failure is raised sanitised, as the rules builder's and the digester's are:
+    ``LLMAccessError`` (unreachable after the retries: a timeout, a 5xx, a 408 or 429; or the
+    client could not be built from the settings), ``LLMCredentialsError`` (401 or 403) or
+    ``UnparseableLLMResponseError`` (anything else, an answer that does not validate
+    included). Their messages never carry the endpoint, the key or what the LLM answered;
     the raw error is on ``__cause__``, for internal logs only."""
-    settings = _resolved(settings)
-    try:
-        runnable = build_llm(settings).with_structured_output(schema)
-    except Exception as err:  # noqa: BLE001 - a client error can name the endpoint and the key
-        raise LLMAccessError("LLM client could not be built from its settings") from err
-    try:
-        result = call_with_retry(runnable, messages, settings=settings)
-        return result if isinstance(result, schema) else schema.model_validate(result)
-    except Exception as err:  # noqa: BLE001 - raw openai/httpx errors carry the URL and the body
-        raise_sanitized(err)
+    return structured_call(
+        schema,
+        messages,
+        _resolved(settings),
+        access_error=LLMAccessError,
+        unparseable_error=UnparseableLLMResponseError,
+        credentials_error=LLMCredentialsError,
+    )
 
 
 def split(

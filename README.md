@@ -260,6 +260,12 @@ digest_settings = load_llm_settings("DIGEST")  # DIGEST_LLM_*, each key falling 
 - `raise_sanitized(err)` turns it into `LLMAccessError` (unreachable after retries),
   `LLMCredentialsError` (401 or 403) or `UnparseableLLMResponseError` (anything else). The raw
   error stays on `__cause__` for internal logs.
+- `structured_call(schema, messages, settings, *, access_error=, unparseable_error=,
+  credentials_error=)` is one structured call: the client built and bound to `schema`, the
+  call retried, the answer validated, every failure raised as one of the given types,
+  sanitised (a client that cannot be built is `access_error`). The rules builder
+  (`graph._structured_call`) and the split (`split._split_call`) are this call; a test
+  patches `sentry.llm.build_llm` or `sentry.llm.call_with_retry` to reach both.
 
 ### Policy split
 

@@ -390,7 +390,7 @@ def test_an_explain_answer_that_is_not_the_schema_keeps_the_pair_structural():
     settings = LLMSettings(
         base_url=None, model="m", api_key="", request_timeout=1.0, max_retries=0, backoff_min=1.0, backoff_max=1.0
     )
-    with patch("sentry.rules_builder.graph._build_llm", return_value=llm):
+    with patch("sentry.llm.build_llm", return_value=llm):
         enriched = enrich_report(report, rules, _POLICY, settings=settings)
 
     first, second = enriched.conflicts
@@ -423,7 +423,7 @@ def test_a_failure_building_the_client_stops_the_explain_calls(caplog):
         base_url=None, model="m", api_key="", request_timeout=1.0, max_retries=0, backoff_min=1.0, backoff_max=1.0
     )
     with (
-        patch("sentry.rules_builder.graph._build_llm", build),
+        patch("sentry.llm.build_llm", build),
         caplog.at_level("WARNING", logger="sentry.rules_builder.conflict_enrichment"),
     ):
         enriched = enrich_report(report, rules, _POLICY, settings=settings)
