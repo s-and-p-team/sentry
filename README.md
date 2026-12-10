@@ -441,6 +441,11 @@ rego = compile_bundle()                      # the same, memoized; compile_bundl
   compiler, with `ValueError`, even under `validate=False`. Metadata lists
   (`rule_categories`, `rule_sources`, `rule_decision.allowed_actions`) and `unless`'s
   lists may be empty.
+- A rule's Rego variables are named from its id with ASCII letters and digits only (Rego
+  refuses `é` in a name), each other character as `_`. Two ids that sanitise alike
+  (`DG-é01`, `DG-ü01`) each get 8 hex digits of their id's SHA-256 after the stem, so the
+  names are unique in the policy whatever the rules' order; every shipped id keeps its
+  plain stem, and the golden Rego is unchanged.
 - The compiler covers any-of lists, destination types and trust, transformations (a flow
   that states none is `RAW`), roles, processing agents and `unless`. A predicate the
   runtime cannot supply raises `NotImplementedError`.

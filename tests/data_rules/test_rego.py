@@ -457,3 +457,61 @@ def test_the_cached_validator_raises_what_jsonschema_validate_raises(change):
         list(expected.value.absolute_path),
         expected.value.validator,
     )
+
+
+# --- review round 11, finding 2: variable names are ASCII, and unique in the policy --------
+
+_NON_ASCII_IDS = ("DG-é01", "DG-e01", "DG-ü01")
+
+
+def _non_ascii_policy() -> dict[str, Any]:
+    def one(rule_id: str, level: str) -> dict[str, Any]:
+        return {
+            "rule_id": rule_id,
+            "event_type": "x",
+            "data_items": [{"classification_level": level}],
+            "data_destinations": [{"data_destination_types": ["github"]}],
+            "rule_decision": {
+                "risk_level": "high",
+                "enforcement_type": "block",
+                "allowed_actions": [],
+                "explanation": rule_id,
+                "confidence": 1.0,
+            },
+        }
+
+    rules = [one(i, level) for i, level in zip(_NON_ASCII_IDS, ("RESTRICTED", "CONFIDENTIAL", "INTERNAL"))]
+    return {
+        "runtime_enforcement_mode": {"unknown_behavior_enforcement_type": "allow"},
+        "rule_combining_mode": "most_restrictive",
+        "rules": rules,
+    }
+
+
+def _bound_vars(rego: str) -> list[str]:
+    return [line.split()[1] for line in rego.splitlines() if line.strip().startswith("some _")]
+
+
+def test_a_non_ascii_rule_id_gives_ascii_variable_names_unique_in_the_policy():
+    rego = compile_policy(_non_ascii_policy(), validate=False)
+    names = _bound_vars(rego)
+    assert len(names) == 6 and all(name.isascii() for name in names)
+    assert len(set(names)) == 6  # DG-é01 and DG-ü01 both sanitise to DG__01: told apart
+    assert "_DG_e01_item_0" in names  # an id no other shares keeps its plain stem
+    # The stem is the id's, whatever the rules' order.
+    reordered = _non_ascii_policy()
+    reordered["rules"].reverse()
+    assert set(_bound_vars(compile_policy(reordered, validate=False))) == set(names)
+
+
+def test_opa_check_takes_a_policy_of_non_ascii_rule_ids(tmp_path):
+    import shutil
+    import subprocess
+
+    opa = shutil.which("opa")
+    if opa is None:
+        pytest.skip("no opa binary on PATH (the opa lane checks the same against a real OPA)")
+    module = tmp_path / "policy.rego"
+    module.write_text(compile_policy(_non_ascii_policy(), validate=False), encoding="utf-8")
+    checked = subprocess.run([opa, "check", str(module)], capture_output=True, text=True, check=False)
+    assert checked.returncode == 0, checked.stdout + checked.stderr

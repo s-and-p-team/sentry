@@ -819,3 +819,25 @@ def test_every_decision_states_the_policys_version(opa, mode):
         assert raw["triggered_rules"] == fired
         assert raw["policy_version"] == "acme@7+agents:0123456789abcdef"
         assert opa.decide({"flows": {"request": {"event_type": event_type}}}).policy_version == raw["policy_version"]
+
+
+# --- review round 11, finding 2: a non-ASCII rule id compiles, and each rule is its own -----
+
+
+def test_rules_whose_ids_are_not_ascii_compile_and_fire_each_on_its_own(opa):
+    from tests.data_rules.test_rego import _non_ascii_policy
+
+    put_response = opa.put_policy(compile_policy(_non_ascii_policy(), validate=False))
+    assert put_response.status_code == 200, put_response.text
+
+    def fired(level: str) -> list[str]:
+        flow = {
+            "event_type": "x",
+            "data_items": [{"classification_level": level}],
+            "data_destinations": [{"data_destination_types": ["github"]}],
+        }
+        return opa.decide({"flows": {"request": flow}}).triggered_rules
+
+    assert fired("RESTRICTED") == ["DG-é01"]
+    assert fired("CONFIDENTIAL") == ["DG-e01"]
+    assert fired("INTERNAL") == ["DG-ü01"]
