@@ -374,7 +374,9 @@ with policy_text(digested_policy):                       # else the file at AIAC
   is a valid `[]`.
 - **Diagnostics.** `sentry.rules_builder.diagnostic.run_role_diagnostic(policy_text, role,
   scopes, ...)` and `run_scope_diagnostic(policy_text, roles, scope, ...)` run the same
-  machinery read-only: contradictions are recorded in a `DiagnosticResult`, not raised.
+  machinery read-only: contradictions are recorded in a `DiagnosticResult`, not raised. An
+  overlap the auditor approved (a candidate both granted and denied) is recorded as a
+  contradiction too, as the live build raises `PolicyContradictionError` for it.
   `conflict_detection.detect_conflicts(rules)` finds allow∩deny pairs in a rule set, and
   `conflict_enrichment.enrich_report(report, rules, policy_text, settings=)` explains them
   with verbatim quotes; a pair whose explain call fails (an `LLMError`) keeps its structural

@@ -366,3 +366,35 @@ def test_one_side_quoted_is_unverified_and_falls_back():
         c = result.conflicts[0]
         assert c.quotes_verified is False, (granting, prohibiting)
         assert c.explanation == audit_desc
+
+
+# --------------------------------------------------------------------------- #
+# An overlap the auditor approved (a candidate both granted and denied, no      #
+# contradiction named) is RECORDED as a conflict, as the live _audit raises    #
+# PolicyContradictionError for it -- never read as "no conflict".              #
+# --------------------------------------------------------------------------- #
+def test_an_approved_overlap_is_recorded_as_a_conflict_as_the_live_audit_raises_it():
+    role = _role("r-dev", "developer")
+    issues = _scope("s-iss", "issues")
+    policy = "Developers may use issues. Developers must not use issues."
+
+    with ExitStack() as stack:
+        _patch_calls(
+            stack,
+            [
+                RoleSelection(granted_scope_names=["issues"], denied_scope_names=["issues"], reasoning="both"),
+                AuditVerdict(approved=True),
+                ExplainResult(
+                    kind=ConflictKind.DIRECT,
+                    granting_quotes=["Developers may use issues."],
+                    prohibiting_quotes=["Developers must not use issues."],
+                    explanation="the same access is both granted and prohibited",
+                ),
+            ],
+        )
+        result = run_role_diagnostic(policy, role, [issues])
+
+    assert result.unevaluated == []
+    (c,) = result.conflicts
+    assert (c.role.name, c.scope.name, c.kind) == ("developer", "issues", ConflictKind.DIRECT)
+    assert c.quotes_verified is True

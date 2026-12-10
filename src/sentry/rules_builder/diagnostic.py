@@ -207,6 +207,8 @@ def _audit_diagnostic(
     ``build_auditor_messages`` + ``AuditVerdict`` via ``_structured_call``) but ROUTES DIFFERENTLY:
 
       - genuine contradictions -> RECORD into state (never raise); route to ``explain``.
+      - approved with an overlap (a candidate both granted and denied) -> RECORDED as a
+        contradiction, as the live path raises it; route to ``explain``.
       - approved               -> no conflict for this entity; route to END.
       - ordinary rejection     -> feed the reason back and re-propose (<= MAX_AUDIT_RETRIES).
       - retry budget exhausted -> mark the entity ``unevaluated`` (nonconvergence); route to END.
@@ -227,6 +229,10 @@ def _audit_diagnostic(
     if verdict.contradictions:
         # RECORD, do not raise (the live path raises here). Routed to explain by _route_diagnostic.
         return {"recorded_contradictions": list(verdict.contradictions), "approved": False}
+    if verdict.approved and state["conflict_names"]:
+        # Approved with a candidate both granted and denied, and no contradiction named: the live
+        # path raises PolicyContradictionError for each such overlap; record them the same way.
+        return {"recorded_contradictions": _graph._unresolved_overlaps(state["conflict_names"]), "approved": False}
     if verdict.approved:
         return {"approved": True}
     if state["retry_count"] >= MAX_AUDIT_RETRIES:
