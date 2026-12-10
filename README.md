@@ -612,8 +612,11 @@ flow["flows"]["request"]   # data_items, data_sources, data_destinations, event_
   `tiers`), an optional input of `build_opa_input`. `sentry.label_lineage` holds the pure
   nouns they rest on. Deriving the edges stays in dg: it reads dg's lineage tables.
 - `sentry.data_rules.trace.aggregate_trace_risk(records, ...)`: the trace roll-up. Its
-  `triggered_rule_ids` are every record's fired rules, without the fallback `0000` once any
-  rule fired in the trace; `["0000"]` only when none did, as for one interaction.
+  `triggered_rule_ids` are every record's fired rules. The fallback `0000` is among them
+  when no rule fired in the trace (`["0000"]`, as for one interaction), and, once any rule
+  fired, only when the fallback decides `trace_enforcement_type`: a record that fired the
+  fallback alone is as strict as the trace (a default-deny fallback,
+  `unknown_behavior_enforcement_type=block`, beside rules that only warn, say).
 
 #### OPA client
 

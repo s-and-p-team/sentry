@@ -27,11 +27,16 @@ called out explicitly rather than left undocumented:
 
   - ``all_entity_ids``: the union of every current record's
     ``caller_entity_id``/``callee_entity_id``, deduplicated and sorted.
-  - ``triggered_rule_ids``: the union of every current record's fired rules, sorted,
-    without the policy's fallback rule (:data:`~sentry.data_rules.rego.FALLBACK_RULE_ID`,
-    ``"0000"``: no rule fired) as soon as any rule fired in any interaction; the fallback
-    alone only when none did, as for one interaction. A trace where one interaction fired
-    ``DG-001`` and another nothing fired ``DG-001``, not ``DG-001`` and "nothing".
+  - ``triggered_rule_ids``: the union of every current record's fired rules, sorted.
+    The policy's fallback rule (:data:`~sentry.data_rules.rego.FALLBACK_RULE_ID`,
+    ``"0000"``: no rule fired) is kept when no rule fired anywhere, as for one
+    interaction, and, once any rule fired, only when the fallback decides
+    ``trace_enforcement_type``: a record that fired the fallback alone states an
+    enforcement type as strict as the trace's (a default-deny fallback,
+    ``unknown_behavior_enforcement_type=block``, beside rules that only warn, say), so the
+    ids name what decided the trace. A trace where one interaction fired ``DG-001``
+    (``block``) and another nothing (an allowing fallback) fired ``DG-001``, not
+    ``DG-001`` and "nothing".
   - ``overall_confidence``: the mean of the current records' confidences
     that are actually present, quantized with the same
     :func:`sentry.data_rules.opa_input.quantize_confidence` helper
@@ -49,7 +54,7 @@ from decimal import Decimal
 
 from sentry.data_rules.opa_input import quantize_confidence, severity_max
 from sentry.data_rules.rego import FALLBACK_RULE_ID
-from sentry.severity import ENFORCEMENT_ORDER, RISK_LEVEL_ORDER
+from sentry.severity import ENFORCEMENT_ORDER, RISK_LEVEL_ORDER, enforcement_rank
 
 __all__ = [
     "DEFAULT_MODE",
@@ -127,6 +132,22 @@ class TraceRiskAggregate:
     enforcement_type_mode: str
 
 
+def _fallback_decides(records: list[CurrentInteractionRisk], trace_enforcement_type: str | None) -> bool:
+    """Whether a record that fired the fallback alone states an enforcement type as strict as
+    *trace_enforcement_type*, ranked as ``severity_max`` ranks it
+    (:func:`~sentry.severity.enforcement_rank`: an unknown type is restrictive): the fallback
+    is (one of) what decided the trace. A fallback with no enforcement type decides nothing."""
+    if trace_enforcement_type is None:
+        return False
+    strictest = enforcement_rank(trace_enforcement_type)
+    return any(
+        r.enforcement_type is not None
+        and set(r.triggered_rule_ids) == {FALLBACK_RULE_ID}
+        and enforcement_rank(r.enforcement_type) == strictest
+        for r in records
+    )
+
+
 def aggregate_trace_risk(
     records: list[CurrentInteractionRisk],
     *,
@@ -170,6 +191,8 @@ def aggregate_trace_risk(
     )
     triggered = {rule_id for r in records for rule_id in r.triggered_rule_ids}
     fired = triggered - {FALLBACK_RULE_ID}
+    if fired and _fallback_decides(records, trace_enforcement_type):
+        fired.add(FALLBACK_RULE_ID)
     triggered_rule_ids = sorted(fired or triggered)
     confidences = [r.overall_confidence for r in records if r.overall_confidence is not None]
     overall_confidence = quantize_confidence(float(sum(confidences)) / len(confidences)) if confidences else None

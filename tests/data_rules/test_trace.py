@@ -315,3 +315,36 @@ def test_the_fallback_rule_alone_is_kept_when_no_rule_fired_anywhere():
     records = [_record(triggered_rule_ids=["0000"]), _record(triggered_rule_ids=["0000"]), _record()]
     assert trace.aggregate_trace_risk(records).triggered_rule_ids == ["0000"]
     assert trace.aggregate_trace_risk([]).triggered_rule_ids == []
+
+
+# --- the fallback that decides the trace is named (review round 10, finding 3) ---------------
+
+
+def test_the_fallback_rule_is_kept_when_its_enforcement_decides_the_trace():
+    """With a default-deny fallback (unknown_behavior_enforcement_type=block), the trace's
+    block came from the fallback, yet its ids named only the rule that warned elsewhere."""
+    records = [
+        _record(triggered_rule_ids=["0000"], enforcement_type="block"),
+        _record(triggered_rule_ids=["DG-002"], enforcement_type="warn"),
+    ]
+    result = trace.aggregate_trace_risk(records)
+    assert result.trace_enforcement_type == "block"
+    assert result.triggered_rule_ids == ["0000", "DG-002"]
+
+
+def test_the_fallback_rule_is_kept_when_it_ties_the_strictest_rule():
+    records = [
+        _record(triggered_rule_ids=["0000"], enforcement_type="block"),
+        _record(triggered_rule_ids=["DG-001"], enforcement_type="block"),
+    ]
+    assert trace.aggregate_trace_risk(records).triggered_rule_ids == ["0000", "DG-001"]
+
+
+def test_the_fallback_rule_is_dropped_when_a_stricter_rule_decides_the_trace():
+    records = [
+        _record(triggered_rule_ids=["0000"], enforcement_type="allow"),
+        _record(triggered_rule_ids=["DG-001"], enforcement_type="block"),
+        _record(triggered_rule_ids=["0000"], enforcement_type="warn"),
+    ]
+    result = trace.aggregate_trace_risk(records)
+    assert result.trace_enforcement_type == "block" and result.triggered_rule_ids == ["DG-001"]
