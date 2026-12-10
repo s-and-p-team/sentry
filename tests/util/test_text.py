@@ -57,3 +57,23 @@ def test_the_three_callers_read_the_one_helper():
 
     assert opa.is_text is written.is_text is decide.is_text is is_text
     assert not hasattr(opa, "_is_text") and not hasattr(decide, "_well_formed")
+
+
+# --- review round 13, finding 10: the pattern is exported, one sub per key --------------------
+
+
+def test_surrogate_or_nul_matches_exactly_the_characters_is_text_refuses():
+    """unstorable names a key's unstorable characters as "?" with one SURROGATE_OR_NUL.sub,
+    as it did with is_text per character: the two agree on every code point."""
+    from sentry.util.text import SURROGATE_OR_NUL
+
+    for code_point in range(0x110000):
+        char = chr(code_point)
+        assert (SURROGATE_OR_NUL.search(char) is not None) is (not is_text(char)), hex(code_point)
+
+
+def test_an_unstorable_keys_path_names_its_characters_as_question_marks():
+    from sentry.data_rules.written import unstorable
+
+    key = f"a\x00b{chr(0xD800)}c{chr(0xD83D)}{chr(0xDE00)}é"
+    assert unstorable({key: "x\x00"}, "rules") == ["rules (a key)", "rules.a?b?c??é"]

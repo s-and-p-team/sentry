@@ -37,7 +37,7 @@ from sentry.data_rules import catalog
 from sentry.data_rules.opa import _MAX_IDENTIFIER
 from sentry.data_rules.rego import compile_policy, empty_condition_lists, validate_rule
 from sentry.severity import RISK_LEVEL_ORDER
-from sentry.util.text import is_text
+from sentry.util.text import SURROGATE_OR_NUL, is_text
 
 log = logging.getLogger(__name__)
 
@@ -323,7 +323,7 @@ def unstorable(value: Any, path: str) -> list[str]:
                 out.append(f"{path} (a key)")
             # The path names the key with the characters it cannot keep as "?", so the
             # reason itself is always storable and printable.
-            segment = "".join(c if is_text(c) else "?" for c in str(key)[:64])
+            segment = SURROGATE_OR_NUL.sub("?", str(key)[:64])
             out.extend(unstorable(child, f"{path}.{segment}"))
         return out
     if isinstance(value, list):

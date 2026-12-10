@@ -10,13 +10,14 @@ from __future__ import annotations
 import re
 from typing import Any
 
-__all__ = ["is_text"]
+__all__ = ["SURROGATE_OR_NUL", "is_text"]
 
 # A surrogate code point (U+D800 to U+DFFF), lone or one of a pair given as two code units:
 # strict UTF-8 encodes neither, and Postgres's JSONB holds neither.
 _SURROGATE = re.compile("[\ud800-\udfff]")
-# The same, or NUL (U+0000), which Postgres's TEXT and JSONB do not hold either.
-_SURROGATE_OR_NUL = re.compile("[\x00\ud800-\udfff]")
+#: The same, or NUL (U+0000), which Postgres's TEXT and JSONB do not hold either: a string
+#: holds one of its characters exactly when :func:`is_text` refuses it.
+SURROGATE_OR_NUL = re.compile("[\x00\ud800-\udfff]")
 
 
 def is_text(value: Any, *, nul: bool = False) -> bool:
@@ -26,4 +27,4 @@ def is_text(value: Any, *, nul: bool = False) -> bool:
     for a text that is never stored. Never encodes *value*: no copy of it is made."""
     if not isinstance(value, str):
         return False
-    return (_SURROGATE if nul else _SURROGATE_OR_NUL).search(value) is None
+    return (_SURROGATE if nul else SURROGATE_OR_NUL).search(value) is None
