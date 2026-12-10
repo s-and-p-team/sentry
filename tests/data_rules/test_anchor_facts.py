@@ -243,9 +243,18 @@ def test_absent_anchor_omits_every_new_field() -> None:
         assert key not in payload
 
 
-def test_anchor_without_destination_fact_omits_destinations() -> None:
+def test_an_outbound_anchor_without_a_destination_fact_is_the_unknown_destination() -> None:
+    # Review round 6, finding 6: no destination and no event type matched no rule (the
+    # fallback, an allow); an outbound call to no host went somewhere no entry names.
     anchor = opa_input.AnchorFacts(direction="outbound", principal_sub=None)
     payload = _request_flow(anchor=anchor, catalogue=_CATALOGUE)
+    (destination,) = payload["data_destinations"]
+    assert destination["data_destination_trust_level"] == "UNTRUSTED_EXTERNAL"
+    assert payload["event_type"] == "external_sharing"
+
+
+def test_an_anchor_of_no_direction_and_no_names_still_omits_destinations() -> None:
+    payload = _request_flow(anchor=opa_input.AnchorFacts(principal_sub=None), catalogue=_CATALOGUE)
     assert "data_destinations" not in payload
     assert "event_type" not in payload
 

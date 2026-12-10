@@ -553,7 +553,11 @@ flow["flows"]["request"]   # data_items, data_sources, data_destinations, event_
 
 - `build_opa_input` builds one flow per evidenced leg (`request`, `response`), conforming
   to `opa_input.schema.json`. The catalogue is a required parameter; nothing reads a
-  database. Also here: `AnchorFacts`, `LegEvidence`, `PolicyDecision`, `fingerprint` (the
+  database. An outbound anchor with no peer host (missing or empty), or one that is not a
+  `host[:port]`, is the unknown destination: named `""` (or as given), external,
+  `UNTRUSTED_EXTERNAL`, types `["unknown"]`, and its request flow `external_sharing`, for
+  every caller (dg's pipeline, `fingerprint`, `decide()`), never no destination. Also
+  here: `AnchorFacts`, `LegEvidence`, `PolicyDecision`, `fingerprint` (the
   evidence digest dg caches decisions on), `strictest`, `classification_summary`.
   `stricter`, `strictest` and `severity_max` fail closed: an enforcement type
   `ENFORCEMENT_ORDER` does not rank (or none, for a decision) is restrictive, beaten only by a

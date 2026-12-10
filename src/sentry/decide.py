@@ -184,22 +184,10 @@ def _peer_host(host: Any) -> str:
     the anchor's peer host and the audit span's: a URL would be the destination's name, and
     its URL ``https://https://...``. A value that is not a ``host[:port]`` is kept as given,
     and a missing one (``None``, or not a string) is ``""``: either is a destination no
-    entry names (:func:`_unknown_destination`)."""
+    entry names, the unknown one (:func:`sentry.data_rules.opa_input.build_opa_input`)."""
     if not isinstance(host, str):
         return ""
     return destinations.host_port(host) or host
-
-
-def _unknown_destination(flow: dict[str, Any], host: str) -> None:
-    """The request *flow* of a call whose *host* is empty or not a ``host[:port]`` (no
-    :func:`~sentry.data_rules.destinations.hostname`): its destination is one no entry names,
-    external and ``UNTRUSTED_EXTERNAL``, of types ``["unknown"]``
-    (:data:`~sentry.data_rules.destinations.UNKNOWN_HOST`), and the flow is external sharing.
-    Without this an empty host is no destination and no event type, which no rule matches:
-    the fallback, an allow."""
-    named = flow.get("data_destinations") or [{"data_destination_name": host}]
-    flow["data_destinations"] = [{**named[0], **destinations.UNKNOWN_HOST.destination_fields()}]
-    flow["event_type"] = "external_sharing"
 
 
 def request_input(
@@ -262,8 +250,6 @@ def _request_input(
         processing_agent_names=(agent,),
         people=people,
     )
-    if not destinations.hostname(host):
-        _unknown_destination(opa_input["flows"][_REQUEST], host)
     return opa_input
 
 

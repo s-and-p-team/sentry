@@ -368,7 +368,13 @@ def _endpoints(anchor: AnchorFacts, catalogue: destinations.Catalogue) -> tuple[
     facts do not name is ``None`` and is omitted downstream (honest absence).
 
     Outbound, the caller is the sidecar's own workload and the callee is the
-    peer host it called, resolved through the destination catalogue. Inbound, the
+    peer host it called, resolved through the destination catalogue. An outbound
+    call whose peer host is missing or empty (or not a ``host[:port]``) went
+    somewhere no entry names: its callee is the unknown destination, named ``""``
+    (or as given), external and ``UNTRUSTED_EXTERNAL``
+    (:data:`~sentry.data_rules.destinations.UNKNOWN_HOST`), so its request flow is
+    ``external_sharing``. Without it, a call with no host had no destination and no
+    event type, which no rule matches: the fallback, an allow. Inbound, the
     callee is the sidecar's own workload and the caller is not named: inbound
     ``peer.host`` is the address the workload was REACHED on, not where the
     call came from.
@@ -386,8 +392,9 @@ def _endpoints(anchor: AnchorFacts, catalogue: destinations.Catalogue) -> tuple[
 
     if anchor.direction == "outbound":
         caller = _Endpoint(anchor.self_id, "internal") if anchor.self_id else None
-        callee = _endpoint(anchor.peer_host, anchor.peer_host, catalogue, url) if anchor.peer_host else None
-        return caller, callee
+        # resolve("") is UNKNOWN_HOST: an empty name matches no entry, and is no service name.
+        peer = anchor.peer_host or ""
+        return caller, _endpoint(peer, peer, catalogue, url)
 
     name = anchor.self_id or anchor.peer_host
     if name is None:

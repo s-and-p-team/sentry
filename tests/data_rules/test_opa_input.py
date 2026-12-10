@@ -712,6 +712,25 @@ def _anchor_payload(internal_patterns: list[str], **anchor_kwargs):
     )
 
 
+@pytest.mark.parametrize("peer_host", [None, ""])
+def test_build_opa_input_makes_a_missing_or_empty_peer_host_the_unknown_destination(peer_host):
+    # Review round 6, finding 6: the shared builder, not decide's patch after it, makes an
+    # outbound call with no host the unknown external destination, for every caller.
+    payload = _anchor_payload(["*"], peer_host=peer_host, url_scheme="https", self_id="agent-a")
+    flow = _only_flow(payload)
+    assert flow["data_destinations"] == [
+        {
+            "data_destination_name": "",
+            "data_destination_categories": ["external"],
+            "data_destination_trust_level": "UNTRUSTED_EXTERNAL",
+            "data_destination_trust_level_category": "UNTRUSTED",
+            "data_destination_types": ["unknown"],
+        }
+    ]
+    assert flow["event_type"] == "external_sharing"
+    _opa_input_validator().validate(payload)
+
+
 def test_build_opa_input_destination_matching_whitelist_is_internal():
     payload = _anchor_payload(["*.corp.internal"], peer_host="svc.corp.internal", url_scheme="https", url_path="/x")
     assert _only_flow(payload)["data_destinations"] == [
