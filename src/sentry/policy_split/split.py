@@ -14,7 +14,7 @@ from typing import Any, TypeVar
 
 from langchain_core.messages import BaseMessage
 
-from sentry.llm import LLMSettings, build_llm, call_with_retry, load_llm_settings
+from sentry.llm import LLMSettings, build_llm, call_with_retry, load_llm_settings, raise_sanitized
 
 from .dg_catalogue import shipped_catalogue
 from .dg_rules import ORGANISATION, Scope, errors_of, numbered, template
@@ -40,11 +40,21 @@ def _split_call(
     messages: list[BaseMessage], schema: type[_Answer] = Draft, *, settings: LLMSettings | None = None
 ) -> _Answer:
     """THE split's LLM seam: the split's pass (``Draft``), each quote's retry (``Quote``) and each data
-    sentence's retry (``DataRetry``), with the settings the entry point resolved."""
+    sentence's retry (``DataRetry``), with the settings the entry point resolved.
+
+    Every failure is raised sanitised (:func:`sentry.llm.raise_sanitized`), as the rules
+    builder's and the digester's are: ``LLMAccessError`` (unreachable after the retries: a
+    timeout, a 5xx, a 408 or 429), ``LLMCredentialsError`` (401 or 403) or
+    ``UnparseableLLMResponseError`` (anything else, an answer that does not validate
+    included). Their messages never carry the endpoint, the key or what the LLM answered;
+    the raw error is on ``__cause__``, for internal logs only."""
     settings = _resolved(settings)
-    runnable = build_llm(settings).with_structured_output(schema)
-    result = call_with_retry(runnable, messages, settings=settings)
-    return result if isinstance(result, schema) else schema.model_validate(result)
+    try:
+        runnable = build_llm(settings).with_structured_output(schema)
+        result = call_with_retry(runnable, messages, settings=settings)
+        return result if isinstance(result, schema) else schema.model_validate(result)
+    except Exception as err:  # noqa: BLE001 - raw openai/httpx errors carry the URL and the body
+        raise_sanitized(err)
 
 
 def split(

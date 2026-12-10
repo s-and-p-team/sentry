@@ -301,6 +301,11 @@ mine = split(agent_text, own_operations, {"support-bot": agents["support-bot"]},
   `vocabulary=fetch_dg_vocabulary(schema_source, entities_source)` (a path or a URL each) or
   `catalogue=fetch_dg_catalogue(base_url)`. Each raises (`DgVocabularyUnavailable`,
   `DgCatalogueUnavailable`) rather than return a partial answer, and the split does not run.
+- **Its LLM errors are sanitised**, as the rules builder's and the digester's are
+  (`raise_sanitized`): `LLMAccessError` (unreachable after the retries: a timeout, a 5xx,
+  a 408 or 429), `LLMCredentialsError` (401 or 403) or `UnparseableLLMResponseError`
+  (anything else, an answer that does not validate included). No message carries the
+  endpoint, the key or the body; the raw error is on `__cause__`.
 - **An empty policy** is no rules, with no LLM call.
 
 The split's data rules and unclear sentences are a write's `rules` and `unclear`:

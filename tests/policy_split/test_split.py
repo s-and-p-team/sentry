@@ -8,6 +8,7 @@ retry, chosen quotes (``Quote``). ``test_split_the_story_policy`` calls the real
 
 from __future__ import annotations
 
+import importlib
 import json
 from pathlib import Path
 from unittest.mock import patch
@@ -441,3 +442,82 @@ def test_split_runs_checked_so_a_rule_naming_what_does_not_exist_is_unmatched():
     assert [r.text for r in out.role_rules] == ["Only testers close an issue."]
     assert out.unmatched == ["Only admins delete.", "Bots never merge.", "QA is for testers."]
     assert checked(out, OPS, AGENTS, ROLES) == out, "checked again changes nothing"
+
+
+# --- review round 11, finding 4: the split's LLM errors are sanitised ---------------------
+
+_LLM_URL = "http://llm.internal.example:8443/v1/chat/completions"
+_LLM_BODY = "upstream said: key sk-live-SECRET for tenant acme"
+
+
+def _raising(error: Exception):
+    class Runnable:
+        def invoke(self, messages):
+            raise error
+
+    class Client:
+        def with_structured_output(self, schema):
+            return Runnable()
+
+    return Client()
+
+
+def _status_error(cls, status: int):
+    import httpx
+
+    response = httpx.Response(status, request=httpx.Request("POST", _LLM_URL), text=_LLM_BODY)
+    return cls(f"Error code: {status} - {_LLM_BODY} at {_LLM_URL}", response=response, body={"error": _LLM_BODY})
+
+
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [(503, "LLMAccessError"), (500, "LLMAccessError"), (401, "LLMCredentialsError"), (403, "LLMCredentialsError")],
+)
+def test_the_splits_llm_errors_are_sanitised(monkeypatch, status, expected):
+    import openai
+
+    from sentry import llm
+
+    split_module = importlib.import_module("sentry.policy_split.split")
+
+    cls = {
+        503: openai.InternalServerError,
+        500: openai.InternalServerError,
+        401: openai.AuthenticationError,
+        403: openai.PermissionDeniedError,
+    }[status]
+    raw = _status_error(cls, status)
+    monkeypatch.setattr(split_module, "build_llm", lambda settings: _raising(raw))
+    settings = LLMSettings(
+        base_url=_LLM_URL, model="m", api_key="sk-live-SECRET", request_timeout=1,
+        max_retries=0, backoff_min=0.001, backoff_max=0.001,
+    )  # fmt: skip
+    with pytest.raises(llm.LLMError) as caught:
+        split(STORY, OPS, AGENTS, ROLES, CATALOGUE, VOCABULARY, settings=settings)
+    assert type(caught.value).__name__ == expected
+    text = str(caught.value)
+    assert "llm.internal.example" not in text and "SECRET" not in text and "acme" not in text
+    assert caught.value.__cause__ is raw  # the raw error, for internal logs only
+
+
+def test_an_answer_that_does_not_parse_is_an_unparseable_llm_error(monkeypatch):
+    from sentry import llm
+
+    split_module = importlib.import_module("sentry.policy_split.split")
+
+    class Runnable:
+        def invoke(self, messages):
+            return {"role_rules": "not a list", "secret": _LLM_BODY}
+
+    class Client:
+        def with_structured_output(self, schema):
+            return Runnable()
+
+    monkeypatch.setattr(split_module, "build_llm", lambda settings: Client())
+    settings = LLMSettings(
+        base_url=_LLM_URL, model="m", api_key="k", request_timeout=1, max_retries=0, backoff_min=0.001,
+        backoff_max=0.001,
+    )  # fmt: skip
+    with pytest.raises(llm.UnparseableLLMResponseError) as caught:
+        split(STORY, OPS, AGENTS, ROLES, CATALOGUE, VOCABULARY, settings=settings)
+    assert "acme" not in str(caught.value)
