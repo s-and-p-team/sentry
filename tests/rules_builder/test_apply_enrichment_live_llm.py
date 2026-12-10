@@ -63,8 +63,8 @@ def test_enrichment_produces_verbatim_substring_quotes_for_the_conflicting_pair(
     c = next(c for c in report.conflicts if (c.role.id, c.scope.id) == ("r-tester", "s-iss"))
     assert c.kind in (ConflictKind.DIRECT, ConflictKind.COARSE_SCOPE)
     # Substring-validity: whatever quotes the model returned must be verbatim substrings, and when
-    # it did return quotes the engine must have marked them verified.
+    # it quoted both sides the engine must have marked them verified (one side alone is not
+    # verified: review round 8, finding 6).
     for quote in c.granting_quotes + c.prohibiting_quotes:
         assert _verify_quote(quote, policy), f"quote not a verbatim substring: {quote!r}"
-    if c.granting_quotes or c.prohibiting_quotes:
-        assert c.quotes_verified is True
+    assert c.quotes_verified is bool(c.granting_quotes and c.prohibiting_quotes)

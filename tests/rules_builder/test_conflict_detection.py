@@ -212,3 +212,57 @@ def test_the_focal_text_survives_a_copy_and_a_pickle():
     focal = _scope_focal(Scope(id="s", name="issues:write"))
     for again in (copy.deepcopy(focal), pickle.loads(pickle.dumps(focal))):
         assert again == focal and (again.axis, again.name) == ("scope", "issues:write")
+
+
+# --- quotes are verified only with both sides quoted (review round 8, finding 6) -------------
+
+_GRANT = "Developers may read issues."
+_DENY = "Developers must not modify issues."
+_POLICY = f"{_GRANT}\n{_DENY}"
+
+
+def _enriched(granting, prohibiting):
+    from unittest.mock import patch
+
+    from sentry.models import PolicyRule, Role, RuleEffect, Scope
+    from sentry.rules_builder.conflict_detection import detect_conflicts
+    from sentry.rules_builder.conflict_enrichment import enrich_report
+    from sentry.rules_builder.diagnostic import ExplainResult
+    from sentry.rules_builder.diagnostic_models import ConflictKind
+
+    role = Role(id="r-dev", name="developer", composite=False, childRoles=[])
+    scope = Scope(id="s-iss", name="issues")
+    rules = [
+        PolicyRule(role=role, scope=scope, effect=RuleEffect.ALLOW),
+        PolicyRule(role=role, scope=scope, effect=RuleEffect.DENY),
+    ]
+    report = detect_conflicts(rules)
+    explained = ExplainResult(
+        kind=ConflictKind.DIRECT, granting_quotes=granting, prohibiting_quotes=prohibiting, explanation="the model's"
+    )
+    with patch("sentry.rules_builder.conflict_enrichment._explain_pair", return_value=explained):
+        (conflict,) = enrich_report(report, rules, _POLICY, settings=object()).conflicts
+    return report.conflicts[0], conflict
+
+
+def test_enrichment_verifies_quotes_only_with_a_granting_and_a_prohibiting_one():
+    """quotes_verified was True with only one side quoted, and the model's explanation then
+    replaced the structural one. A conflict is two sides: both must be quoted, each verbatim."""
+    for granting, prohibiting in (([_GRANT], []), ([], [_DENY]), ([_GRANT], ["   "]), ([], [])):
+        structural, conflict = _enriched(granting, prohibiting)
+        assert conflict.quotes_verified is False, (granting, prohibiting)
+        assert conflict.explanation == structural.explanation
+    _, conflict = _enriched([_GRANT], [_DENY])
+    assert conflict.quotes_verified is True and conflict.explanation == "the model's"
+    _, conflict = _enriched([_GRANT], ["Developers may delete issues."])
+    assert conflict.quotes_verified is False
+
+
+def test_quotes_verified_needs_both_sides():
+    from sentry.rules_builder.diagnostic import quotes_verified
+
+    assert quotes_verified([_GRANT], [_DENY], _POLICY)
+    assert not quotes_verified([_GRANT], [], _POLICY)
+    assert not quotes_verified([], [_DENY], _POLICY)
+    assert not quotes_verified([], [], _POLICY)
+    assert not quotes_verified([_GRANT, ""], [_DENY], _POLICY)

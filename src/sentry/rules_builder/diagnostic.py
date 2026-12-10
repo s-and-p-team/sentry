@@ -170,6 +170,20 @@ def _verify_quote(quote: str, policy_text: str) -> bool:
     return _normalize_ws(quote) in _normalize_ws(policy_text)
 
 
+def quotes_verified(granting: list[str], prohibiting: list[str], policy_text: str) -> bool:
+    """Whether a conflict's quotes are verified: at least one granting AND at least one
+    prohibiting quote, each non-empty and a verbatim substring of ``policy_text``
+    (:func:`_verify_quote`). A conflict is two sides; one side quoted is no evidence of the
+    collision, so it is unverified (it was verified with either side alone). A blank or
+    whitespace-only quote never verifies (``_verify_quote("", ...)`` is trivially true).
+    Read by the diagnostic's explain node and by :func:`~sentry.rules_builder.conflict_enrichment.enrich_report`."""
+    return (
+        bool(granting)
+        and bool(prohibiting)
+        and all(q.strip() and _verify_quote(q, policy_text) for q in granting + prohibiting)
+    )
+
+
 # --------------------------------------------------------------------------- #
 # Forked nodes (record-not-raise audit; terminal explain; input-seeding START).#
 # --------------------------------------------------------------------------- #
@@ -244,7 +258,7 @@ def _explain(
     Inputs to each call = candidate ``policy_text`` + the one (role, scope) pair + the auditor's
     ``description`` as a HINT ONLY (never the proposer's reasoning). Classifies ``kind``, extracts
     verbatim ``granting_quotes`` / ``prohibiting_quotes``, and validates each with
-    :func:`_verify_quote`. On ANY quote failure (or no quotes at all) the conflict is KEPT with
+    :func:`_verify_quote`. On ANY quote failure (or a side with no quote) the conflict is KEPT with
     ``quotes_verified=False`` and the explanation falls back to the auditor ``description``.
 
     Name->id join + run-direction tagging (D12): the focal side is ``focal_obj`` (tagged with
@@ -290,12 +304,7 @@ def _explain(
         )
         granting = list(result.granting_quotes)
         prohibiting = list(result.prohibiting_quotes)
-        # Verified only when there is at least one non-empty quote AND every quote is a verbatim
-        # substring. A blank/whitespace-only quote must NOT verify (``_verify_quote("", ...)`` is
-        # trivially true), so guard it with ``q.strip()`` before the substring check.
-        verified = bool(granting or prohibiting) and all(
-            q.strip() and _verify_quote(q, policy_text) for q in granting + prohibiting
-        )
+        verified = quotes_verified(granting, prohibiting, policy_text)
         explanation = result.explanation if verified else contradiction.description
         out.append(
             Conflict(

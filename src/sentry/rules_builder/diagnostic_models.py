@@ -80,7 +80,8 @@ class Conflict(BaseModel):
     """One genuine, auditor-confirmed grant/prohibit contradiction for a single (role, scope)
     pair. ``focal`` records which side drove the run; ``role`` / ``scope`` are the two colliding
     entities regardless of direction. Quotes are verbatim substrings of the candidate policy text
-    (D5); when substring validation fails, the conflict is kept, ``quotes_verified`` is ``False``,
+    (D5); ``quotes_verified`` needs both a granting and a prohibiting quote, each verified. When
+    a side has none or substring validation fails, the conflict is kept, ``quotes_verified`` is ``False``,
     and the explanation falls back to the auditor description."""
 
     model_config = ConfigDict(extra="ignore")

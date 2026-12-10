@@ -333,3 +333,36 @@ def test_verify_quote_rejects_non_substring():
 def test_verify_quote_is_case_sensitive():
     # No case-folding: a wrong-case near-quote must FAIL (it is not findable as written).
     assert not _verify_quote("developers may read issues.", "Developers may read issues.")
+
+
+# --------------------------------------------------------------------------- #
+# 8 — one side quoted is unverified (review round 8, finding 6).               #
+# --------------------------------------------------------------------------- #
+def test_one_side_quoted_is_unverified_and_falls_back():
+    role = _role("r-dev", "developer")
+    issues = _scope("s-iss", "issues")
+    policy = "Developers may read issues.\nDevelopers must not modify issues."
+    audit_desc = "direct conflict on issues"
+
+    for granting, prohibiting in ((["Developers may read issues."], []), ([], ["Developers must not modify issues."])):
+        with ExitStack() as stack:
+            _patch_calls(
+                stack,
+                [
+                    RoleSelection(granted_scope_names=["issues"], denied_scope_names=["issues"], reasoning="r"),
+                    AuditVerdict(
+                        approved=False,
+                        contradictions=[Contradiction(candidate_name="issues", description=audit_desc)],
+                    ),
+                    ExplainResult(
+                        kind=ConflictKind.DIRECT,
+                        granting_quotes=granting,
+                        prohibiting_quotes=prohibiting,
+                        explanation="a model explanation that must not survive",
+                    ),
+                ],
+            )
+            result = run_role_diagnostic(policy, role, [issues])
+        c = result.conflicts[0]
+        assert c.quotes_verified is False, (granting, prohibiting)
+        assert c.explanation == audit_desc

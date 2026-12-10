@@ -20,7 +20,7 @@ the earlier settled design Q15/Q16, which had decided the on-``/apply`` report w
 from sentry.llm import LLMSettings, load_llm_settings
 from sentry.models import PolicyRule
 
-from .diagnostic import ExplainResult, _verify_quote
+from .diagnostic import ExplainResult, quotes_verified
 from .diagnostic_models import Conflict, ConflictReport
 from .graph import _role_focal, _scope_focal, _structured_call
 from .prompts import build_explain_messages
@@ -52,11 +52,13 @@ def enrich_report(
     (with descriptions) for each colliding ``(role.id, scope.id)`` pair; ``policy_text`` is the
     candidate prose each quote is validated against with the engine's own :func:`_verify_quote`
     (whitespace-normalized substring). Each conflict is explained exactly once (no full re-survey,
-    never abort on the first). Quotes are verified only when there is at least one quote AND every
-    quote is a verbatim substring; otherwise the conflict is kept with ``quotes_verified=False`` and
-    the explanation falls back to the structural synthesized description. ``status`` is unchanged
-    (the conflict set is neither grown nor shrunk — enrichment never reconciles). ``settings`` are
-    the LLM settings of every explain call; with none given, they are read once from ``LLM_*``."""
+    never abort on the first). Quotes are verified only when there is at least one granting AND at
+    least one prohibiting quote, and every quote is a verbatim substring
+    (:func:`~sentry.rules_builder.diagnostic.quotes_verified`); otherwise the conflict is kept
+    with ``quotes_verified=False`` and the explanation falls back to the structural synthesized
+    description. ``status`` is unchanged (the conflict set is neither grown nor shrunk —
+    enrichment never reconciles). ``settings`` are the LLM settings of every explain call; with
+    none given, they are read once from ``LLM_*``."""
     if settings is None and report.conflicts:
         settings = load_llm_settings()
     typed = {(r.role.id, r.scope.id): (r.role, r.scope) for r in rules}
@@ -66,9 +68,7 @@ def enrich_report(
         result = _explain_pair(policy_text, role, scope, c.explanation, settings=settings)
         granting = list(result.granting_quotes)
         prohibiting = list(result.prohibiting_quotes)
-        verified = bool(granting or prohibiting) and all(
-            q.strip() and _verify_quote(q, policy_text) for q in granting + prohibiting
-        )
+        verified = quotes_verified(granting, prohibiting, policy_text)
         enriched.append(
             c.model_copy(
                 update={
