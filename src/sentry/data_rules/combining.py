@@ -37,7 +37,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from sentry.severity import enforcement_rank, risk_level_rank
+from sentry.severity import enforcement_rank, risk_level_rank, stated_risk_level
 
 __all__ = ["combine"]
 
@@ -62,7 +62,10 @@ def combine(
     Returns a dict with the same field set as ``$defs/ruleDecision``
     (``risk_level``, ``enforcement_type``, ``allowed_actions``,
     ``explanation``, ``confidence``) plus ``triggered_rules`` (every firing
-    rule's id, sorted) and ``rule_combining_mode`` (echoing *mode*).
+    rule's id, sorted) and ``rule_combining_mode`` (echoing *mode*). A decision
+    that states no risk level (missing, ``""``, null) is read as
+    :data:`~sentry.severity.MISSING_RISK_LEVEL` (``critical``), in both modes,
+    as the compiled Rego states it.
 
     Raises ``ValueError`` for an empty *firing_decisions* (nothing to
     combine) or an unrecognized *mode* — both are caller bugs, not data the
@@ -74,6 +77,12 @@ def combine(
         raise ValueError("cannot combine an empty firing_decisions list")
 
     triggered_rules = sorted(rule_id for rule_id, _decision in firing_decisions)
+    # Each decision as the compiled policy states it: a risk level it does not state is
+    # MISSING_RISK_LEVEL (critical), in both modes, as rego._stated_decision emits it.
+    firing_decisions = [
+        (rule_id, {**decision, "risk_level": stated_risk_level(decision.get("risk_level"))})
+        for rule_id, decision in firing_decisions
+    ]
 
     if mode == "first_fires":
         _rule_id, winner = firing_decisions[0]

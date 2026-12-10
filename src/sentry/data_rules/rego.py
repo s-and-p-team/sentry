@@ -63,6 +63,7 @@ from sentry.severity import (
     RISK_LEVEL_ORDER,
     UNKNOWN_ENFORCEMENT_RANK,
     UNKNOWN_RISK_LEVEL_RANK,
+    stated_risk_level,
 )
 
 __all__ = ["FALLBACK_RULE_ID", "compile_policy"]
@@ -629,6 +630,18 @@ def _fallback_decision(policy: dict[str, Any], *, mode: str) -> dict[str, Any]:
     }
 
 
+def _stated_decision(decision: Any) -> Any:
+    """*decision* (a rule's ``rule_decision``) as the compiled policy states it: with
+    :data:`sentry.severity.MISSING_RISK_LEVEL` for a risk level it does not state (missing,
+    ``""``, null; :func:`sentry.severity.stated_risk_level`), in both modes. A decision with
+    no level was emitted with none under ``first_fires`` (``""`` as it was), which OPA's client
+    refuses: a block was undecided. Unchanged when it states one (every shipped rule)."""
+    if not isinstance(decision, dict):
+        return decision
+    level = stated_risk_level(decision.get("risk_level"))
+    return decision if level == decision.get("risk_level") else {**decision, "risk_level": level}
+
+
 def _combining_block(policy: dict[str, Any]) -> str:
     """The ``default policy_decision`` fallback plus the per-rule-id lookup
     tables and the ``policy_decision`` rule that combines whichever rules
@@ -643,7 +656,9 @@ def _combining_block(policy: dict[str, Any]) -> str:
     # rule_id -> rule_decision, so the combining rule can look up each
     # firing rule's decision by id without re-deriving it from the rule
     # list at runtime.
-    decisions_by_id = ", ".join(f"{_lit(rule['rule_id'])}: {_lit(rule['rule_decision'])}" for rule in rules)
+    decisions_by_id = ", ".join(
+        f"{_lit(rule['rule_id'])}: {_lit(_stated_decision(rule['rule_decision']))}" for rule in rules
+    )
     # rule_id -> its position in catalog order, for first_fires' "earliest
     # in catalog order" tie-break.
     order_by_id = ", ".join(f"{_lit(rule['rule_id'])}: {index}" for index, rule in enumerate(rules))

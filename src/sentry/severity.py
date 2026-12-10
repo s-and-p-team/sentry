@@ -84,12 +84,26 @@ def enforcement_rank(value: object) -> float:
     return UNKNOWN_ENFORCEMENT_RANK if rank is None else rank
 
 
+def stated_risk_level(value: object) -> object:
+    """*value* as a decision states it: :data:`MISSING_RISK_LEVEL` for no level (missing,
+    ``None``, ``""`` or not a string), else *value*, a level :data:`RISK_LEVEL_ORDER` may
+    not rank (:func:`risk_level_rank` ranks that one). The compiled Rego states the same
+    (:mod:`sentry.data_rules.rego`), and so does its oracle."""
+    return value if isinstance(value, str) and value else MISSING_RISK_LEVEL
+
+
 def risk_level_rank(value: object) -> float:
     """*value*'s rank on :data:`RISK_LEVEL_ORDER` (lower is more severe), failing closed: a
     risk level the order does not rank (or not a string) is as severe as ``critical``,
     :data:`UNKNOWN_RISK_LEVEL_RANK`."""
     rank = RISK_LEVEL_RANK.get(value) if isinstance(value, str) else None
     return UNKNOWN_RISK_LEVEL_RANK if rank is None else rank
+
+
+#: The risk level a compiled decision states for a rule whose decision states none (missing,
+#: ``""``, null or not a string): the most severe, as :func:`risk_level_rank` ranks such a
+#: level, so the decision fails closed and OPA's answer always has a level its client takes.
+MISSING_RISK_LEVEL = "critical"
 
 
 _RANKS: dict[tuple[str, ...], dict[str, int]] = {
@@ -109,6 +123,7 @@ def rank_map(order: tuple[str, ...]) -> dict[str, int]:
 __all__ = [
     "ENFORCEMENT_ORDER",
     "ENFORCEMENT_RANK",
+    "MISSING_RISK_LEVEL",
     "PERMISSIVE_ENFORCEMENT",
     "RESTRICTIVE_ENFORCEMENT",
     "RISK_LEVEL_ORDER",
@@ -118,4 +133,5 @@ __all__ = [
     "enforcement_rank",
     "rank_map",
     "risk_level_rank",
+    "stated_risk_level",
 ]

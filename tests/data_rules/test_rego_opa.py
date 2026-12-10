@@ -628,7 +628,8 @@ def test_most_restrictive_decides_a_firing_rule_with_no_risk_level_as_the_oracle
     expected = combining.combine([("A", rules[0]["rule_decision"])], mode="most_restrictive")
     assert raw["triggered_rules"] == ["A"]
     assert (raw["enforcement_type"], raw["risk_level"]) == (expected["enforcement_type"], expected["risk_level"])
-    assert raw["enforcement_type"] == "block" and raw["risk_level"] is None
+    # Stated as critical since review round 7, finding 1 (it was null: OPA's client refused it).
+    assert raw["enforcement_type"] == "block" and raw["risk_level"] == "critical"
 
 
 # --- an unknown or missing risk level is as severe as critical (review round 7, finding 6) -----
@@ -649,7 +650,8 @@ def test_most_restrictive_ranks_an_unknown_risk_level_as_critical_as_the_oracle(
             decision["risk_level"] = risk_level
         return _rule(rule_id, event_type="x", rule_decision=decision)
 
-    unknown_level = None if unknown == "missing" else unknown
+    # No level (missing, null, "") is stated as critical (finding 1); an unknown one as given.
+    unknown_level = unknown if unknown == "severe" else "critical"
     for known in RISK_LEVEL_ORDER:
         for known_id, unknown_id in (("A", "B"), ("B", "A")):
             rules = [rule(known_id, known), rule(unknown_id, unknown)]
@@ -659,3 +661,57 @@ def test_most_restrictive_ranks_an_unknown_risk_level_as_critical_as_the_oracle(
             expected = combining.combine([(r["rule_id"], r["rule_decision"]) for r in rules], mode="most_restrictive")
             assert raw["risk_level"] == expected["risk_level"], (known, known_id)
             assert raw["risk_level"] == (known if known == "critical" else unknown_level), known
+
+
+# --- a decision always states a risk level OPA's client takes (review round 7, finding 1) ------
+
+
+@pytest.mark.parametrize("stated", ["missing", "", None], ids=["missing", "empty", "null"])
+@pytest.mark.parametrize("mode", ["first_fires", "most_restrictive"])
+def test_a_catalogue_rule_with_no_risk_level_gives_a_parseable_decision(opa, mode, stated):
+    """Under first_fires the decision was the rule's verbatim: no risk_level (or "", which the
+    schema's enum allows), and OPA's client refused the answer, so a block was undecided.
+    The compiled decision states MISSING_RISK_LEVEL (critical), as the oracle does."""
+    from sentry.data_rules import combining
+
+    decision = {"enforcement_type": "block", "explanation": "A", "allowed_actions": [], "confidence": 0.5}
+    if stated != "missing":
+        decision["risk_level"] = stated
+    rules = [_rule("A", event_type="x", rule_decision=decision)]
+    put = opa.put_policy(compile_policy(_policy(rules, rule_combining_mode=mode), validate=False))
+    assert put.status_code == 200, put.text
+    answer = opa.decide({"flows": {"request": {"event_type": "x"}}})
+    expected = combining.combine([("A", decision)], mode=mode)
+    assert (answer.enforcement_type, answer.risk_level) == ("block", "critical")
+    assert answer.risk_level == expected["risk_level"]
+
+
+@pytest.mark.parametrize("stated", ["missing", "", None], ids=["missing", "empty", "null"])
+def test_a_written_block_with_no_risk_level_blocks(opa, stated):
+    """A written rule's risk level "" was kept by check_write, compiled and emitted, and OPA's
+    client refused the decision: decide() answered undecided for a block. check_write now
+    states the template's level, high."""
+    from sentry.data_rules import written
+
+    text = "Never send PII anywhere."
+    decision = {"enforcement_type": "block", "explanation": text, "confidence": 1.0}
+    if stated != "missing":
+        decision["risk_level"] = stated
+    rule = {
+        "rule_id": "R1",
+        "source_text": text,
+        "data_items": [{"regulatory_tags": ["PII"]}],
+        "rule_decision": decision,
+    }
+    body = {
+        "policy": {"name": "Security policy", "version": "v1"},
+        "scope": {"kind": "organisation"},
+        "writer": "test",
+        "rules": [rule],
+        "unclear": [],
+    }
+    policy = written.compose_policy(written.check_write(body, scope_kind="organisation"), [])
+    put = opa.put_policy(policy.rego)
+    assert put.status_code == 200, put.text
+    answer = opa.decide({"flows": {"request": {"data_items": [{"regulatory_tags": ["PII"]}]}}})
+    assert (answer.enforcement_type, answer.risk_level, answer.triggered_rules) == ("block", "high", ["org/R1"])

@@ -34,6 +34,7 @@ import jsonschema
 from sentry.data_rules import catalog
 from sentry.data_rules.opa import _MAX_IDENTIFIER
 from sentry.data_rules.rego import compile_policy, empty_condition_lists
+from sentry.severity import RISK_LEVEL_ORDER
 
 log = logging.getLogger(__name__)
 
@@ -41,6 +42,7 @@ __all__ = [
     "ORGANISATION",
     "AGENT",
     "ENFORCEMENT_TYPES",
+    "DEFAULT_RISK_LEVEL",
     "MAX_AGENT_NAME",
     "MAX_RULE_ID",
     "RULE_FIELDS",
@@ -64,6 +66,10 @@ AGENT = "agent"
 # What a rule from text may ask for; the four after block are refused by the caller
 # in the first version, which names them (contract section 4).
 ENFORCEMENT_TYPES = ("block", "mask", "redact", "require_approval", "escalate")
+# A written rule's risk level when it states none (missing, null or ""): the split's
+# template's (sentry.policy_split.dg_rules.RISK_LEVEL). A level it states is one of the
+# schema's riskLevelValues (RISK_LEVEL_ORDER: every one but "").
+DEFAULT_RISK_LEVEL = "high"
 
 # A rule's key, ``org/<rule_id>`` or ``agent/<agent>/<rule_id>``, comes back from OPA as a
 # triggered rule, which the OPA client takes only up to _MAX_IDENTIFIER (256) characters
@@ -143,9 +149,8 @@ class Write:
             )
             keyed["rule_decision"]["explanation"] = rule["source_text"]
             keyed["rule_decision"].setdefault("confidence", 1.0)
-            keyed["rule_decision"].setdefault(
-                "risk_level", "high" if keyed["rule_decision"]["enforcement_type"] == "block" else "medium"
-            )
+            # check_write states it (DEFAULT_RISK_LEVEL when the rule did not).
+            keyed["rule_decision"].setdefault("risk_level", DEFAULT_RISK_LEVEL)
             keyed["rule_decision"].setdefault("allowed_actions", [])
             if self.scope_kind == AGENT:
                 keyed["processing_agents"] = [{"agent_name": self.agent_name}]
@@ -223,7 +228,23 @@ def _check_rule(rule: Any, i: int, write_scope: tuple[str, str]) -> list[str]:
     decision = rule.get("rule_decision")
     if not isinstance(decision, dict) or decision.get("enforcement_type") not in ENFORCEMENT_TYPES:
         errors.append(f"{where}: rule_decision.enforcement_type is one of {', '.join(ENFORCEMENT_TYPES)}")
+    if isinstance(decision, dict) and decision.get("risk_level") not in (None, "", *RISK_LEVEL_ORDER):
+        errors.append(
+            f"{where}: rule_decision.risk_level is one of {', '.join(RISK_LEVEL_ORDER)}, or none "
+            f"({DEFAULT_RISK_LEVEL}), not {_clip(decision['risk_level'], 64)!r}"
+        )
     return errors
+
+
+def _with_risk_level(rules: list[Any]) -> list[Any]:
+    """A copy of checked *rules*, each decision with its risk level: :data:`DEFAULT_RISK_LEVEL`
+    when it states none (missing, null or ``""``). ``""`` was kept, compiled and emitted, and
+    OPA's client refuses a decision with an empty level: a block was undecided."""
+    out = copy.deepcopy(rules)
+    for rule in out:
+        if rule["rule_decision"].get("risk_level") in (None, ""):
+            rule["rule_decision"]["risk_level"] = DEFAULT_RISK_LEVEL
+    return out
 
 
 def check_scope(scope_kind: Any, agent_name: Any = "") -> None:
@@ -242,7 +263,9 @@ def check_scope(scope_kind: Any, agent_name: Any = "") -> None:
 def check_write(body: Any, *, scope_kind: str, agent_name: str = "") -> Write:
     """*body* as a :class:`Write` for the scope its path names, or
     :class:`WriteRefused` with every reason. Does not compile. The scope is
-    :func:`check_scope`'s: the organisation, or one agent."""
+    :func:`check_scope`'s: the organisation, or one agent. A rule's risk level is one of
+    the schema's (refused otherwise), or, when it states none (missing, null or ``""``),
+    :data:`DEFAULT_RISK_LEVEL`, which the write keeps."""
     if scope_kind == AGENT and not (isinstance(agent_name, str) and _AGENT_NAME.fullmatch(agent_name)):
         raise WriteRefused(
             [f"agent name {agent_name!r} is not a name (1 to {MAX_AGENT_NAME} letters, digits, '.', '_' or '-')"]
@@ -286,7 +309,7 @@ def check_write(body: Any, *, scope_kind: str, agent_name: str = "") -> Write:
         errors.append(f"rule_id given twice: {', '.join(dupes)}")
     if errors:
         raise WriteRefused(errors)
-    return Write(scope_kind, agent_name, dict(policy), body["writer"], copy.deepcopy(rules), list(unclear))
+    return Write(scope_kind, agent_name, dict(policy), body["writer"], _with_risk_level(rules), list(unclear))
 
 
 def read_stored(

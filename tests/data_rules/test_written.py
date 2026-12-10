@@ -75,12 +75,12 @@ def test_compose_defaults_a_written_rules_metadata_and_names_the_policy_version(
     assert rule["rule_decision"]["risk_level"] == "high"
     assert rule["rule_decision"]["allowed_actions"] == []
     assert policy["version"] == "Security policy@v1"
-    # A mask is not a block: medium.
+    # A mask too: the template's level (review round 7, finding 1; it was medium).
     masked = written.check_write(
         _write(_rule(rule_decision={"enforcement_type": "mask", "explanation": "x", "confidence": 1})),
         scope_kind="organisation",
     )
-    assert written.compose(masked, [])["rules"][0]["rule_decision"]["risk_level"] == "medium"
+    assert written.compose(masked, [])["rules"][0]["rule_decision"]["risk_level"] == "high"
 
 
 def test_compose_orders_agents_by_name_after_the_organisations_rules():
@@ -298,7 +298,9 @@ def test_the_empty_lists_a_written_rule_may_carry_are_still_taken():
     # what the split writes, and an unless of empty lists is no exception.
     rule = _rule(rule_categories=[], rule_sources=[], unless={"accessing_user_roles": []})
     rule["rule_decision"]["allowed_actions"] = []
-    assert written.check_write(_write(rule), scope_kind="organisation").rules == [rule]
+    kept = copy.deepcopy(rule)
+    kept["rule_decision"]["risk_level"] = written.DEFAULT_RISK_LEVEL
+    assert written.check_write(_write(rule), scope_kind="organisation").rules == [kept]
 
 
 def test_the_write_check_and_the_compiler_read_one_statement_of_the_empty_lists(monkeypatch):
@@ -320,6 +322,40 @@ def test_the_write_check_and_the_compiler_read_one_statement_of_the_empty_lists(
     with pytest.raises(ValueError, match="empty list at made_up"):
         rego.compile_policy({**catalog.load_rules_source(), "rules": [{**_rule(), "rule_id": "R1"}]}, validate=False)
     assert asked == ["rules[0]", ""]
+
+
+@pytest.mark.parametrize("stated", ["missing", None, ""], ids=["missing", "null", "empty"])
+def test_a_written_rule_that_states_no_risk_level_is_kept_with_the_templates(stated):
+    """Review round 7, finding 1: "" was kept, compiled and emitted, and OPA's client refuses a
+    decision with an empty risk level, so a block was undecided."""
+    decision = {"enforcement_type": "redact", "explanation": "x", "confidence": 1.0}
+    if stated != "missing":
+        decision["risk_level"] = stated
+    checked = written.check_write(_write(_rule(rule_decision=decision)), scope_kind="organisation")
+    assert written.DEFAULT_RISK_LEVEL == "high"
+    assert checked.rules[0]["rule_decision"]["risk_level"] == "high"
+    assert checked.stored_form()["rules"][0]["rule_decision"]["risk_level"] == "high"
+    assert written.compose(checked, [])["rules"][0]["rule_decision"]["risk_level"] == "high"
+
+
+@pytest.mark.parametrize("level", ["severe", "HIGH", " high", 3, ["high"], {"level": "high"}, True])
+def test_a_risk_level_outside_the_schemas_is_refused(level):
+    decision = {"enforcement_type": "block", "explanation": "x", "confidence": 1.0, "risk_level": level}
+    with pytest.raises(written.WriteRefused) as refused:
+        written.check_write(_write(_rule(rule_decision=decision)), scope_kind="organisation")
+    assert any(
+        e.startswith("rules[0]: rule_decision.risk_level is one of critical, high") for e in refused.value.errors
+    )
+
+
+def test_every_level_of_the_schema_is_taken():
+    from sentry import vocabulary
+
+    levels = [v for v in vocabulary.schema()["$defs"]["riskLevelValues"]["enum"] if v]
+    for level in levels:
+        decision = {"enforcement_type": "block", "explanation": "x", "confidence": 1.0, "risk_level": level}
+        checked = written.check_write(_write(_rule(rule_decision=decision)), scope_kind="organisation")
+        assert checked.rules[0]["rule_decision"]["risk_level"] == level
 
 
 def _old_compose(org, agents, source=None):

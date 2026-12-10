@@ -229,11 +229,25 @@ def test_most_restrictive_treats_a_none_risk_level_as_critical():
         "explanation": "recognized",
     }
     result = combine([("MISSING-1", missing), ("LOW-1", recognized)], mode="most_restrictive")
-    assert result["risk_level"] is None
+    # Stated as the compiled policy states it (review round 7, finding 1): critical.
+    assert result["risk_level"] == "critical"
     assert result["explanation"] == "missing; recognized"
-    critical = {**recognized, "risk_level": "critical", "explanation": "critical"}
-    result = combine([("A-MISSING", missing), ("Z-CRIT", critical)], mode="most_restrictive")
-    assert result["risk_level"] == "critical", "a known critical is kept on the tie"
+
+
+@pytest.mark.parametrize("mode", ["first_fires", "most_restrictive"])
+@pytest.mark.parametrize("stated", ["missing", None, ""], ids=["missing", "null", "empty"])
+def test_a_decision_that_states_no_risk_level_states_critical(mode, stated):
+    """Review round 7, finding 1: under first_fires the decision was the rule's verbatim, with
+    no risk level (or ""), which OPA's client refuses: a block was undecided. The compiled
+    policy states MISSING_RISK_LEVEL, in both modes, and so does the oracle."""
+    from sentry.severity import MISSING_RISK_LEVEL
+
+    decision = {"enforcement_type": "block", "explanation": "x", "confidence": 1.0}
+    if stated != "missing":
+        decision["risk_level"] = stated
+    assert MISSING_RISK_LEVEL == "critical"
+    assert combine([("R", decision)], mode=mode)["risk_level"] == "critical"
+    assert "risk_level" not in decision or decision["risk_level"] == stated, "the caller's decision is not changed"
 
 
 def test_most_restrictive_both_axes_unranked_breaks_tie_on_lowest_rule_id():

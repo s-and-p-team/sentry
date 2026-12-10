@@ -448,7 +448,11 @@ rego = compile_bundle()                      # the same, memoized; compile_bundl
   so no permissive rule beats it, in both. A risk level `RISK_LEVEL_ORDER` does not rank
   (unknown, empty, null or missing) fails closed the same way: as severe as `critical`,
   after it only on a tie (`sentry.severity.risk_level_rank`, `UNKNOWN_RISK_LEVEL_RANK`), in
-  both; it used to rank least severe, so any known level beat it.
+  both; it used to rank least severe, so any known level beat it. A rule whose decision
+  states no risk level (missing, null or `""`, which the schema allows) is compiled with
+  `critical` (`sentry.severity.MISSING_RISK_LEVEL`), in both modes and in the oracle, so
+  OPA's answer always carries a level its client takes (under `first_fires` it had none,
+  and a block was undecided).
 - `load_rules_source(path)` reads another catalogue file, memoized on the file's identity;
   a missing file raises `CatalogUnavailable` rather than fall back to the shipped one.
 
@@ -470,7 +474,10 @@ policy.sentences(["agent/support-bot/R1", "0000"])
   `transformations` only, `processing_agents` only from an agent's scope, an outcome in
   `ENFORCEMENT_TYPES`, unique rule ids, and a scope that is `organisation` (no agent name)
   or `agent` (with one; `check_scope`, what the Postgres table's CHECKs hold a row to, so
-  both stores refuse the same writes). It raises `WriteRefused` with every reason.
+  both stores refuse the same writes). A rule's `rule_decision.risk_level` is one of the
+  schema's levels (`critical` to `unknown`); one it does not state (missing, null or `""`)
+  is kept as `high` (`DEFAULT_RISK_LEVEL`, the split's template's; a non-block was `medium`
+  before), and any other is refused. It raises `WriteRefused` with every reason.
 - `compose` puts together the organisation's rules (the shipped catalogue's while none is
   written) and every agent's, keyed `org/<rule_id>` and `agent/<agent>/<rule_id>`. Each
   written rule's `rule_decision.explanation` is its sentence. `check_write` caps a rule id at

@@ -42,7 +42,7 @@ DESTINATION_FIELDS = written.DEST_FIELDS
 UNLESS_FIELDS = ("accessing_user_roles", "processing_agents")
 # The template's constants: what dg's catalogue rules carry and a written rule has no sentence for.
 RULE_CATEGORY = "data_exfiltration"
-RISK_LEVEL = "high"
+RISK_LEVEL = written.DEFAULT_RISK_LEVEL
 DOCUMENT_NAME = "Security policy"
 
 Scope = Mapping[str, Any]
