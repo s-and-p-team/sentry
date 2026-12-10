@@ -629,3 +629,33 @@ def test_most_restrictive_decides_a_firing_rule_with_no_risk_level_as_the_oracle
     assert raw["triggered_rules"] == ["A"]
     assert (raw["enforcement_type"], raw["risk_level"]) == (expected["enforcement_type"], expected["risk_level"])
     assert raw["enforcement_type"] == "block" and raw["risk_level"] is None
+
+
+# --- an unknown or missing risk level is as severe as critical (review round 7, finding 6) -----
+
+
+@pytest.mark.parametrize("unknown", ["severe", "", None, "missing"], ids=["severe", "empty", "null", "missing"])
+def test_most_restrictive_ranks_an_unknown_risk_level_as_critical_as_the_oracle(opa, unknown):
+    """Against every level of RISK_LEVEL_ORDER, on both sides of the id tie-break: OPA's risk
+    winner is the oracle's, and an unknown or missing level beats every known level but a
+    critical one, which it ties and loses to (it used to rank least severe: any known level,
+    none included, beat it)."""
+    from sentry.data_rules import combining
+    from sentry.severity import RISK_LEVEL_ORDER
+
+    def rule(rule_id, risk_level):
+        decision = {"enforcement_type": "warn", "explanation": rule_id, "allowed_actions": [], "confidence": 0.5}
+        if risk_level != "missing":
+            decision["risk_level"] = risk_level
+        return _rule(rule_id, event_type="x", rule_decision=decision)
+
+    unknown_level = None if unknown == "missing" else unknown
+    for known in RISK_LEVEL_ORDER:
+        for known_id, unknown_id in (("A", "B"), ("B", "A")):
+            rules = [rule(known_id, known), rule(unknown_id, unknown)]
+            put = opa.put_policy(compile_policy(_policy(rules), validate=False))
+            assert put.status_code == 200, put.text
+            raw = _raw_policy_decision(opa, {"flows": {"request": {"event_type": "x"}}})
+            expected = combining.combine([(r["rule_id"], r["rule_decision"]) for r in rules], mode="most_restrictive")
+            assert raw["risk_level"] == expected["risk_level"], (known, known_id)
+            assert raw["risk_level"] == (known if known == "critical" else unknown_level), known

@@ -198,10 +198,10 @@ def test_most_restrictive_across_three_rules_picks_the_most_severe_per_axis():
 # --- unranked values never crash the comparison ------------------------------
 
 
-def test_most_restrictive_treats_an_unranked_risk_level_as_least_severe():
+def test_most_restrictive_treats_an_unranked_risk_level_as_critical():
     """A risk_level not present in RISK_LEVEL_ORDER (e.g. a stray value from
-    a data bug) ranks after every recognized value — it does not raise and
-    does not win the risk_level axis against a recognized value."""
+    a data bug) fails closed: as severe as critical (review round 7, finding 6;
+    it ranked after every recognized value, so any known level beat it)."""
     unranked = {
         "risk_level": "not_a_real_level",
         "enforcement_type": "warn",
@@ -213,13 +213,13 @@ def test_most_restrictive_treats_an_unranked_risk_level_as_least_severe():
         "explanation": "recognized",
     }
     result = combine([("UNRANKED-1", unranked), ("LOW-1", recognized)], mode="most_restrictive")
-    assert result["risk_level"] == "low"
-    assert result["explanation"] == "recognized"
+    assert result["risk_level"] == "not_a_real_level"
+    assert result["explanation"] == "unranked; recognized"  # LOW-1 wins the enforcement tie on id
 
 
-def test_most_restrictive_treats_a_none_risk_level_as_least_severe():
+def test_most_restrictive_treats_a_none_risk_level_as_critical():
     """A rule_decision missing risk_level entirely (``.get`` returns
-    ``None``) ranks least severe too — exercised via the ``None`` case
+    ``None``) fails closed too — exercised via the ``None`` case
     specifically since it's the shape a genuinely incomplete rule_decision
     produces."""
     missing = {"enforcement_type": "warn", "explanation": "missing"}
@@ -229,8 +229,11 @@ def test_most_restrictive_treats_a_none_risk_level_as_least_severe():
         "explanation": "recognized",
     }
     result = combine([("MISSING-1", missing), ("LOW-1", recognized)], mode="most_restrictive")
-    assert result["risk_level"] == "low"
-    assert result["explanation"] == "recognized"
+    assert result["risk_level"] is None
+    assert result["explanation"] == "missing; recognized"
+    critical = {**recognized, "risk_level": "critical", "explanation": "critical"}
+    result = combine([("A-MISSING", missing), ("Z-CRIT", critical)], mode="most_restrictive")
+    assert result["risk_level"] == "critical", "a known critical is kept on the tie"
 
 
 def test_most_restrictive_both_axes_unranked_breaks_tie_on_lowest_rule_id():

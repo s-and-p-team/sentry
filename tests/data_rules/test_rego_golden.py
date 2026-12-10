@@ -6,7 +6,8 @@ changes: ``most_restrictive``'s explanation skips a winner with no explanation (
 round 3, as the Python oracle does), and an enforcement type ``ENFORCEMENT_ORDER`` does
 not rank (unknown, empty, null or missing) ranks as restrictive, before every permissive
 type (review round 5, ``_UNKNOWN_ENFORCEMENT``), a missing risk level or enforcement type
-read through ``object.get``. The shipped rules all have an explanation, a risk level and a
+read through ``object.get``, and an unknown or missing risk level ranks as severe as
+``critical`` (review round 7, ``_UNKNOWN_RISK_LEVEL``). The shipped rules all have an explanation, a risk level and a
 ranked type, so they decide as under dg's Rego, explanations included.
 
 This test detects **drift**, not correctness — it does not evaluate the

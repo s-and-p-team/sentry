@@ -15,7 +15,8 @@ Two modes, both drawn from ``schema/policy.schema.json``'s
   fires.
 - ``"most_restrictive"`` — combines per field rather than picking one winning
   rule: ``risk_level`` comes from whichever firing rule ranks most severe on
-  :data:`sentry.severity.RISK_LEVEL_ORDER`;
+  :data:`sentry.severity.RISK_LEVEL_ORDER`, an unknown or missing level ranking
+  as severe as ``critical`` (after it only on a tie);
   ``enforcement_type``, ``allowed_actions``, and ``confidence`` all come
   together from whichever firing rule ranks most severe on ``ENFORCEMENT_ORDER``
   (so those three stay one rule's consistent judgment), an unknown type ranking
@@ -36,7 +37,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from sentry.severity import RISK_LEVEL_ORDER, enforcement_rank, rank_map
+from sentry.severity import enforcement_rank, risk_level_rank
 
 __all__ = ["combine"]
 
@@ -98,10 +99,6 @@ def combine(
     }
 
 
-def _rank(order: tuple[str, ...], value: Any) -> int:
-    return rank_map(order).get(value, len(order))
-
-
 def _most_restrictive(
     firing_decisions: list[dict[str, Any]],
 ) -> tuple[dict[str, Any], dict[str, Any], str]:
@@ -109,10 +106,11 @@ def _most_restrictive(
     explanation.
 
     Each axis picks the firing decision ranking most severe on its own
-    order (:data:`RISK_LEVEL_ORDER` / ``ENFORCEMENT_ORDER``) independently —
+    order (:data:`~sentry.severity.RISK_LEVEL_ORDER` / ``ENFORCEMENT_ORDER``) independently —
     the two winners need not be the same rule. A risk level absent from its
-    order (including ``None``) ranks least severe, via :func:`_rank`'s
-    ``len(order)`` fallback; an enforcement type absent from its order
+    order (unknown, ``""``, ``None`` and missing) fails closed, as severe as
+    ``critical`` and after it only on a tie
+    (:func:`~sentry.severity.risk_level_rank`); an enforcement type absent from its order
     (including ``""``, ``None`` and missing) is restrictive, ranking just
     before the permissive ones (:func:`~sentry.severity.enforcement_rank`). Ties break on rule id, lowest first, for a
     deterministic pick rather than an arbitrary one — matching the Rego
@@ -127,7 +125,7 @@ def _most_restrictive(
     """
     ranked_by_risk = sorted(
         firing_decisions,
-        key=lambda item: (_rank(RISK_LEVEL_ORDER, item[1].get("risk_level")), item[0]),
+        key=lambda item: (risk_level_rank(item[1].get("risk_level")), item[0]),
     )
     ranked_by_enforcement = sorted(
         firing_decisions,

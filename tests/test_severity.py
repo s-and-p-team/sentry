@@ -75,10 +75,17 @@ def test_severity_max_and_the_oracle_rank_through_the_module_maps(monkeypatch):
         ranked.append(value)
         return real_rank(value)
 
+    levels = []
+    real_level = severity.risk_level_rank
+
+    def level_spy(value):
+        levels.append(value)
+        return real_level(value)
+
     monkeypatch.setattr(opa_input, "rank_map", spy)
-    monkeypatch.setattr(combining, "rank_map", spy)
     monkeypatch.setattr(opa_input, "enforcement_rank", rank_spy)
     monkeypatch.setattr(combining, "enforcement_rank", rank_spy)
+    monkeypatch.setattr(combining, "risk_level_rank", level_spy)
     assert opa_input.severity_max("low", "high", order=severity.RISK_LEVEL_ORDER) == "high"
     assert opa_input.severity_max("novel", None, order=severity.RISK_LEVEL_ORDER) == "novel"
     assert opa_input.severity_max("b", "a", order=("a", "b")) == "a"
@@ -92,10 +99,12 @@ def test_severity_max_and_the_oracle_rank_through_the_module_maps(monkeypatch):
     )
     assert decided["risk_level"] == "high" and decided["enforcement_type"] == "block"
     assert opa_input.stricter("block", "warn")
-    # The built-in orders rank through severity's maps; the enforcement order, in
-    # severity_max, the oracle and stricter alike, through the one enforcement_rank.
-    assert ("a", "b") in asked and severity.RISK_LEVEL_ORDER in asked
+    # An order of the caller's own ranks through rank_map; the enforcement order, in
+    # severity_max, the oracle and stricter alike, through the one enforcement_rank; the
+    # oracle's risk levels through risk_level_rank (review round 7, finding 6).
+    assert ("a", "b") in asked
     assert {"allow", "teleport", "warn", "block"} <= set(ranked)
+    assert {"low", "high"} <= set(levels)
 
 
 _ODD_VALUES = ["", "teleport", "BLOCK", None, 0, 1.5, True, ("block",), ["block"]]

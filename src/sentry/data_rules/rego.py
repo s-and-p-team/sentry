@@ -57,7 +57,13 @@ from typing import Any
 import jsonschema
 
 from sentry import vocabulary
-from sentry.severity import ENFORCEMENT_ORDER, PERMISSIVE_ENFORCEMENT, RISK_LEVEL_ORDER, UNKNOWN_ENFORCEMENT_RANK
+from sentry.severity import (
+    ENFORCEMENT_ORDER,
+    PERMISSIVE_ENFORCEMENT,
+    RISK_LEVEL_ORDER,
+    UNKNOWN_ENFORCEMENT_RANK,
+    UNKNOWN_RISK_LEVEL_RANK,
+)
 
 __all__ = ["FALLBACK_RULE_ID", "compile_policy"]
 
@@ -668,7 +674,9 @@ def _combining_block(policy: dict[str, Any]) -> str:
         )
     else:
         lines.append(
-            "_UNRANKED := 9999\n"
+            # An unknown or missing risk level is as severe as critical, after it only on a
+            # tie (sentry.severity.risk_level_rank): it fails closed, never least severe.
+            f"_UNKNOWN_RISK_LEVEL := {_lit(UNKNOWN_RISK_LEVEL_RANK)}\n"
             # An unknown enforcement type is restrictive: it ranks after every restrictive
             # type and before every permissive one (sentry.severity), never after allow.
             f"_UNKNOWN_ENFORCEMENT := {_lit(UNKNOWN_ENFORCEMENT_RANK)}\n"
@@ -677,7 +685,7 @@ def _combining_block(policy: dict[str, Any]) -> str:
             # directly in the negation it left the rank undefined, so the rule dropped out of
             # the axis (and one firing alone with no risk level gave no decision: the fallback).
             "_risk_rank(id) := _risk_level_rank[_rule_decisions[id].risk_level]\n"
-            "_risk_rank(id) := _UNRANKED if {\n"
+            "_risk_rank(id) := _UNKNOWN_RISK_LEVEL if {\n"
             '    not _risk_level_rank[object.get(_rule_decisions[id], "risk_level", null)]\n'
             "}\n"
             "\n"

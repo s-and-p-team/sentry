@@ -310,7 +310,7 @@ def test_most_restrictive_mode_emits_the_per_axis_rank_lookup():
     assert "_enforcement_rank" in rego
     assert "_risk_rank(id)" in rego
     assert "_enf_rank(id)" in rego
-    assert "_UNRANKED" in rego
+    assert "_UNKNOWN_RISK_LEVEL := 0.5" in rego and "_UNRANKED" not in rego
     assert '"rule_combining_mode": "most_restrictive"' in rego
 
 

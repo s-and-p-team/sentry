@@ -445,7 +445,10 @@ rego = compile_bundle()                      # the same, memoized; compile_bundl
   no explanation (missing, null or empty) adds nothing, in both. An enforcement type
   `ENFORCEMENT_ORDER` does not rank (unknown, empty, null or missing) is restrictive: it
   ranks after `escalate` and before `notify` (`sentry.severity.UNKNOWN_ENFORCEMENT_RANK`),
-  so no permissive rule beats it, in both.
+  so no permissive rule beats it, in both. A risk level `RISK_LEVEL_ORDER` does not rank
+  (unknown, empty, null or missing) fails closed the same way: as severe as `critical`,
+  after it only on a tie (`sentry.severity.risk_level_rank`, `UNKNOWN_RISK_LEVEL_RANK`), in
+  both; it used to rank least severe, so any known level beat it.
 - `load_rules_source(path)` reads another catalogue file, memoized on the file's identity;
   a missing file raises `CatalogUnavailable` rather than fall back to the shipped one.
 
