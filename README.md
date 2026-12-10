@@ -765,7 +765,9 @@ catalogue = CachedCatalogue(dests, ttl=5, internal_patterns=["*.svc.cluster.loca
   COMMIT then fails, what is stored is published again the same way, and the commit's
   error is raised. It returns the
   `ComposedPolicy` now served (`decide()` does not need it: it reads OPA's answer). `publish_stored` publishes
-  what is stored (at start, or after OPA restarts: OPA keeps policies in memory only). `opa`
+  what is stored (at start, or after OPA restarts: OPA keeps policies in memory only), under
+  the store's write lock (`RuleStore.publish_composed`: the advisory lock on Postgres), so a
+  write kept while it runs is never overwritten in OPA by the policy stored before it. `opa`
   is an `OpaClient` or a base URL. How often to publish, and whether to retry, is the
   caller's.
 - **A destination store** (`DestinationStore`): `replace_written(source, entries)` takes a

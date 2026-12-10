@@ -12,7 +12,8 @@ policy), the write is not kept either; unless it raised a clear refusal
 all the same (a timeout, a transport error), so *before_commit* is called once more with
 the policy composed from what is stored, under the store's write lock, best effort, and
 its error is raised. If keeping the write fails after *before_commit* returned
-(Postgres's COMMIT), the same put-back is made and the failure raised. That is how
+(Postgres's COMMIT), the same put-back is made and the failure raised. *publish_composed*
+publishes what is stored under that same lock (:func:`sentry.store.publish_stored`). That is how
 :mod:`sentry.store.publish` makes "store, then publish" one step, as dg's
 ``written.write`` does.
 
@@ -104,6 +105,13 @@ class RuleStore(Protocol):
         (its ``stored(scope_kind, agent_name)`` is the new write). Raises
         :class:`~sentry.data_rules.written.WriteRefused`, or whatever *before_commit*
         raised, and then nothing has changed."""
+        ...
+
+    def publish_composed(self, publish: BeforeCommit) -> ComposedPolicy:
+        """Compose what is stored and call *publish* with it, under the store's write lock (the
+        one :meth:`replace` holds), so a write kept in between is never overwritten in OPA by
+        the policy stored before it. Returns the policy published; raises what *publish*
+        raised."""
         ...
 
 

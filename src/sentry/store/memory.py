@@ -86,17 +86,19 @@ class MemoryRuleStore:
             self._org, self._agents = kept
         return composed
 
+    def publish_composed(self, publish: BeforeCommit) -> ComposedPolicy:
+        """What is kept, composed and passed to *publish* under the lock a replace holds."""
+        with self._lock:
+            composed = compose_policy(*self._load(), source=self._rules_source)
+            publish(composed)
+            return composed
+
     def _put_back(self, before_commit: BeforeCommit, exc: BaseException) -> None:
         """*before_commit* failed other than by a clear refusal (a timeout, say): OPA may
         hold the new policy, which is not kept. Publish what is kept, still under the lock,
         as the Postgres store does under its advisory lock. Best effort: its failure is
         logged, never raised over *exc*."""
-        put_back(
-            log,
-            "the policy's publish failed",
-            exc,
-            lambda: before_commit(compose_policy(*self._load(), source=self._rules_source)),
-        )
+        put_back(log, "the policy's publish failed", exc, lambda: self.publish_composed(before_commit))
 
 
 class MemoryDestinationStore:
