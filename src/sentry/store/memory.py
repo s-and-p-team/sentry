@@ -15,14 +15,14 @@ from typing import Any
 from sentry.data_rules import catalog
 from sentry.data_rules.destinations import Entry, read_written
 from sentry.data_rules.written import (
-    ORGANISATION,
     ComposedPolicy,
     Write,
     check_write,
     compose_policy,
     replace_scope,
+    stored_write,
 )
-from sentry.store.interfaces import BeforeCommit, check_entries, check_writer, clear_refusal
+from sentry.store.interfaces import BeforeCommit, check_entries, check_writer, clear_refusal, put_back
 
 log = logging.getLogger(__name__)
 
@@ -50,10 +50,7 @@ class MemoryRuleStore:
         return compose_policy(org, agents, source=self._rules_source)
 
     def stored(self, scope_kind: str, agent_name: str = "") -> Write | None:
-        org, agents = self._load()
-        if scope_kind == ORGANISATION:
-            return org
-        return next((a for a in agents if a.agent_name == agent_name), None)
+        return stored_write(*self._load(), scope_kind, agent_name)
 
     def replace(
         self,
@@ -86,19 +83,12 @@ class MemoryRuleStore:
         hold the new policy, which is not kept. Publish what is kept, still under the lock,
         as the Postgres store does under its advisory lock. Best effort: its failure is
         logged, never raised over *exc*."""
-        log.warning(
-            "written rules: the policy's publish failed (%s) after the policy may have reached OPA; "
-            "publishing the stored policy again",
-            type(exc).__name__,
+        put_back(
+            log,
+            "the policy's publish failed",
+            exc,
+            lambda: before_commit(compose_policy(*self._load(), source=self._rules_source)),
         )
-        try:
-            before_commit(compose_policy(*self._load(), source=self._rules_source))
-        except Exception as again:
-            log.error(
-                "written rules: publishing the stored policy again failed (%s); "
-                "OPA may serve a policy that is not stored until it is published again",
-                type(again).__name__,
-            )
 
 
 class MemoryDestinationStore:

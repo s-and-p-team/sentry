@@ -24,6 +24,7 @@ the operator (the operator's entries are its file).
 
 from __future__ import annotations
 
+import logging
 from collections import Counter
 from collections.abc import Callable
 from typing import Any, Protocol, runtime_checkable
@@ -38,6 +39,7 @@ __all__ = [
     "check_entries",
     "check_writer",
     "clear_refusal",
+    "put_back",
 ]
 
 #: Called with the policy a write composes to, before the write is kept; raising keeps
@@ -52,6 +54,26 @@ def clear_refusal(exc: BaseException) -> bool:
     (its ``refused`` attribute is ``True``: :class:`sentry.store.PublishFailed` for a 4xx),
     so nothing needs putting back. Any other failure may have reached OPA."""
     return getattr(exc, "refused", False) is True
+
+
+def put_back(log: logging.Logger, what: str, exc: BaseException, publish: Callable[[], None]) -> None:
+    """The stores' put-back, logged on the store's *log*: *what* failed with *exc* (its type
+    only) after the policy may have reached OPA, so *publish* (what is stored, composed and
+    passed to *before_commit*, under the store's write lock) is called. Best effort: its
+    failure is logged, by type only, never raised over *exc*."""
+    log.warning(
+        "written rules: %s (%s) after the policy may have reached OPA; publishing the stored policy again",
+        what,
+        type(exc).__name__,
+    )
+    try:
+        publish()
+    except Exception as again:
+        log.error(
+            "written rules: publishing the stored policy again failed (%s); "
+            "OPA may serve a policy that is not stored until it is published again",
+            type(again).__name__,
+        )
 
 
 @runtime_checkable

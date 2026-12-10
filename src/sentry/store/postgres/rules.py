@@ -34,8 +34,9 @@ from sentry.data_rules.written import (
     compose_policy,
     read_stored,
     replace_scope,
+    stored_write,
 )
-from sentry.store.interfaces import BeforeCommit, clear_refusal
+from sentry.store.interfaces import BeforeCommit, clear_refusal, put_back
 
 __all__ = ["LOCK_KEY", "PostgresRuleStore"]
 
@@ -92,10 +93,7 @@ class PostgresRuleStore:
         return compose_policy(org, agents, source=self._rules_source)
 
     def stored(self, scope_kind: str, agent_name: str = "") -> Write | None:
-        org, agents = self._stored_writes()
-        if scope_kind == ORGANISATION:
-            return org
-        return next((a for a in agents if a.agent_name == agent_name), None)
+        return stored_write(*self._stored_writes(), scope_kind, agent_name)
 
     def replace(
         self,
@@ -150,18 +148,10 @@ class PostgresRuleStore:
         *before_commit* called with that, before the lock is let go: a writer that
         committed in between is kept, never overwritten by the policy stored before it.
         Best effort: its failure is logged, never raised over the first error."""
-        log.warning(
-            "written rules: %s (%s) after the policy may have reached OPA; publishing the stored policy again",
-            what,
-            type(exc).__name__,
-        )
-        try:
+
+        def publish() -> None:
             with self._pool.connection() as conn, conn.transaction():
                 conn.execute("SELECT pg_advisory_xact_lock(%s)", (LOCK_KEY,))
                 before_commit(compose_policy(*_load(conn), source=self._rules_source))
-        except Exception as again:
-            log.error(
-                "written rules: publishing the stored policy again failed (%s); "
-                "OPA may serve a policy that is not stored until it is published again",
-                type(again).__name__,
-            )
+
+        put_back(log, what, exc, publish)

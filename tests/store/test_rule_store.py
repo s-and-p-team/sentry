@@ -354,3 +354,79 @@ def test_read_stored_compiles_each_write_on_its_own(bad):
     assert read_stored(ORGANISATION, "", {"name": "p", "version": "1"}, "x", [bad], []) is None
     good = read_stored(ORGANISATION, "", {"name": "p", "version": "1"}, "x", [rule()], [])
     assert good is not None and good.rules[0]["rule_id"] == "R1"
+
+
+# --- one lookup and one put-back log for every store (review round 8, finding 10) -----------
+
+
+def test_every_stores_scope_lookup_is_written_stored_write(rule_store, monkeypatch):
+    """The organisation's write, or the agent's by name, was written three times: each store's
+    stored() and ComposedPolicy.stored. All three read written.stored_write."""
+    import sys
+
+    from sentry.data_rules import written
+
+    calls: list[tuple[str, str]] = []
+    real = written.stored_write
+
+    def spy(org, agents, scope_kind, agent_name=""):
+        calls.append((scope_kind, agent_name))
+        return real(org, agents, scope_kind, agent_name)
+
+    monkeypatch.setattr(written, "stored_write", spy)
+    monkeypatch.setattr(sys.modules[type(rule_store).__module__], "stored_write", spy)
+    composed = rule_store.replace(write(rule(), scope=agent_scope("bot")), scope_kind=AGENT, agent_name="bot")
+    assert rule_store.stored(AGENT, "bot").agent_name == "bot"
+    assert rule_store.stored(AGENT, "other") is None
+    assert rule_store.stored(ORGANISATION) is None
+    assert composed.stored(AGENT, "bot").agent_name == "bot"
+    assert calls == [(AGENT, "bot"), (AGENT, "other"), (ORGANISATION, ""), (AGENT, "bot")]
+
+
+def test_stored_write_is_the_organisations_or_the_agents_by_name():
+    from sentry.data_rules.written import check_write, stored_write
+
+    org = check_write(write(rule()), scope_kind=ORGANISATION)
+    bot = check_write(write(rule(), scope=agent_scope("bot")), scope_kind=AGENT, agent_name="bot")
+    assert stored_write(org, [bot], ORGANISATION) is org
+    assert stored_write(None, [bot], ORGANISATION) is None
+    assert stored_write(org, [bot], AGENT, "bot") is bot
+    assert stored_write(org, (bot,), AGENT, "nobody") is None
+
+
+def test_both_stores_log_a_put_back_through_one_helper(rule_store, monkeypatch, caplog):
+    """The put-back's log text was written in each store; both read interfaces.put_back, on the
+    store's own logger, and log the same lines."""
+    import sys
+
+    from sentry.store import PublishFailed, interfaces
+
+    module = sys.modules[type(rule_store).__module__]
+    seen: list[tuple[str, str, str]] = []
+    real = interfaces.put_back
+
+    def spy(log, what, exc, publish):
+        seen.append((log.name, what, type(exc).__name__))
+        return real(log, what, exc, publish)
+
+    monkeypatch.setattr(module, "put_back", spy)
+
+    def before_commit(composed):
+        raise PublishFailed("OPA did not respond to the policy PUT")
+
+    with caplog.at_level("WARNING", logger=module.__name__):
+        with pytest.raises(PublishFailed):
+            rule_store.replace(write(rule()), scope_kind=ORGANISATION, before_commit=before_commit)
+    assert seen == [(module.__name__, "the policy's publish failed", "PublishFailed")]
+    lines = [(r.levelname, r.msg) for r in caplog.records if r.name == module.__name__]
+    assert lines == [
+        (
+            "WARNING",
+            "written rules: %s (%s) after the policy may have reached OPA; publishing the stored policy again",
+        ),
+        (
+            "ERROR",
+            "written rules: publishing the stored policy again failed (%s); "
+            "OPA may serve a policy that is not stored until it is published again",
+        ),
+    ]

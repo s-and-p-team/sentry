@@ -28,6 +28,7 @@ import json
 import logging
 import re
 from collections import Counter
+from collections.abc import Iterable
 from typing import Any
 
 import jsonschema
@@ -61,6 +62,7 @@ __all__ = [
     "ComposedPolicy",
     "compose_policy",
     "replace_scope",
+    "stored_write",
 ]
 
 ORGANISATION = "organisation"
@@ -422,6 +424,15 @@ def compile_composed(policy: dict[str, Any]) -> str:
         raise WriteRefused([str(exc)]) from exc
 
 
+def stored_write(org: Write | None, agents: Iterable[Write], scope_kind: str, agent_name: str = "") -> Write | None:
+    """The write of one scope among *org* and *agents*: the organisation's, or the agent's
+    by name; ``None`` when none is written. The one lookup both stores' and
+    :meth:`ComposedPolicy.stored` read."""
+    if scope_kind == ORGANISATION:
+        return org
+    return next((a for a in agents if a.agent_name == agent_name), None)
+
+
 def replace_scope(org: Write | None, agents: list[Write], new: Write) -> tuple[Write | None, list[Write]]:
     """*org* and *agents* with *new* in place of its scope's write."""
     if new.scope_kind == ORGANISATION:
@@ -455,10 +466,8 @@ class ComposedPolicy:
         return list(dict.fromkeys(text[k] for k in triggered_rule_ids if k in text))
 
     def stored(self, scope_kind: str, agent_name: str = "") -> Write | None:
-        """The write of one scope, or ``None`` when none is written."""
-        if scope_kind == ORGANISATION:
-            return self.organisation
-        return next((a for a in self.agents if a.agent_name == agent_name), None)
+        """The write of one scope, or ``None`` when none is written (:func:`stored_write`)."""
+        return stored_write(self.organisation, self.agents, scope_kind, agent_name)
 
 
 def compose_policy(org: Write | None, agents: list[Write], *, source: catalog.Source = None) -> ComposedPolicy:
