@@ -651,8 +651,8 @@ catalogue = CachedCatalogue(dests, ttl=5, internal_patterns=["*.svc.cluster.loca
   checks the write, composes and compiles the whole policy with it, runs `before_commit`
   and only then keeps it. Any error keeps nothing. `composed()` and `stored(scope_kind,
   agent_name)` read what is kept. The Postgres store holds each row it reads to the write
-  check (`written.read_stored`): a row that fails it (stored before the check, or by
-  another writer of the table) is skipped with a warning naming its scope and rule ids,
+  check and compiles it on its own against the rule schema (`written.read_stored`): a row
+  that fails either (stored before the check, or by another writer of the table) is skipped with a warning naming its scope and rule ids,
   so it is never enforced and never blocks another scope's `replace()`.
 - **Store, then publish.** `write_and_publish` passes OPA's `PUT` as `before_commit`: if the
   `PUT` fails, `PublishFailed` is raised and nothing is stored. When OPA refused the policy
@@ -1102,9 +1102,10 @@ slice issues it names hold the detail.
   naming its source and pattern. The rows themselves stay in the table until their writer
   rewrites them; no migration changes them.
 - **Written rules stored before the write check are skipped when read, not deleted.** A
-  `written_rules` row that `check_write` refuses stays in the table, unenforced, until its
-  scope is written again. The check is `check_write`'s, not the compiler's: a row that
-  passes it but does not compile still refuses every write until it is rewritten.
+  `written_rules` row that `check_write` refuses, or that does not compile on its own (an
+  `unless` or a list entry of the wrong type, which the schema refuses), stays in the
+  table, unenforced, until its scope is written again. Each row is compiled alone when read,
+  so a bad row never refuses another scope's write.
 - **A failed COMMIT's or publish's re-publish is best effort.** It takes the advisory lock again, reads
   what is stored then (a writer that committed in between included) and publishes that;
   if OPA cannot be reached, OPA may serve a policy that is not the stored one until

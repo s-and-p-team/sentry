@@ -54,6 +54,7 @@ __all__ = [
     "check_scope",
     "check_write",
     "read_stored",
+    "compiles_alone",
     "compose",
     "composed_version",
     "compile_composed",
@@ -323,18 +324,25 @@ def read_stored(
     unclear: Any,
 ) -> Write | None:
     """One stored write as a store reads it, held to :func:`check_write` (and so to
-    :func:`check_scope`) as if it were written today, fail closed: the :class:`Write`,
-    or ``None`` for a row the check refuses (stored before the check, or by another
-    writer of the table), with a warning naming its scope and rule ids only. A row
-    skipped is never enforced, and never blocks another scope's replace."""
+    :func:`check_scope`) as if it were written today, and compiled on its own against the
+    rule schema (:func:`compiles_alone`), fail closed: the :class:`Write`, or ``None`` for
+    a row either refuses (stored before the check, or by another writer of the table),
+    with a warning naming its scope and rule ids only. A row skipped is never enforced,
+    and never blocks another scope's replace: :func:`check_write` holds a rule to the
+    subset of fields from text, not to the whole schema (an ``unless`` or a list entry of
+    the wrong type passes it), and such a row would fail the whole policy's compile."""
     if scope_kind == ORGANISATION:
         scope: Any = {"kind": ORGANISATION}
     else:
         scope = {"kind": scope_kind, "processing_agents": [agent_name]}
     body = {"policy": policy, "scope": scope, "writer": writer, "rules": rules, "unclear": unclear}
     try:
-        return check_write(body, scope_kind=scope_kind, agent_name=agent_name)
-    except WriteRefused:
+        stored = check_write(body, scope_kind=scope_kind, agent_name=agent_name)
+        compiles_alone(stored)
+        return stored
+    except Exception:
+        # WriteRefused, or anything else a malformed row raises on its way through the
+        # compiler: fail closed on the row, never on every scope.
         ids = [r.get("rule_id") for r in rules if isinstance(r, dict)] if isinstance(rules, list) else []
         log.warning(
             "written rules: stored write of scope %r agent %r (rule ids %s) fails the write check; ignored",
@@ -343,6 +351,15 @@ def read_stored(
             ", ".join(repr(_clip(i)) for i in ids) or "none",
         )
         return None
+
+
+def compiles_alone(write: Write) -> None:
+    """:class:`WriteRefused` unless *write*'s rules, keyed as compose keys them and alone in
+    the shipped catalogue's envelope, pass the rule schema and compile."""
+    catalogue = catalog.load_rules_source(None)
+    policy = {key: None if key == "rules" else copy.deepcopy(value) for key, value in catalogue.items()}
+    policy["rules"] = write.keyed_rules()
+    compile_composed(policy)
 
 
 def _clip(value: Any, limit: int = MAX_AGENT_NAME) -> Any:

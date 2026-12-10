@@ -296,3 +296,61 @@ def test_the_memory_store_checks_a_writes_scope_once_through_check_write(monkeyp
     monkeypatch.setattr(memory, "check_scope", counted, raising=False)
     MemoryRuleStore().replace(write(rule()), scope_kind=ORGANISATION)
     assert calls == [(ORGANISATION, "")]
+
+
+# --- a stored row that passes the write check but not the schema (review round 8) ---------
+
+_ROW_A = {  # unless.accessing_user_roles is a string, not a list
+    "rule_id": "R1",
+    "source_text": "Block SSN.",
+    "data_items": [{"regulatory_tags": ["PII"]}],
+    "unless": {"accessing_user_roles": "admin"},
+    "rule_decision": {"enforcement_type": "block"},
+}
+_ROW_B = {  # a data_items entry that is not an object
+    "rule_id": "R1",
+    "source_text": "Block SSN.",
+    "data_items": ["x"],
+    "unless": {"accessing_user_roles": ["admin"]},
+    "rule_decision": {"enforcement_type": "block"},
+}
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("bad", [_ROW_A, _ROW_B], ids=["unless-not-a-list", "item-not-an-object"])
+def test_a_stored_row_that_fails_the_schema_is_skipped_and_blocks_no_scope(postgres_pool, caplog, bad):
+    """Review round 8, finding 1: check_write held the row, the whole policy's compile then
+    refused it, and composed() and every scope's replace raised WriteRefused. Each write is
+    compiled on its own when read: the bad one is skipped with a warning (scope and rule ids
+    only), the shipped rules apply, and another scope still writes."""
+    from sentry.store.postgres import PostgresRuleStore
+
+    with postgres_pool.connection() as conn, conn.transaction():
+        conn.execute(
+            "INSERT INTO written_rules (scope_kind, agent_name, policy_name, policy_version, writer, rules, unclear) "
+            "VALUES ('organisation', '', 'p', '1', 'x', %s::jsonb, '[]'::jsonb)",
+            (json.dumps([bad]),),
+        )
+    store = PostgresRuleStore(postgres_pool)
+
+    with caplog.at_level("WARNING", logger="sentry.data_rules.written"):
+        composed = store.composed()
+    assert composed.organisation is None
+    assert composed.policy["rules"] == catalog.load_rules_source()["rules"]
+    assert store.stored(ORGANISATION) is None
+    messages = [r.getMessage() for r in caplog.records if r.name == "sentry.data_rules.written"]
+    assert any("'organisation'" in m and "'R1'" in m for m in messages)
+    assert not any("Block SSN" in m or "admin" in m or "'x'" in m for m in messages)
+
+    kept = store.replace(write(rule(), scope=agent_scope("bot")), scope_kind=AGENT, agent_name="bot")
+    assert [a.agent_name for a in kept.agents] == ["bot"]
+    assert store.stored(AGENT, "bot") is not None
+
+
+@pytest.mark.parametrize("bad", [_ROW_A, _ROW_B], ids=["unless-not-a-list", "item-not-an-object"])
+def test_read_stored_compiles_each_write_on_its_own(bad):
+    from sentry.data_rules.written import read_stored
+
+    assert read_stored(ORGANISATION, "", {"name": "p", "version": "1"}, "x", [bad], []) is None
+    good = read_stored(ORGANISATION, "", {"name": "p", "version": "1"}, "x", [rule()], [])
+    assert good is not None and good.rules[0]["rule_id"] == "R1"
