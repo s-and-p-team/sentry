@@ -711,24 +711,19 @@ def test_an_organisations_rule_may_still_exempt_an_agent():
     assert errors_of(rule, VOCABULARY, agents=AGENTS) == []
 
 
-# --- an unless that exempts everyone (review round 1) ------------------------------------------
+# --- an unless that exempts every role or agent given is kept (review round 2) -----------------
 
 
-def test_an_unless_exempting_every_role_given_is_refused_and_reported():
-    """Every role given exempt: the rule never fires. Asked once more, still so, it is reported."""
-    everyone = pii_to_github(unless_roles=list(ROLES))
-    with fake_llm(everyone, retries=[DataRetry(data_rules=[everyone])]):
-        found = split(TESTERS, *FACTS)
-    assert found.data_rules == []
-    (reported,) = found.unclear
-    assert reported.reason.startswith("not a rule dg takes: ") and "exempts every realm role given" in reported.reason
-
-
-def test_an_organisations_unless_exempting_every_agent_given_is_refused():
-    rule = one(emails(unless_agents=list(AGENTS)))
-    assert any("exempts every agent given" in e for e in errors(rule))
-    assert errors(one(emails(unless_agents=["support-bot"]))) == []
-    assert errors(one(pii_to_github())) == [], "some of the roles: kept"
+def test_an_unless_naming_every_role_or_agent_given_is_kept():
+    """It still fires for a person holding no role, or a flow naming no agent: refusing it would
+    drop a real restriction (review round 2 reverted round 1's refusal)."""
+    sentence = "Only developers and testers may send personal data to GitHub."
+    everyone = pii_to_github(text=sentence, unless_roles=list(ROLES))
+    with fake_llm(everyone) as seam:
+        found = split(sentence, *FACTS)
+    assert [r["unless"] for r in found.data_rules] == [{"accessing_user_roles": ROLES}]
+    assert found.unclear == [] and seam.call_count == 1
+    assert errors(one(emails(unless_agents=list(AGENTS)))) == []
 
 
 def test_an_unless_naming_an_unhashable_value_is_an_error_not_a_crash():
