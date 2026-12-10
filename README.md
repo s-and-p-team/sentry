@@ -285,7 +285,7 @@ found = checked(found, operations, agents, roles)   # split runs it already; ide
 found.role_rules   # [RoleRule(text, kind="grant" | "restrict", operations, agents, roles)]
 found.data_rules   # [dict]: dg's rule format, each checked against the schema
 found.unclear      # [Unclear(text, reason)]
-found.unmatched    # role rules refused for their quote, their kind or their names (checked)
+found.unmatched    # role rules refused for their quote, their kind, their names, or a grant naming nothing (checked)
 
 # One agent's policy: that agent alone, and its scope.
 mine = split(agent_text, own_operations, {"support-bot": agents["support-bot"]}, roles,
@@ -294,6 +294,10 @@ mine = split(agent_text, own_operations, {"support-bot": agents["support-bot"]},
 
 - **Verbatim.** A role rule's text must be a verbatim clause of the policy, and a data
   rule's a whole sentence. One that is not is asked for once more, then refused.
+- **A grant names what it allows.** An empty `operations` or `agents` means "every". A grant
+  with both empty would open every operation through every agent, so `checked` refuses it
+  (unmatched, `grant names no operation or agent: ...`). A restrict with both empty is kept:
+  it refuses more, which fails closed.
 - **Checked.** Each sentence's data rules are checked together against dg's schema, the
   subset of fields a rule from text may use, the outcomes, the scope, the agents and the
   roles (`errors_of`). A failing sentence is asked for once more with the errors; still

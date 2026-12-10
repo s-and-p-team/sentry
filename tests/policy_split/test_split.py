@@ -123,6 +123,7 @@ def test_the_prompt_lists_the_facts_the_catalogue_by_id_and_dgs_vocabulary():
 
 def test_the_component_exports_its_models_and_calls():
     assert set(policy_split.__all__) == {
+        "GRANT_NAMES_NOTHING",
         "KIND_UNCLEAR",
         "NOT_A_DG_RULE",
         "NOT_VERBATIM",
@@ -136,6 +137,7 @@ def test_the_component_exports_its_models_and_calls():
         "Split",
         "Unclear",
         "agent_scope",
+        "blanket",
         "catalogue_of",
         "checked",
         "classified",
@@ -312,6 +314,34 @@ def test_checked_refuses_a_rule_with_no_kind_too():
     out = checked(Split(role_rules=[CLOSE.model_copy(update={"kind": "unclear"}), LABEL]), OPS, AGENTS, ROLES)
     assert out.role_rules == [LABEL] and out.unmatched == ["kind unclear: Only testers close an issue"]
     assert classified(Split(role_rules=[LABEL])).role_rules == [LABEL]
+
+
+def test_a_grant_that_names_no_operation_and_no_agent_is_refused_never_a_blanket_grant():
+    """Review of the aiac and dg PRs, B2: empty operations and agents mean "every", so a grant
+    with both empty granted every operation through every agent. A model that cannot match
+    "Developers may read issues." to an operation may answer ``operations=[]``."""
+    text = "Developers may read issues. Only testers use anything."
+    vague = RoleRule(text="Developers may read issues.", kind="grant", roles=["developer"])
+    everything = RoleRule(text="Only testers use anything.", kind="restrict", roles=["tester"])
+    with patch(_SEAM, return_value=Draft(role_rules=[vague, everything])):
+        found = split(text, *FACTS)
+    assert found.role_rules == [everything], "a restrict with both empty refuses more: it fails closed"
+    assert found.unmatched == ["grant names no operation or agent: Developers may read issues."]
+    assert policy_split.blanket("x") == "grant names no operation or agent: x"
+    assert checked(found, OPS, AGENTS, ROLES) == found
+
+
+def test_a_grant_that_names_its_operations_or_its_agents_is_kept():
+    by_agent = RoleRule(text="Testers may use the QA agent.", kind="grant", agents=["qa-signoff"], roles=["tester"])
+    out = checked(Split(role_rules=[LABEL, by_agent]), OPS, AGENTS, ROLES)
+    assert out.role_rules == [LABEL, by_agent] and out.unmatched == []
+
+
+def test_the_prompt_says_a_grant_names_what_it_allows():
+    assert "A grant always names what it allows: its operations, its agents, or both." in INSTRUCTIONS
+    assert 'An empty list means "every" only for a restrict.' in INSTRUCTIONS
+    for field in ("operations", "agents"):
+        assert "for a restrict only" in RoleRule.model_fields[field].description
 
 
 def test_the_prompt_asks_for_the_kind_from_may_and_only():

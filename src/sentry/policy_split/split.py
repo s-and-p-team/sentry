@@ -36,6 +36,9 @@ _Answer = TypeVar("_Answer", Draft, Quote, DataRetry)
 NOT_VERBATIM = "not quoted verbatim"
 KIND_UNCLEAR = "kind unclear"
 NOT_A_DG_RULE = "not a rule dg takes"
+# A grant whose operations and agents are both empty would grant every operation through every
+# agent (empty means "every"): it is refused, never kept as a blanket grant.
+GRANT_NAMES_NOTHING = "grant names no operation or agent"
 
 
 def _resolved(settings: LLMSettings | None) -> LLMSettings:
@@ -292,6 +295,11 @@ def written(
     return numbered(rules), reported
 
 
+def blanket(text: str) -> str:
+    """The split's unmatched entry for a grant refused because it names no operation and no agent."""
+    return f"{GRANT_NAMES_NOTHING}: {text}"
+
+
 def checked(
     found: Split,
     operations: Collection[str],
@@ -300,13 +308,18 @@ def checked(
 ) -> Split:
     """The split with every role rule's name checked against the facts: a role rule naming an
     operation, agent or role that does not exist is moved to unmatched, never enforced in part, and
-    one that is neither a grant nor a restrict is refused as ``classified`` refuses it. Data rules
-    were checked by the split (``errors_of``) and are kept as they are."""
+    one that is neither a grant nor a restrict is refused as ``classified`` refuses it. A grant that
+    names no operation and no agent (both empty: every operation through every agent) is refused
+    too (``blanket``): a grant names what it allows. A restrict with both empty is kept: it refuses
+    every operation to a person holding none of its roles, which fails closed. Data rules were
+    checked by the split (``errors_of``) and are kept as they are."""
     operations, agents, roles = set(operations), set(agents), set(roles)
     out = found.model_copy(update={"role_rules": [], "unmatched": list(found.unmatched)})
     for rule in found.role_rules:
         if rule.kind not in KINDS:
             out.unmatched.append(unclear(rule.text))
+        elif rule.kind == "grant" and not rule.operations and not rule.agents:
+            out.unmatched.append(blanket(rule.text))
         elif (
             (set(rule.operations) - operations)
             or (set(rule.agents) - agents)

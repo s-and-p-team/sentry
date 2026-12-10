@@ -26,11 +26,17 @@ class RoleRule(BaseModel):
     kind: Kind = Field(default="unclear", description=KIND)
     operations: list[str] = Field(
         default_factory=list,
-        description="The operations it covers, by their exact catalogue names; empty: every operation.",
+        description=(
+            "The operations it covers, by their exact catalogue names; empty: every operation, for a restrict "
+            "only. A grant names what it allows."
+        ),
     )
     agents: list[str] = Field(
         default_factory=list,
-        description="The agents it covers, by their exact names; empty: every agent.",
+        description=(
+            "The agents it covers, by their exact names; empty: every agent, for a restrict only. A grant names "
+            "what it allows."
+        ),
     )
     roles: list[str] = Field(description="The realm roles it grants to or restricts to.")
 
