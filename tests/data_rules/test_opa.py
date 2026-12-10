@@ -707,3 +707,40 @@ def test_an_answer_that_is_not_json_names_the_error_type_only(body, error):
     assert str(raised.value) == f"OPA response was not valid JSON ({error})"
     assert type(raised.value.__cause__).__name__ == error
     assert raised.value.detail == repr(str(raised.value.__cause__))
+
+
+# --- the last failure decides what is raised (review round 10, finding 5) -------------------
+
+
+def test_a_5xx_after_a_timeout_raises_a_request_error_with_its_detail():
+    """evaluate raised OpaTimeoutError whenever any attempt had timed out, even when the last
+    failure was a 5xx. The last failure's type is raised, with its detail, from it."""
+    answers = iter([httpx.TimeoutException("timed out"), httpx.Response(503, text="draining")])
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        answer = next(answers)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    with pytest.raises(OpaRequestError) as raised:
+        _client(handler, max_retries=1).evaluate(interaction_id="ix1", opa_input=_opa_input())
+    assert not isinstance(raised.value, OpaTimeoutError)
+    assert str(raised.value) == "OPA request failed after 2 attempt(s) (last: status 503; earlier: TimeoutException)"
+    assert raised.value.detail == repr("draining")
+    assert isinstance(raised.value.__cause__, OpaRequestError) and "status 503" in str(raised.value.__cause__)
+
+
+def test_a_timeout_after_a_5xx_raises_a_timeout_error():
+    answers = iter([httpx.Response(503, text="draining"), httpx.ReadTimeout("timed out")])
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        answer = next(answers)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    with pytest.raises(OpaTimeoutError) as raised:
+        _client(handler, max_retries=1).evaluate(interaction_id="ix1", opa_input=_opa_input())
+    assert str(raised.value) == "OPA did not respond after 2 attempt(s) (last: ReadTimeout; earlier: status 503)"
+    assert isinstance(raised.value.__cause__, httpx.ReadTimeout)

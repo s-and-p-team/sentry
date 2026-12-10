@@ -155,6 +155,29 @@ def _detail(exc: BaseException | None) -> str | None:
     return exc.detail if isinstance(exc, OpaError) else _brief(str(exc))
 
 
+def _retries_failed(
+    failures: list[tuple[str, BaseException, str | None]], tries: int, at_deadline: str
+) -> tuple[OpaError, BaseException | None]:
+    """The error :meth:`OpaClient.evaluate` raises when no attempt answered, and what it is
+    raised from: the last failure's type (:class:`OpaTimeoutError` for a timeout, else
+    :class:`OpaRequestError`), with its detail, from the last failure. Its message names
+    what each failure was (a timeout's or a transport error's type, a status), the last and
+    the earlier ones, never what OPA said."""
+    if not failures:  # the deadline passed before the first attempt
+        return OpaRequestError(f"OPA request failed after {tries} attempt(s){at_deadline}"), None
+    kind, cause, detail = failures[-1]
+    earlier = f"; earlier: {', '.join(k for k, _, _ in failures[:-1])}" if len(failures) > 1 else ""
+    if isinstance(cause, httpx.TimeoutException):
+        error: OpaError = OpaTimeoutError(
+            f"OPA did not respond after {tries} attempt(s) (last: {kind}{earlier}){at_deadline}", detail=detail
+        )
+    else:
+        error = OpaRequestError(
+            f"OPA request failed after {tries} attempt(s) (last: {kind}{earlier}){at_deadline}", detail=detail
+        )
+    return error, cause
+
+
 def _is_text(value: Any) -> bool:
     """A string Postgres TEXT can store: no NUL, and valid UTF-8 (a lone
     surrogate is not)."""
@@ -340,7 +363,10 @@ class OpaClient:
         whole call, attempts and waits, takes at most ``deadline_seconds`` (4 s by
         default, below DAM's 6 s gate wait): each attempt's timeout is capped to the time
         left, and a retry that would start past the deadline is not made; the last
-        failure is raised, so the caller answers undecided. Retries a transient failure
+        failure is raised, so the caller answers undecided: an :class:`OpaTimeoutError` when
+        the last attempt timed out, an :class:`OpaRequestError` when it failed otherwise (a
+        5xx after a timeout, say), with that failure's detail, its message naming the
+        earlier failures' kinds. Retries a transient failure
         only: a timeout (``httpx.TimeoutException``: connect, read, write or pool), a
         connection or I/O error (:data:`_TRANSIENT_TRANSPORT_ERRORS`: ``ConnectError``,
         ``ReadError``, ``WriteError``, ``RemoteProtocolError``), and the statuses
@@ -360,8 +386,9 @@ class OpaClient:
             }
         }
 
-        last_timeout: httpx.TimeoutException | None = None
-        last_request_error: Exception | None = None
+        # Each failed attempt, in order: (what it was, for the message; the error raised
+        # from; its detail). The last decides what is raised.
+        failures: list[tuple[str, BaseException, str | None]] = []
         # What the wait before the next retry reads its Retry-After from.
         last_failure: BaseException | None = None
         start = self._clock()
@@ -382,14 +409,16 @@ class OpaClient:
             try:
                 response = self._http_client.post(self._decision_path, json=payload, timeout=self._timeout(remaining))
             except httpx.TimeoutException as exc:
-                last_timeout = last_failure = exc
+                last_failure = exc
+                failures.append((type(exc).__name__, exc, _detail(exc)))
                 continue
             except httpx.HTTPError as exc:
                 if not isinstance(exc, _TRANSIENT_TRANSPORT_ERRORS):
                     raise OpaRequestError(
                         f"OPA request failed ({type(exc).__name__})", detail=_brief(str(exc))
                     ) from exc
-                last_request_error = last_failure = exc
+                last_failure = exc
+                failures.append((type(exc).__name__, exc, _detail(exc)))
                 continue
 
             if response.status_code // 100 != 2:
@@ -397,7 +426,8 @@ class OpaClient:
                 status = httpx.HTTPStatusError(str(error), request=response.request, response=response)
                 if not is_transient(status):
                     raise error
-                last_request_error, last_failure = error, status
+                last_failure = status
+                failures.append((f"status {response.status_code}", error, error.detail))
                 continue
 
             try:
@@ -408,11 +438,8 @@ class OpaClient:
                 ) from exc
             return _parse_decision(body)
 
-        if last_timeout is not None:
-            raise OpaTimeoutError(f"OPA did not respond after {tries} attempt(s){at_deadline}") from last_timeout
-        raise OpaRequestError(
-            f"OPA request failed after {tries} attempt(s){at_deadline}", detail=_detail(last_request_error)
-        ) from last_request_error
+        error, cause = _retries_failed(failures, tries, at_deadline)
+        raise error from cause
 
     def put_policy(self, rego: str, *, policy_id: str = DEFAULT_POLICY_ID) -> None:
         """PUT *rego* as the policy *policy_id* (OPA's policy API), once, with no retry:

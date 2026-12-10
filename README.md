@@ -643,7 +643,10 @@ it waits 0.1 s before the first retry, doubling each time (`backoff_seconds`), o
 (`max_wait_seconds`). The whole call takes at most `deadline_seconds` (default 4 s, below
 DAM's 6 s gate wait; `create_opa_client(deadline_seconds=...)`): each attempt's timeout is
 capped to the time left, and a retry that would start past the deadline is not made, so
-the last failure is raised (`decide()`: undecided). Any other status (a 400) raises
+the last failure is raised (`decide()`: undecided): `OpaTimeoutError` when the last
+attempt timed out, `OpaRequestError` when it failed otherwise (a 5xx after a timeout,
+say), with that failure's detail, from it; its message names the earlier failures' kinds
+(`(last: status 503; earlier: ReadTimeout)`). Any other status (a 400) raises
 `OpaRequestError` at once, and an answer it cannot parse raises `OpaResponseError`, both
 without a retry. Every failure is an `OpaError`. Its message never quotes what OPA
 answered (a body or a decision may echo the call's input): that is `OpaError.detail`, cut
