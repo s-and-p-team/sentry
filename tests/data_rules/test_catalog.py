@@ -712,3 +712,23 @@ def test_category_counts_skips_an_unhashable_category(tmp_path):
     path = tmp_path / "rules_source.json"
     path.write_text(json.dumps({"policy_id": "p", "version": "1", "rules": rules}))
     assert catalog.category_counts(source=path) == {"t": 1, "u": 1}
+
+
+# --- review round 13, finding 3: the plain sort is total over mixed types ----------------------
+
+
+def test_the_plain_sort_is_total_over_mixed_types(tmp_path):
+    """The plain sort compared the values themselves, and raised TypeError on an int among
+    strings. Strings sort first, then numbers by value; a NaN, a list, a dict or a missing
+    value sorts last, in file order, in both directions."""
+    ids = ["b", 10, "a", 9, float("nan"), ["l"], None, 2.5, True, {"d": 1}, "C"]
+    rules = [{"rule_id": rid, "rule_name": f"n{i}", "rule_categories": []} for i, rid in enumerate(ids)]
+    path = tmp_path / "rules_source.json"
+    path.write_text(json.dumps({"policy_id": "p", "version": "1", "rules": rules}))
+
+    def names(**kw):
+        return [r["rule_name"] for r in catalog.list_rules(source=path, sort_by="rule_id", **kw)]
+
+    # "C" < "a" < "b", then True (1) < 2.5 < 9 < 10; then nan, ["l"], None, {"d": 1} as written.
+    assert names() == ["n10", "n2", "n0", "n8", "n7", "n3", "n1", "n4", "n5", "n6", "n9"]
+    assert names(descending=True) == ["n1", "n3", "n7", "n8", "n0", "n2", "n10", "n4", "n5", "n6", "n9"]

@@ -173,9 +173,22 @@ def _hashable(value: Any) -> bool:
     return True
 
 
+def _plain_key(value: Any) -> tuple[int, Any] | None:
+    """The ordering key of a plain field's value, total over every value: a string by
+    itself (rank 0), then a number (rank 1, an ``int``, a ``float`` or a ``bool``) by its
+    value; ``None`` for anything else (missing, not hashable, a NaN, which compares with
+    nothing, or another type), so two keys always compare and a catalogue of mixed types
+    never raises a ``TypeError``."""
+    if isinstance(value, str):
+        return (0, value)
+    if isinstance(value, (int, float)) and value == value:  # value != value: a NaN
+        return (1, value)
+    return None
+
+
 def _sort_key(field: str) -> Callable[[dict[str, Any]], Any]:
     """The ordering key for one sortable field: its severity rank for the ranked fields,
-    the value itself otherwise; ``None`` for a missing or unranked value, which
+    :func:`_plain_key` otherwise; ``None`` for a missing or unranked value, which
     :func:`list_rules` keeps after every present one. A value that is not hashable (a
     list or a dict in the catalogue) is unranked, never a ``TypeError``."""
     if field in _RANKED_FIELDS:
@@ -188,8 +201,7 @@ def _sort_key(field: str) -> Callable[[dict[str, Any]], Any]:
         return ranked
 
     def plain(rule: dict[str, Any]) -> Any:
-        value = rule.get(field)
-        return value if _hashable(value) else None
+        return _plain_key(rule.get(field))
 
     return plain
 
@@ -210,10 +222,11 @@ def list_rules(
     one value or a collection of accepted values (see :func:`_accepts`); ``category``
     matches a rule whose ``categories`` contains it. ``sort_by`` is one of
     :data:`SORT_KEYS` (an unknown key raises ``ValueError``); ``risk_level`` and
-    ``enforcement`` sort most severe first, the rest lexicographically;
-    ``descending`` reverses the present values. A missing or unranked value sorts
-    after every present one in both directions; so does a value that is not hashable,
-    which matches no filter either. The sort is stable.
+    ``enforcement`` sort most severe first, the rest lexicographically (strings, then
+    numbers by value: :func:`_plain_key`); ``descending`` reverses the present values. A
+    missing or unranked value sorts after every present one in both directions; so does a
+    value that is not hashable, which matches no filter either, and one that compares with
+    nothing (a NaN, a value neither a string nor a number). The sort is stable.
     """
     if sort_by is not None and sort_by not in SORT_KEYS:
         raise ValueError(f"sort_by must be one of {sorted(SORT_KEYS)}, got {sort_by!r}")
