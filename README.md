@@ -606,7 +606,9 @@ flow["flows"]["request"]   # data_items, data_sources, data_destinations, event_
 - `sentry.data_rules.labels`: labels carried between hops (`Inherited`, `InheritedEdge`,
   `tiers`), an optional input of `build_opa_input`. `sentry.label_lineage` holds the pure
   nouns they rest on. Deriving the edges stays in dg: it reads dg's lineage tables.
-- `sentry.data_rules.trace.aggregate_trace_risk(records, ...)`: the trace roll-up.
+- `sentry.data_rules.trace.aggregate_trace_risk(records, ...)`: the trace roll-up. Its
+  `triggered_rule_ids` are every record's fired rules, without the fallback `0000` once any
+  rule fired in the trace; `["0000"]` only when none did, as for one interaction.
 
 #### OPA client
 

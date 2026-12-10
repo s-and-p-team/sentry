@@ -27,6 +27,11 @@ called out explicitly rather than left undocumented:
 
   - ``all_entity_ids``: the union of every current record's
     ``caller_entity_id``/``callee_entity_id``, deduplicated and sorted.
+  - ``triggered_rule_ids``: the union of every current record's fired rules, sorted,
+    without the policy's fallback rule (:data:`~sentry.data_rules.rego.FALLBACK_RULE_ID`,
+    ``"0000"``: no rule fired) as soon as any rule fired in any interaction; the fallback
+    alone only when none did, as for one interaction. A trace where one interaction fired
+    ``DG-001`` and another nothing fired ``DG-001``, not ``DG-001`` and "nothing".
   - ``overall_confidence``: the mean of the current records' confidences
     that are actually present, quantized with the same
     :func:`sentry.data_rules.opa_input.quantize_confidence` helper
@@ -43,6 +48,7 @@ from collections.abc import Callable
 from decimal import Decimal
 
 from sentry.data_rules.opa_input import quantize_confidence, severity_max
+from sentry.data_rules.rego import FALLBACK_RULE_ID
 from sentry.severity import ENFORCEMENT_ORDER, RISK_LEVEL_ORDER
 
 __all__ = [
@@ -162,7 +168,9 @@ def aggregate_trace_risk(
     all_entity_ids = sorted(
         {entity_id for r in records for entity_id in (r.caller_entity_id, r.callee_entity_id) if entity_id is not None}
     )
-    triggered_rule_ids = sorted({rule_id for r in records for rule_id in r.triggered_rule_ids})
+    triggered = {rule_id for r in records for rule_id in r.triggered_rule_ids}
+    fired = triggered - {FALLBACK_RULE_ID}
+    triggered_rule_ids = sorted(fired or triggered)
     confidences = [r.overall_confidence for r in records if r.overall_confidence is not None]
     overall_confidence = quantize_confidence(float(sum(confidences)) / len(confidences)) if confidences else None
     contributing_interaction_risk_ids = [r.interaction_risk_id for r in records]

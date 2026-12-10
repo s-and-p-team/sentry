@@ -295,3 +295,23 @@ def test_overall_confidence_ignores_records_with_no_confidence():
 def test_overall_confidence_none_when_no_records_at_all():
     result = trace.aggregate_trace_risk([])
     assert result.overall_confidence is None
+
+
+# --- the fallback rule in the roll-up (review round 9, finding 3) ---------------------------
+
+
+def test_the_fallback_rule_is_dropped_once_any_rule_fired_in_the_trace():
+    """The union kept "0000" (no rule fired) beside the rules that did fire elsewhere in the
+    trace. It is kept only when no rule fired anywhere, as for one interaction."""
+    records = [
+        _record(triggered_rule_ids=["0000"]),
+        _record(triggered_rule_ids=["DG-002"]),
+        _record(triggered_rule_ids=["0000", "DG-001"]),
+    ]
+    assert trace.aggregate_trace_risk(records).triggered_rule_ids == ["DG-001", "DG-002"]
+
+
+def test_the_fallback_rule_alone_is_kept_when_no_rule_fired_anywhere():
+    records = [_record(triggered_rule_ids=["0000"]), _record(triggered_rule_ids=["0000"]), _record()]
+    assert trace.aggregate_trace_risk(records).triggered_rule_ids == ["0000"]
+    assert trace.aggregate_trace_risk([]).triggered_rule_ids == []
