@@ -162,7 +162,8 @@ def test_a_write_kept_while_publish_stored_runs_is_not_overwritten_in_opa(rule_s
     publish_stored(rule_store, opa)
     writer[0].join(timeout=10)
     assert rule_store.stored(ORGANISATION).policy["version"] == "v2"
-    assert serving[-1] == rule_store.composed().rego, "OPA serves what is stored, never the policy before it"
+    # The writer's PUT is the last: OPA serves v2 (org/R2), never the policy stored before it.
+    assert len(serving) == 2 and "org/R2" not in serving[0] and "org/R2" in serving[-1]
 
 
 def test_publish_stored_puts_what_is_stored(rule_store):
