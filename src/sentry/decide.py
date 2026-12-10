@@ -97,15 +97,15 @@ UNDECIDED = "undecided"
 #: unread.
 MAX_CLASSIFIABLE_TEXT = 1 << 20
 
-#: The *policy* parameter's default: not given. :func:`decide` and :func:`decide_classified`
-#: no longer read a policy (the fired rules' sentences are OPA's answer's alone); one given,
-#: ``None`` included, is warned of (:data:`POLICY_DEPRECATED`).
 #: Why :func:`decide` is :data:`UNDECIDED` when it is given no detector (``detector=None``):
 #: it never classifies with the no-op detector unasked, which finds nothing and lets every
 #: call through a policy that refuses only the data it finds. A caller that means to
 #: classify with no classifier passes :class:`~sentry.classification.NullDetector` itself.
 NO_CLASSIFIER = "no classifier configured"
 
+#: The *policy* parameter's default: not given. :func:`decide` and :func:`decide_classified`
+#: no longer read a policy (the fired rules' sentences are OPA's answer's alone); one given,
+#: ``None`` included, is warned of (:data:`POLICY_DEPRECATED`).
 _NOT_GIVEN: Final[Any] = object()
 
 #: The :class:`DeprecationWarning` a *policy* given to :func:`decide` or
