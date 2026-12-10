@@ -502,3 +502,20 @@ def test_a_category_rule_fires_on_an_inherited_phone_number(opa_url) -> None:
     finally:
         client.delete_policy()
         client.close()
+
+
+# --- review round 12, finding 10: category_of reads the one entity metadata map -------------
+
+
+def test_category_of_is_the_entity_metadatas_category_for_every_tag() -> None:
+    """_categories built its own entity -> category map; category_of reads
+    classification.config.load_entity_metadata, as carries does, with the same answers."""
+    from sentry import vocabulary
+    from sentry.classification.config import load_entity_metadata
+
+    by_last_row = {record["tag"]: record["category"] for record in vocabulary.entity_records()}
+    assert by_last_row  # the table is not empty
+    for tag, category in by_last_row.items():
+        assert category_of(tag) == category == load_entity_metadata()[tag]["category"]
+    assert category_of("NOT_IN_THE_TABLE") == "" and category_of("") == ""
+    assert not hasattr(labels, "_categories")

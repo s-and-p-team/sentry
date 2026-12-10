@@ -18,26 +18,20 @@ switches and the edges (dg reads them from its database); nothing here does.
 from __future__ import annotations
 
 import dataclasses
-import functools
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from sentry import vocabulary
+from sentry.classification.config import load_entity_metadata
 from sentry.label_lineage.summary import highest
-
-
-@functools.cache
-def _categories() -> dict[str, str]:
-    """Each entity type (the entity table's ``TAG``, what a finding's ``entity_type`` is) to
-    its category, from the vocabulary's one parse of the table (a tag listed twice: its last
-    row, as :func:`sentry.classification.config.load_entity_metadata` reads it). Read only."""
-    return {record["tag"]: record["category"] for record in vocabulary.entity_records()}
 
 
 def category_of(entity_type: str) -> str:
     """The category of *entity_type* in the entity table, as a detected finding carries it
-    (``""`` for a type the table does not name, as the classifier gives one)."""
-    return _categories().get(entity_type, "")
+    (``""`` for a type the table does not name, as the classifier gives one): its entry in
+    :func:`sentry.classification.config.load_entity_metadata` (a tag listed twice: its last
+    row), the map :mod:`sentry.carries` reads too."""
+    metadata = load_entity_metadata().get(entity_type)
+    return "" if metadata is None else metadata["category"]
 
 
 @dataclasses.dataclass(frozen=True)
