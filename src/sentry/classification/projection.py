@@ -12,12 +12,16 @@ shapes it knows structurally:
 
 - a bare string is the text, verbatim (a completion, an a2a artifact, a tool result,
   a tool's argument string);
-- the message-list envelope ``{"messages": [{"message.content": ...}, ...]}`` (exactly
-  that one key) projects to its message bodies joined by newlines: the prose, not the
-  envelope. An envelope whose messages carry no text is serialised whole instead (an
-  empty projection would classify nothing and hide the content), and a dict with any
-  other key beside ``messages`` is not the envelope and is serialised whole, so no
-  sibling field can hide behind the message bodies;
+- the message-list envelope, a dict whose ``messages`` is a list with at least one
+  dict message carrying a non-empty ``message.content`` string, projects to those message bodies
+  joined by newlines: the prose first, so a finding in a body has the same offsets
+  whatever else the payload holds. Then, on a line of its own, comes everything else
+  of the payload, serialised canonically: the payload with the projected bodies
+  removed (every other key of each message, a message that is not a dict, and every
+  key beside ``messages``). So the whole payload is classified and nothing can hide
+  beside the message bodies; a remainder with nothing left (only the bodies) adds
+  nothing. An envelope whose messages carry no text is serialised whole instead (an
+  empty projection would classify nothing and hide the content);
 - anything else is serialised whole to a canonical string: best-effort classification
   that also marks a projection-coverage gap (:func:`is_projectable` is ``False``; dg
   counts it as ``projection_fallbacks_total``).
@@ -43,10 +47,13 @@ def project(content: Any) -> str:
     """
     if isinstance(content, str):
         return content
-    bodies = _message_bodies(content)
-    if bodies:
+    envelope = _envelope(content)
+    if envelope is None:
+        return _serialize_whole(content)
+    bodies, remainder = envelope
+    if remainder is None:
         return "\n".join(bodies)
-    return _serialize_whole(content)
+    return "\n".join([*bodies, _serialize_whole(remainder)])
 
 
 def is_projectable(content: Any) -> bool:
@@ -56,25 +63,31 @@ def is_projectable(content: Any) -> bool:
     a ``projection_fallbacks_total`` exactly when this is ``False``, so the
     metric can never drift from the rule — add a shape and both the projection
     and its coverage counter move together."""
-    return isinstance(content, str) or bool(_message_bodies(content))
+    return isinstance(content, str) or _envelope(content) is not None
 
 
-def _message_bodies(content: Any) -> list[str]:
-    """The textual ``message.content`` bodies of the LLM message-list envelope
-    ``{"messages": [...]}``; empty when *content* is not that envelope or none
-    of its messages carries text (e.g. a pure tool-call turn)."""
-    if not isinstance(content, dict) or set(content) != {"messages"}:
-        return []
-    if not isinstance(content["messages"], list):
-        return []
+def _envelope(content: Any) -> tuple[list[str], dict[str, Any] | None] | None:
+    """The message-list envelope's parts: its textual ``message.content`` bodies, in
+    message order, and the payload without them (``None`` when nothing else is left).
+    ``None`` when *content* is not that envelope: not a dict, ``messages`` missing or
+    not a list, or none of its messages carries text (e.g. a pure tool-call turn)."""
+    if not isinstance(content, dict) or not isinstance(content.get("messages"), list):
+        return None
     bodies: list[str] = []
+    rest: list[Any] = []
     for message in content["messages"]:
-        if not isinstance(message, dict):
-            continue
-        body = message.get(_MESSAGE_CONTENT_KEY)
+        body = message.get(_MESSAGE_CONTENT_KEY) if isinstance(message, dict) else None
         if isinstance(body, str) and body:
             bodies.append(body)
-    return bodies
+            rest.append({key: value for key, value in message.items() if key != _MESSAGE_CONTENT_KEY})
+        else:
+            rest.append(message)
+    if not bodies:
+        return None
+    siblings = {key: value for key, value in content.items() if key != "messages"}
+    if not siblings and all(message == {} for message in rest):
+        return bodies, None
+    return bodies, {**siblings, "messages": rest}
 
 
 def _serialize_whole(content: Any) -> str:

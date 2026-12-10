@@ -388,8 +388,9 @@ verdict.sensitivity_level, verdict.regulatory_tags, verdict.findings
 ```
 
 - `project(content)` is the Text projection rule: a payload's JSON to its classifiable text
-  (a string is the text, an LLM message envelope its message bodies, anything else the
-  canonical JSON).
+  (a string is the text, an LLM message envelope its message bodies and then the rest of
+  the payload as canonical JSON, so nothing beside the bodies goes unclassified, anything
+  else the canonical JSON).
 - `classify_text(text, annotations, metadata, config)` is the logic, ported from dg's
   reference tool and parity-tested against a copy of it.
 - The entity table and `classification_config.json` are read from `sentry.data`

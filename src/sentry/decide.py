@@ -169,7 +169,7 @@ def _classifiable_text(arguments: Any, text: str) -> str | None:
     too: when the projection serialises them whole (:func:`~sentry.classification.is_projectable`
     is false), as :func:`~sentry.audit.arguments_json` does, and they are not ``None``
     (which the projection serialises as ``null``, the audit as ``{}``). Else ``None``: the
-    projection is another text (a bare string, the message bodies), made by classify."""
+    projection is another text (a bare string, the message bodies and the rest), made by classify."""
     if arguments is None or is_projectable(arguments):
         return None
     return text

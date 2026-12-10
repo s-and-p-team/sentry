@@ -65,6 +65,14 @@ _FIXTURES: list[tuple[str, list[list]]] = [
     ("the password is hunter2guessme!", [[16, 31, "PW"]]),
     # An unknown tag not present in the CSV → reference defaults it to INTERNAL.
     ("mystery token blah", [[0, 13, "NOT_A_REAL_TAG"]]),
+    # The projection of an envelope with a bare-string message and a sibling key (review
+    # round 6, finding 1): the body, then the rest of the payload. The reference tool reads
+    # text and annotations, not payloads, so the projection is outside it; its logic agrees
+    # on the projected text.
+    (
+        'hello\n{"messages": [{}, "4111 1111 1111 1111"], "note": "SSN 123-45-6789"}',
+        [[25, 44, "PCN"], [61, 72, "SSN"]],
+    ),
 ]
 
 

@@ -74,7 +74,7 @@ def test_findings_offsets_index_the_projected_text_not_the_jsonb() -> None:
     """A **Finding**'s ``text`` is sliced from the projected **Classifiable
     text**, so the detector's offsets index the projection — not the raw JSONB.
     (The projected text of this payload is exactly its message body.)"""
-    content = {"messages": [{"message.role": "user", "message.content": "email jane@doe.org"}]}
+    content = {"messages": [{"message.content": "email jane@doe.org"}]}
 
     class FakeDetector:
         def detect(self, text: str) -> list[tuple[int, int, str]]:

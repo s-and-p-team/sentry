@@ -5,7 +5,7 @@ P-classification projects a **Payload**'s JSONB ``content`` into its single
 **Content kind** is the referencing leg's, not the payload's (one row of bytes can
 sit under two kinds on two legs), so the rule recognises shapes, not kinds: a bare
 string is used verbatim; the LLM message-list envelope projects to its message
-bodies; anything else falls back to serializing the whole ``content`` JSONB to a
+bodies, then the rest of the payload; anything else falls back to serializing the whole ``content`` JSONB to a
 canonical string — best-effort, and the coverage-gap signal.
 
 The ``content`` shapes here are exactly what the two P-interactions algorithms
@@ -24,7 +24,8 @@ from sentry.classification import projection
 
 def test_message_list_concatenates_message_contents() -> None:
     """The LLM envelope projects to the concatenation of the messages'
-    ``message.content`` bodies — the human-meaningful prose, not the JSON envelope."""
+    ``message.content`` bodies — the human-meaningful prose first, so a body's
+    findings keep their offsets — then the rest of the payload, canonically."""
     content = {
         "messages": [
             {"message.role": "system", "message.content": "You are a helpful agent."},
@@ -32,28 +33,52 @@ def test_message_list_concatenates_message_contents() -> None:
         ]
     }
     text = projection.project(content)
-    assert "You are a helpful agent." in text
-    assert "My SSN is 123-45-6789." in text
-    # The JSON structure itself must not leak into the classifiable text.
-    assert "message.role" not in text
-    assert "{" not in text
+    rest = {"messages": [{"message.role": "system"}, {"message.role": "user"}]}
+    assert text == "You are a helpful agent.\nMy SSN is 123-45-6789.\n" + json.dumps(rest, sort_keys=True)
+    assert text.index("My SSN is 123-45-6789.") == len("You are a helpful agent.\n")
 
 
 def test_single_message_projects_to_its_body() -> None:
+    assert projection.project({"messages": [{"message.content": "Booking confirmed."}]}) == "Booking confirmed."
     content = {"messages": [{"message.role": "assistant", "message.content": "Booking confirmed."}]}
-    assert projection.project(content) == "Booking confirmed."
+    assert projection.project(content) == 'Booking confirmed.\n{"messages": [{"message.role": "assistant"}]}'
 
 
-def test_messages_without_content_are_skipped() -> None:
+def test_messages_without_content_are_kept_in_the_rest() -> None:
     """A message carrying no ``message.content`` (e.g. a pure tool-call turn)
-    contributes nothing rather than a blank line — only real prose is projected."""
+    contributes no body, and is classified whole in the rest of the payload."""
     content = {
         "messages": [
             {"message.role": "assistant", "message.tool_calls.0.tool_call.function.name": "search"},
             {"message.role": "user", "message.content": "Find flights to Tokyo."},
         ]
     }
-    assert projection.project(content) == "Find flights to Tokyo."
+    text = projection.project(content)
+    assert text.startswith("Find flights to Tokyo.\n")
+    assert '"message.tool_calls.0.tool_call.function.name": "search"' in text
+
+
+def test_nothing_beside_the_message_bodies_goes_unclassified() -> None:
+    """Review round 6, finding 1 (a fail-open): only the ``message.content`` bodies
+    were classified, so a card number sent as a bare-string message, an SSN in a
+    message's other key or a key beside ``messages`` was never seen. Each is now in
+    the classified text, after the bodies, in one deterministic order."""
+    ssn, card = "123-45-6789", "4111 1111 1111 1111"
+    bare = {"messages": [{"message.content": "hello"}, card]}
+    assert card in projection.project(bare)
+    in_message = {"messages": [{"message.content": "hello", "message.note": ssn}]}
+    assert ssn in projection.project(in_message)
+    sibling = {"messages": [{"message.content": "hello"}, card], "note": f"SSN {ssn}"}
+    text = projection.project(sibling)
+    assert ssn in text and card in text
+    assert text.startswith("hello\n")
+    assert projection.is_projectable(sibling) is True
+    # A non-text body (a list) is kept, too.
+    listed = {"messages": [{"message.content": "hello"}, {"message.content": [ssn]}]}
+    assert ssn in projection.project(listed)
+    # Deterministic: the same payload, keys in another order, is the same text.
+    reordered = {"note": f"SSN {ssn}", "messages": [{"message.content": "hello"}, card]}
+    assert projection.project(reordered) == text
 
 
 def test_message_list_with_no_text_at_all_is_serialized_whole() -> None:
