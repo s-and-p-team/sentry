@@ -353,6 +353,37 @@ def test_a_grant_listing_every_operation_and_every_agent_is_the_same_blanket_gra
     assert out.unmatched == ["grant names no operation or agent: Developers may do anything."]
 
 
+@pytest.mark.parametrize(
+    ("operations", "agents", "given_ops", "given_agents", "kept"),
+    [
+        # one operation given, named: an ordinary grant, through every agent
+        (["GitHub.issue_read"], [], {"GitHub.issue_read": "read"}, AGENTS, True),
+        # an agent's own policy (one agent), named, with its two operations listed: every operation,
+        # but through the agent it names, which is an ordinary grant
+        (["GitHub.issue_read", "GitHub.add_issue_comment"], ["qa-signoff"],
+         {"GitHub.issue_read": "read", "GitHub.add_issue_comment": "comment"}, {"qa-signoff": "qa"}, True),
+        # two operations given, each listed, through every agent (empty): blanket
+        (["GitHub.issue_read", "GitHub.add_issue_comment"], [],
+         {"GitHub.issue_read": "read", "GitHub.add_issue_comment": "comment"}, {"qa-signoff": "qa"}, False),
+        # the only agent named, no operations: every operation, but the agent is named
+        ([], ["qa-signoff"], OPS, {"qa-signoff": "qa"}, True),
+        # the only operation and the only agent named
+        (["GitHub.issue_read"], ["qa-signoff"], {"GitHub.issue_read": "read"}, {"qa-signoff": "qa"}, True),
+        # two or more agents given, each listed, and no operations: blanket
+        ([], list(AGENTS), OPS, AGENTS, False),
+        # empty always means every, whatever was given
+        ([], [], {"GitHub.issue_read": "read"}, {"qa-signoff": "qa"}, False),
+    ],
+)  # fmt: skip
+def test_listing_every_one_given_means_every_only_for_two_or_more(operations, agents, given_ops, given_agents, kept):
+    """Review round 2, the user's decision: naming the only operation, or the only agent given, is
+    naming it; "every" by listing counts only when two or more are given."""
+    grant = RoleRule(text="Testers may use it.", kind="grant", operations=operations, agents=agents, roles=["tester"])
+    out = checked(Split(role_rules=[grant]), given_ops, given_agents, ROLES)
+    assert (out.role_rules == [grant]) is kept
+    assert out.unmatched == ([] if kept else ["grant names no operation or agent: Testers may use it."])
+
+
 def test_a_grant_naming_some_agents_and_no_operations_is_kept():
     some = RoleRule(text="Testers may use the QA agent.", kind="grant", agents=["qa-signoff"], roles=["tester"])
     assert checked(Split(role_rules=[some]), OPS, AGENTS, ROLES).role_rules == [some]

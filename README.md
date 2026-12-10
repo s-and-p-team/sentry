@@ -310,7 +310,8 @@ mine = split(agent_text, own_operations, {"support-bot": agents["support-bot"]},
   An `already_allowed` entry that is not verbatim is left out; one that is a clause, not a
   whole sentence, is carried but covers nothing.
 - **A grant names what it allows.** An empty `operations` or `agents` means "every". A grant
-  whose operations and agents each cover every one given (empty, or listing each) would open
+  whose operations and agents each cover every one given (empty, or listing each of two or
+  more given; naming the only one given is naming it) would open
   every operation through every agent, so `checked` refuses it (unmatched,
   `grant names no operation or agent: ...`); one naming some of the agents or operations is
   kept. A restrict with both empty is kept:
