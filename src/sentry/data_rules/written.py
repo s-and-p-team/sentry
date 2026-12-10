@@ -339,8 +339,12 @@ def compose(org: Write | None, agents: list[Write], *, source: catalog.Source = 
     The envelope, and the organisation's rules while none is written, come from the
     catalogue at *source* (:func:`catalog.load_rules_source`; the shipped one by
     default)."""
-    policy = copy.deepcopy(catalog.load_rules_source(source))
-    rules = org.keyed_rules() if org is not None else policy["rules"]
+    catalogue = catalog.load_rules_source(source)
+    # The envelope is copied; the catalogue's rules only when they are the organisation's,
+    # never when a written organisation replaces them.
+    # (The rules' place is kept, so the policy's keys are in the catalogue's order.)
+    policy = {key: None if key == "rules" else copy.deepcopy(value) for key, value in catalogue.items()}
+    rules = org.keyed_rules() if org is not None else copy.deepcopy(catalogue["rules"])
     for agent in sorted(agents, key=lambda w: w.agent_name):
         rules = [*rules, *agent.keyed_rules()]
     policy["rules"] = rules
@@ -381,8 +385,10 @@ class ComposedPolicy:
 
     @functools.cached_property
     def _sentence_of(self) -> dict[str, str]:
+        # Each rule's key and sentence, read as written: no rule is copied (keyed_rules
+        # copies each to key it, and keys it as prefix + rule_id with the sentence).
         writes = ([self.organisation] if self.organisation else []) + list(self.agents)
-        return {r["rule_id"]: r["source_text"] for w in writes for r in w.keyed_rules()}
+        return {w.prefix + r["rule_id"]: r["source_text"] for w in writes for r in w.rules}
 
     def sentences(self, triggered_rule_ids: list[str]) -> list[str]:
         """The sentences of the written rules among *triggered_rule_ids*, in their order,

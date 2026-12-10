@@ -299,3 +299,64 @@ def test_the_empty_lists_a_written_rule_may_carry_are_still_taken():
     rule = _rule(rule_categories=[], rule_sources=[], unless={"accessing_user_roles": []})
     rule["rule_decision"]["allowed_actions"] = []
     assert written.check_write(_write(rule), scope_kind="organisation").rules == [rule]
+
+
+def _old_compose(org, agents, source=None):
+    # compose() before review round 6, finding 10: the whole catalogue deep-copied.
+    policy = copy.deepcopy(catalog.load_rules_source(source))
+    rules = org.keyed_rules() if org is not None else policy["rules"]
+    for agent in sorted(agents, key=lambda w: w.agent_name):
+        rules = [*rules, *agent.keyed_rules()]
+    policy["rules"] = rules
+    if org is not None:
+        policy["version"] = f"{org.policy['name']}@{org.policy['version']}"
+    return policy
+
+
+def _writes():
+    org = written.check_write(_write(_rule(), _rule("R2", text="Never post an SSN.")), scope_kind="organisation")
+    bot = written.check_write(
+        _write(_rule("R1", text="The bot never posts email."), scope=_agent_scope("bot")),
+        scope_kind="agent",
+        agent_name="bot",
+    )
+    return org, bot
+
+
+def test_compose_copies_the_envelope_only_and_composes_the_same_policy(monkeypatch):
+    """Review round 6, finding 10: compose deep-copied the whole shipped catalogue, its
+    rules too, even when the organisation's write replaces them."""
+    org, bot = _writes()
+    for scopes in ((org, [bot]), (None, [bot]), (org, []), (None, [])):
+        composed = written.compose(*scopes)
+        assert composed == _old_compose(*scopes)
+        assert list(composed) == list(_old_compose(*scopes))  # the keys in the same order
+    copied = []
+    real = copy.deepcopy
+    monkeypatch.setattr(written.copy, "deepcopy", lambda value, *a: copied.append(value) or real(value, *a))
+    shipped = catalog.load_rules_source()["rules"]
+    written.compose(org, [bot])
+    assert not any(value is shipped or any(value is r for r in shipped) for value in copied)
+    copied.clear()
+    assert written.compose(None, [])["rules"] == shipped
+    assert any(value is shipped for value in copied)  # the catalogue's rules, when they are enforced
+
+
+def test_the_sentences_are_read_without_copying_a_rule(monkeypatch):
+    org, bot = _writes()
+    policy = written.compose_policy(org, [bot])
+
+    def no_copy(self):
+        raise AssertionError("keyed_rules copies every rule")
+
+    monkeypatch.setattr(written.Write, "keyed_rules", no_copy)
+    assert policy.sentences(["agent/bot/R1", "org/R2", "org/R1", "DG-001", "org/R2"]) == [
+        "The bot never posts email.",
+        "Never post an SSN.",
+        "Email addresses must never be posted to GitHub.",
+    ]
+    assert policy._sentence_of == {
+        "org/R1": "Email addresses must never be posted to GitHub.",
+        "org/R2": "Never post an SSN.",
+        "agent/bot/R1": "The bot never posts email.",
+    }
