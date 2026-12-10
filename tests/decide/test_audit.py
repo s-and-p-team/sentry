@@ -344,8 +344,9 @@ def _hash_of_the_span(monkeypatch):
 @pytest.mark.parametrize("arguments", [{"body": "SSN 123-45\ud800-6789"}, "lone \udfff low"])
 def test_arguments_with_a_lone_surrogate_are_refused_and_their_span_is_sent(monkeypatch, arguments):
     """The span used to fail to encode (UnicodeEncodeError), so the refused call was never
-    recorded. The span now carries U+FFFD for each byte of the surrogate's (surrogatepass)
-    encoding, and the payload hash is of those same bytes."""
+    recorded. The span now carries one U+FFFD for each lone surrogate (review round 12,
+    finding 5: it was one per byte of its surrogatepass encoding, three), and the payload
+    hash is of those same bytes."""
     import hashlib
 
     from sentry.audit import arguments_json
@@ -359,18 +360,61 @@ def test_arguments_with_a_lone_surrogate_are_refused_and_their_span_is_sent(monk
     request, response = _otlp.spans(post.exports[0])
     assert response["attributes"]["lineage.outcome"] == "denied"
     value = request["attributes"]["input.value"]
-    expected = arguments_json(arguments).encode("utf-8", "surrogatepass").decode("utf-8", "replace")
-    assert value == expected and "�" in value
+    expected = arguments_json(arguments).replace("\ud800", "�").replace("\udfff", "�")
+    assert value == expected and value.count("�") == 1
     assert request["attributes"]["http.request.body.size"] == len(value.encode())
     assert hashed == [hashlib.sha256(value.encode()).hexdigest()]
 
 
 def test_a_surrogate_pair_given_as_two_code_units_is_its_character():
-    from sentry.audit import utf8
+    """utf8() made each surrogate three U+FFFD, one per byte of its surrogatepass form, and a
+    valid pair given as two code units six, against its docstring (review round 12, finding 5).
+    A pair is its character, and a lone surrogate one U+FFFD."""
+    from sentry.audit import utf8, utf8_size
 
+    pair = "\ud83d\ude00"
+    assert len(pair) == 2
+    assert utf8(pair) == "\U0001f600".encode()
+    assert utf8(f"a{pair}b") == "a\U0001f600b".encode()
     assert utf8("😀") == "\U0001f600".encode()
-    assert utf8("a\ud800b") == "a���b".encode()
+    assert utf8("a\ud800b") == "a�b".encode()
+    assert utf8("a\udfffb") == "a�b".encode()
+    assert utf8("\ude00\ud83d") == "��".encode()  # reversed: two lone surrogates
+    assert utf8(f"\ud83d{pair}") == "�\U0001f600".encode()
     assert utf8("plain é") == "plain é".encode()
+    for text in (pair, "a\ud800b", "\ude00\ud83d", f"\ud83d{pair}"):
+        assert utf8_size(text) == len(utf8(text))
+
+
+@pytest.mark.parametrize("offset", [0, 1, 2])
+def test_a_pair_across_a_size_chunk_is_counted_as_its_character(offset):
+    """A chunk ending between a pair's two code units would count two U+FFFD, not the pair."""
+    import sentry.audit as audit_module
+    from sentry.audit import utf8, utf8_size
+
+    text = "é" * (audit_module._SIZE_CHUNK - 2 + offset) + "\ud83d\ude00" * 3 + "\ud800" + "x"
+    expected = 2 * (audit_module._SIZE_CHUNK - 2 + offset) + 4 * 3 + 3 + 1  # é, three pairs, U+FFFD, x
+    assert utf8_size(text) == len(utf8(text)) == expected
+
+
+def test_a_pair_given_as_two_code_units_is_refused_and_hashed_as_its_character(monkeypatch):
+    """The span and the payload hash read the pair as its character; decide() still refuses
+    the text as not well-formed (Python's UTF-8 has no form for a surrogate code point), and
+    records it."""
+    import hashlib
+
+    hashed = _hash_of_the_span(monkeypatch)
+    post = Recorder()
+    audit = _sender(post)
+    decision = _decide(FakeOpa(), arguments={"body": "hi \ud83d\ude00"}, audit=audit, tool="add_issue_comment")
+    assert decision.outcome == UNDECIDED and "well-formed" in decision.reason
+    assert decision.audit is not None and audit.flush(5)
+    request, response = _otlp.spans(post.exports[0])
+    assert response["attributes"]["lineage.outcome"] == "denied"
+    value = request["attributes"]["input.value"]
+    assert value == '{"body": "hi \U0001f600"}'
+    assert request["attributes"]["http.request.body.size"] == len(value.encode())
+    assert hashed == [hashlib.sha256(value.encode()).hexdigest()]
 
 
 def test_a_lone_surrogate_in_any_fact_loses_no_span():
@@ -578,9 +622,10 @@ def _request_attributes(span: bytes) -> dict:
         "x" * 300_000,
         "😀a" * 70_000,
         "é" * 70_000 + "\ud800" + "x" * 70_000,  # a lone surrogate past the cut
-        "a😀" * 40_000,  # a pair given as two code units
+        "a😀" * 40_000,
+        "\ud83d\ude00a" * 40_000,  # a pair given as two code units, one across a chunk's end
     ],
-    ids=["two-byte", "ascii", "four-byte", "lone-surrogate", "split-pair"],
+    ids=["two-byte", "ascii", "four-byte", "lone-surrogate", "emoji-pairs", "split-pair"],
 )
 def test_a_large_arguments_text_is_cut_from_a_prefix_and_sized_in_chunks(monkeypatch, text):
     import sentry.audit as audit_module
@@ -598,7 +643,7 @@ def test_a_large_arguments_text_is_cut_from_a_prefix_and_sized_in_chunks(monkeyp
     span = request_span(
         b"\x01" * 16, b"\x02" * 8, agent="a", namespace="dam", host="h", tool="t", arguments=None, arguments_text=text
     )
-    assert max(encoded) <= audit_module._SIZE_CHUNK  # never the whole text in one encode
+    assert max(encoded) <= audit_module._SIZE_CHUNK + 1  # never the whole text in one encode
     attributes = _request_attributes(span)
     assert attributes["http.request.body.size"] == len(expected)
     assert attributes["input.value"] == expected[:4096].decode("utf-8", errors="ignore") + "…[truncated]"

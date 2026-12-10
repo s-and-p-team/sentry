@@ -190,12 +190,16 @@ def labels_of(verdict: Verdict) -> tuple[str, ...]:
 def _text_hash(text: str) -> str:
     """The payload hash of *text*: :func:`decide` hashes the same text the audit span carries
     (:func:`sentry.audit.arguments_json`), as the span encodes it (:func:`sentry.audit.utf8`:
-    a lone surrogate as U+FFFD), so the two agree for any text and the hash never raises."""
+    a lone surrogate as one U+FFFD, a pair given as two code units as its character), so the
+    two agree for any text and the hash never raises."""
     return hashlib.sha256(utf8(text)).hexdigest()
 
 
 def _well_formed(text: str) -> bool:
-    """Whether *text* is well-formed Unicode: no lone surrogate, which UTF-8 has no form for."""
+    """Whether *text* is well-formed Unicode: no surrogate code point, which UTF-8 has no
+    form for. A lone surrogate is refused, and so is a pair given as two code units (the
+    span and the hash read it as its character, but the classifier would read two code
+    units): fail closed."""
     try:
         text.encode("utf-8")
     except UnicodeEncodeError:

@@ -102,16 +102,16 @@ def _len(field: int, payload: bytes) -> bytes:
 
 
 def utf8(text: str) -> bytes:
-    """*text* as UTF-8, a lone surrogate (which UTF-8 has no form for) as U+FFFD: encoded
-    with ``surrogatepass``, then decoded with ``replace``, so a surrogate pair given as two
-    code units is still its character, and a lone one is the replacement character, never a
-    ``?`` that reads as the data's own. The span carries these bytes and the decision hashes
-    them (:func:`sentry.decide.decide`), so a call whose arguments hold a lone surrogate is
-    still recorded, as it was hashed."""
+    """*text* as UTF-8, a lone surrogate (which UTF-8 has no form for) as one U+FFFD: the
+    code units are read as UTF-16 (encoded with ``surrogatepass``, decoded with
+    ``replace``), so a surrogate pair given as two code units is its character, and each
+    lone one is a single replacement character, never a ``?`` that reads as the data's own.
+    The span carries these bytes and the decision hashes them (:func:`sentry.decide.decide`),
+    so a call whose arguments hold a lone surrogate is still recorded, as it was hashed."""
     try:
         return text.encode("utf-8")
     except UnicodeEncodeError:
-        return text.encode("utf-8", "surrogatepass").decode("utf-8", "replace").encode("utf-8")
+        return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace").encode("utf-8")
 
 
 #: The most characters :func:`utf8_size` encodes at a time: the arguments' size is counted
@@ -122,12 +122,20 @@ _SIZE_CHUNK = 1 << 16
 
 def utf8_size(text: str) -> int:
     """``len(utf8(text))``, without encoding *text* whole: an ASCII text's length is its
-    size; any other is encoded :data:`_SIZE_CHUNK` characters at a time. Exact: UTF-8
-    encodes each character on its own, and :func:`utf8` gives each surrogate code unit (a
-    lone one, or half of a pair given as two) the same bytes in a chunk as in the whole."""
+    size; any other is encoded about :data:`_SIZE_CHUNK` characters at a time. Exact: UTF-8
+    encodes each character on its own, and a chunk never ends between the two code units
+    of a surrogate pair (a chunk ending on a high surrogate takes the next code unit too),
+    so :func:`utf8` reads each pair, and each lone surrogate, in a chunk as in the whole."""
     if text.isascii():
         return len(text)
-    return sum(len(utf8(text[i : i + _SIZE_CHUNK])) for i in range(0, len(text), _SIZE_CHUNK))
+    size, start = 0, 0
+    while start < len(text):
+        end = start + _SIZE_CHUNK
+        if end < len(text) and "\ud800" <= text[end - 1] <= "\udbff":
+            end += 1
+        size += len(utf8(text[start:end]))
+        start = end
+    return size
 
 
 def _str(field: int, value: str) -> bytes:

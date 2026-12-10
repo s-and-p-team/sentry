@@ -937,14 +937,15 @@ roles, and the intersection is the only one true of each person.
   `namespace` is `lineage.self.namespace`, a DNS label. `flush(timeout)` waits for the queue,
   for tests and shutdown. The span's `input.value` is the arguments as the decision hashes
   them (`arguments_json`: keys sorted, a value JSON has no form for as its `str`, and no
-  arguments as `{}`), encoded by `sentry.audit.utf8`: a lone surrogate, which UTF-8 has no
-  form for, is encoded with `surrogatepass` and decoded with `replace` (U+FFFD for each of
-  its bytes; a pair given as two code units stays its character), and the payload hash is
-  of the same bytes. `decide()` refuses such arguments (`undecided`) and still records the
-  call. Only a prefix of the text is encoded for `input.value` (its first `max_payload_bytes`
-  characters, then cut to as many bytes), and `http.request.body.size` is counted without
-  encoding the whole text (`utf8_size`: an ASCII text's length, any other encoded 64 Ki
-  characters at a time), so a large argument is never copied whole on the caller's thread;
+  arguments as `{}`), encoded by `sentry.audit.utf8`: the code units are read as UTF-16
+  (`surrogatepass`, then `replace`), so a pair given as two code units is its character and
+  a lone surrogate, which UTF-8 has no form for, is one U+FFFD; the payload hash is of the
+  same bytes. `decide()` refuses arguments holding any surrogate code point, lone or paired
+  (`undecided`), and still records the call. Only a prefix of the text is encoded for
+  `input.value` (its first `max_payload_bytes` characters, then cut to as many bytes), and
+  `http.request.body.size` is counted without encoding the whole text (`utf8_size`: an ASCII
+  text's length, any other encoded 64 Ki characters at a time, a chunk never ending between
+  a pair's two code units), so a large argument is never copied whole on the caller's thread;
   a small one's span is as it was. `arguments_json` never raises: arguments JSON cannot serialise (keys of mixed types,
   a cycle, nesting deeper than `MAX_ARGUMENTS_DEPTH`, 256 levels of objects and arrays,
   `ArgumentsTooDeep` on every Python) are `{"sentry.not_serialisable": <error type>, "repr": <a
