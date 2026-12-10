@@ -982,3 +982,51 @@ def test_strictest_of_no_decision_raises_a_typed_error():
     with pytest.raises(opa_input.NoTierDecided, match="no tier was asked"):
         opa_input.strictest([])
     assert issubclass(opa_input.NoTierDecided, ValueError)
+
+
+def _severity_max_before_round_8(a, b, *, order):
+    """severity_max as it was before review round 8, finding 9: the rank resolved per call."""
+    from sentry.severity import enforcement_rank, rank_map, risk_level_rank
+
+    order = tuple(order)
+    if order == opa_input.ENFORCEMENT_ORDER:
+        rank = enforcement_rank
+    elif order == opa_input.RISK_LEVEL_ORDER:
+        rank = risk_level_rank
+    else:
+        ranks = rank_map(order)
+
+        def rank(value):
+            return ranks.get(value, len(order)) if isinstance(value, str) else len(order)
+
+    def ranked(value):
+        return len(order) + 1 if value is None else rank(value)
+
+    return a if ranked(a) <= ranked(b) else b
+
+
+def test_severity_max_resolves_its_rank_once_per_order_with_identical_results():
+    """Review round 8, finding 9: severity_max rebuilt the tuple, the comparisons and the rank
+    closures on every call (a roll-up calls it once per record). The rank function is cached
+    per order, keyed by the tuple (a list of the same values is the same order), and every
+    result is the one before."""
+    custom = ("red", "amber", "green")
+    odd = [None, "", "unknown", "totally-unknown", 3, ("x",), "critical", "block", "red"]
+    for order in (
+        opa_input.RISK_LEVEL_ORDER,
+        list(opa_input.RISK_LEVEL_ORDER),
+        opa_input.ENFORCEMENT_ORDER,
+        list(opa_input.ENFORCEMENT_ORDER),
+        custom,
+        list(custom),
+    ):
+        values = [*order, *odd]
+        for a in values:
+            for b in values:
+                got = opa_input.severity_max(a, b, order=order)
+                assert got is _severity_max_before_round_8(a, b, order=order), (order[0], a, b)
+
+    rank = opa_input._severity_rank
+    assert rank(opa_input.RISK_LEVEL_ORDER) is rank(tuple(list(opa_input.RISK_LEVEL_ORDER)))
+    assert rank(custom) is rank(("red", "amber", "green"))
+    assert rank(custom) is not rank(opa_input.ENFORCEMENT_ORDER)

@@ -8,6 +8,8 @@ import subprocess
 import sys
 from importlib import resources
 
+import pytest
+
 from sentry.severity import ENFORCEMENT_ORDER, RISK_LEVEL_ORDER
 
 
@@ -57,7 +59,17 @@ def test_the_rank_maps_are_module_level_and_read_through_rank_map():
     assert severity.rank_map(("b", "a")) == {"b": 0, "a": 1}
 
 
-def test_severity_max_and_the_oracle_rank_through_the_module_maps(monkeypatch):
+@pytest.fixture
+def _fresh_severity_rank():
+    """Requested before monkeypatch, so torn down after it: the ranks the spies were resolved
+    into are dropped once the spies are gone."""
+    from sentry.data_rules import opa_input
+
+    yield
+    opa_input._severity_rank.cache_clear()
+
+
+def test_severity_max_and_the_oracle_rank_through_the_module_maps(_fresh_severity_rank, monkeypatch):
     from sentry import severity
     from sentry.data_rules import combining, opa_input
 
@@ -86,6 +98,9 @@ def test_severity_max_and_the_oracle_rank_through_the_module_maps(monkeypatch):
     monkeypatch.setattr(opa_input, "enforcement_rank", rank_spy)
     monkeypatch.setattr(combining, "enforcement_rank", rank_spy)
     monkeypatch.setattr(combining, "risk_level_rank", level_spy)
+    # severity_max resolves its rank once per order (review round 8, finding 9): drop what an
+    # earlier test resolved, so the spies are read (_fresh_severity_rank drops theirs after).
+    opa_input._severity_rank.cache_clear()
     assert opa_input.severity_max("low", "high", order=severity.RISK_LEVEL_ORDER) == "high"
     assert opa_input.severity_max("novel", None, order=severity.RISK_LEVEL_ORDER) == "novel"
     assert opa_input.severity_max("b", "a", order=("a", "b")) == "a"

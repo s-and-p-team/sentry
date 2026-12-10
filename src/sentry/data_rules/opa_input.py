@@ -22,6 +22,7 @@ as severe as ``critical`` (:func:`severity_max`). Where a value is a decision's
 from __future__ import annotations
 
 import dataclasses
+import functools
 import hashlib
 import json
 from collections.abc import Callable, Iterable, Sequence
@@ -124,6 +125,7 @@ class PolicyDecision:
     policy_version: str | None
 
 
+@functools.lru_cache(maxsize=64)
 def _severity_rank(order: tuple[str, ...]) -> Callable[[Any], float]:
     """How :func:`severity_max` ranks a value on *order*, failing closed. The order is
     compared by value, so a list or another tuple of the same values is the same order:
@@ -131,18 +133,20 @@ def _severity_rank(order: tuple[str, ...]) -> Callable[[Any], float]:
     is restrictive); on :data:`RISK_LEVEL_ORDER`, :func:`sentry.severity.risk_level_rank`
     (an unknown level is as severe as ``critical``); on an order of the caller's own, an
     unranked value after every ranked one (no meaning to fail closed to). ``None`` is no
-    value, after everything, on any order."""
+    value, after everything, on any order. Resolved once per order (cached on the tuple, at
+    most 64 orders): a roll-up calls :func:`severity_max` once per record."""
+    no_value = len(order) + 1
     if order == ENFORCEMENT_ORDER:
         rank = enforcement_rank
     elif order == RISK_LEVEL_ORDER:
         rank = risk_level_rank
     else:
-        ranks = rank_map(order)
+        ranks, unranked = rank_map(order), len(order)
 
         def rank(value: Any) -> float:
-            return ranks.get(value, len(order)) if isinstance(value, str) else len(order)
+            return ranks.get(value, unranked) if isinstance(value, str) else unranked
 
-    return lambda value: len(order) + 1 if value is None else rank(value)
+    return lambda value: no_value if value is None else rank(value)
 
 
 def severity_max(a: Any, b: Any, *, order: Sequence[str]) -> Any:
@@ -151,7 +155,7 @@ def severity_max(a: Any, b: Any, *, order: Sequence[str]) -> Any:
     permissive type; an unknown risk level beats every level but ``critical``; ``None``
     is no value and never wins. *order* is compared by value (a list of the same values is
     the same order). Never raises. When both rank the same, returns *a*."""
-    rank = _severity_rank(tuple(order))
+    rank = _severity_rank(order if type(order) is tuple else tuple(order))
     return a if rank(a) <= rank(b) else b
 
 
