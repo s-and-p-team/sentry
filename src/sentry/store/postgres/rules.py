@@ -18,10 +18,13 @@ first error is raised. After a clear refusal (OPA answered 4xx) nothing is put b
 Each stored row is held to the write check when read
 (:func:`~sentry.data_rules.written.check_stored`: the write check, and a compile of the row
 on its own; a rule that fails is skipped, the others kept), once per row content and
-envelope: the store keeps each row's write, when it passed whole, by the SHA-256 of the row
-and of the envelope of its ``rules_source`` (the one the row is compiled in), so a row
-unchanged since the last read, in an unchanged envelope, is not checked again. A refusal,
-or a write with a rule skipped, is never kept: the row is checked again on the next read.
+envelope: the store keeps each row's read (:class:`~sentry.data_rules.written.StoredRead`),
+whole or with rules skipped, by the SHA-256 of the row and of the envelope of its
+``rules_source`` (the one the row is compiled in), so a row unchanged since the last read,
+in an unchanged envelope, is not checked again, and a skip is logged once per distinct row
+and envelope, not on every read. A refusal of the whole row, or a read whose skip may have
+been transient (not :attr:`~sentry.data_rules.written.StoredRead.settled`), is never kept:
+the row is checked (and logged) again on the next read.
 A ``rules_source`` that cannot be read
 (:class:`~sentry.data_rules.catalog.CatalogUnavailable`, say) fails the read: it is
 raised, never taken as a row's refusal. ``stored()`` reads, and checks, the one scope it
@@ -132,11 +135,11 @@ class PostgresRuleStore:
     def __init__(self, pool: psycopg_pool.ConnectionPool, *, rules_source: catalog.Source = None) -> None:
         self._pool = pool
         self._rules_source = rules_source
-        # Each row's write, when it passed the write check whole (a refusal, or a write with
-        # a rule skipped, is never kept), by the
-        # hash of its envelope and of the row's content; pruned to the rows stored at each
-        # full read.
-        self._checks: dict[str, Write] = {}
+        # Each row's read, when it is keepable (a write, whole or with rules skipped, every
+        # skip settled: StoredRead.keepable; a refusal of the whole row is never kept), by
+        # the hash of its envelope and of the row's content; pruned to the rows stored at
+        # each full read.
+        self._checks: dict[str, StoredRead] = {}
         self._checks_lock = threading.Lock()
         # The catalogue last loaded from rules_source and its envelope's hash.
         self._envelope: tuple[dict[str, Any], str] | None = None
@@ -154,11 +157,13 @@ class PostgresRuleStore:
 
     def _checker(self, seen: set[str] | None = None) -> Callable[[Row], Write | None]:
         """:func:`_check_row` of each row, once per row content and envelope: a row unchanged
-        since it passed, in the same envelope, is not checked again; a refused row is
-        checked on every read. The write kept is returned, not a copy: compose reads it and
-        never changes it (``keyed_rules`` copies each rule it keys), and :meth:`stored`
-        copies the one it hands out. Each row's content hash is computed once per read of
-        the row; its key is added to *seen*."""
+        since its keepable read (whole, or with rules skipped, each skip settled), in the
+        same envelope, is not checked again, nor its skip logged again; a refused row, or
+        one whose skip may have been transient, is checked on every read. The write kept
+        is returned, not a copy: compose reads it and never changes it (``keyed_rules``
+        copies each rule it keys), and :meth:`stored` copies the one it hands out. Each
+        row's content hash is computed once per read of the row; its key is added to
+        *seen*."""
         catalogue, envelope = self._catalogue()
 
         def check(row: Row) -> Write | None:
@@ -170,11 +175,11 @@ class PostgresRuleStore:
                 with self._checks_lock:
                     kept = self._checks.get(key)
                 if kept is not None:
-                    return kept
+                    return kept.write
             checked = _check_row(row, self._rules_source, catalogue)
-            if key is not None and checked.complete:
+            if key is not None and checked.keepable:
                 with self._checks_lock:
-                    self._checks[key] = checked.write
+                    self._checks[key] = checked
             return checked.write
 
         return check

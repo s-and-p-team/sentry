@@ -408,12 +408,37 @@ class StoredRead:
 
     write: Write | None
     skipped: tuple[Any, ...] = ()
+    #: Whether every refusal the read met is the row's own, the same on every read of the
+    #: same row in the same envelope (:func:`_settled`): ``False`` when one may have been
+    #: transient (a ``MemoryError``, an ``OSError``, a ``RecursionError``, ...), so the read
+    #: may differ next time.
+    settled: bool = True
 
     @property
     def complete(self) -> bool:
-        """Whether the whole write passed: a write, and no rule skipped. Only such a read is
-        one a store may keep (a refusal is checked again on every read)."""
+        """Whether the whole write passed: a write, and no rule skipped."""
         return self.write is not None and not self.skipped
+
+    @property
+    def keepable(self) -> bool:
+        """Whether a store may keep this read by the row's and the envelope's hash, and not
+        check (nor log) the row again: a write (whole, or with rules skipped), every skip
+        :attr:`settled`. A refusal of the whole write is never kept, and neither is a read
+        with a skip that may have been transient: keeping it would leave that rule out of
+        enforcement until the row changed."""
+        return self.write is not None and self.settled
+
+
+#: What a row's own refusal raises, the same on every read of the same row in the same
+#: envelope: the write check's and the compiler's (WriteRefused, ValueError,
+#: NotImplementedError), and what a malformed row's shape raises on its way through them.
+_ROW_REFUSALS = (WriteRefused, ValueError, TypeError, KeyError, IndexError, AttributeError, NotImplementedError)
+
+
+def _settled(exc: BaseException) -> bool:
+    """Whether *exc* is a row's own refusal (:data:`_ROW_REFUSALS`), not one that may be
+    transient (a ``MemoryError``, an ``OSError``, a ``RecursionError``)."""
+    return isinstance(exc, _ROW_REFUSALS) or isinstance(exc, jsonschema.ValidationError)
 
 
 def read_stored(
@@ -463,6 +488,12 @@ def check_stored(
       or rules that are not a list) is ``None``, absent (for the organisation, the shipped
       catalogue applies), logged at error.
 
+    The read is :attr:`StoredRead.settled` when every refusal it met is the row's own
+    (:data:`_ROW_REFUSALS`), the same on the next read of the same row in the same
+    envelope; a store keeps only such a read (:attr:`StoredRead.keepable`), so it logs
+    the skip once per distinct row and envelope, and checks again a read whose skip may
+    have been transient.
+
     A rule skipped is never enforced, and never blocks another scope's replace:
     :func:`check_write` holds a rule to the subset of fields from text, not to the whole
     schema (an ``unless`` or a list entry of the wrong type passes it), and such a rule
@@ -504,6 +535,7 @@ def check_stored(
         return StoredRead(None, ids)
     kept: list[dict[str, Any]] = []
     skipped: list[Any] = []
+    settled = True
     for rule in rules:
         rule_id = rule.get("rule_id") if isinstance(rule, dict) else None
         try:
@@ -511,17 +543,19 @@ def check_stored(
                 raise WriteRefused([f"rule_id given twice: {rule_id}"])
             one = check_write({**body, "rules": [rule]}, scope_kind=scope_kind, agent_name=agent_name)
             _compile_alone(one, catalogue)
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
             skipped.append(rule_id)
+            settled = settled and _settled(exc)
             continue
         kept.append(one.rules[0])
     write = dataclasses.replace(bare, rules=kept)
     if kept:
         try:
             _compile_alone(write, catalogue)
-        except Exception:  # noqa: BLE001 - each compiled alone, not together: none is kept
+        except Exception as exc:  # noqa: BLE001 - each compiled alone, not together: none is kept
             skipped, kept = list(ids), []
             write = bare
+            settled = settled and _settled(exc)
     if kept:
         log.error(
             "written rules: stored write of scope %r agent %r: rule ids %s fail the write check; "
@@ -540,7 +574,7 @@ def check_stored(
             *where,
             _ids(skipped),
         )
-        return StoredRead(None, tuple(skipped))
+        return StoredRead(None, tuple(skipped), settled)
     else:
         log.error(
             "written rules: stored write of scope %r agent %r: every rule (rule ids %s) fails the write check; "
@@ -548,7 +582,7 @@ def check_stored(
             *where,
             _ids(skipped),
         )
-    return StoredRead(write, tuple(skipped))
+    return StoredRead(write, tuple(skipped), settled)
 
 
 def _ids(ids: Iterable[Any]) -> str:

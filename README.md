@@ -710,10 +710,14 @@ catalogue = CachedCatalogue(dests, ttl=5, internal_patterns=["*.svc.cluster.loca
   shipped catalogue applies as before the organisation wrote; an agent's gives that agent
   no rules of its own (the organisation's still apply). Each is logged at error. A rule
   skipped is never enforced and never blocks another scope's `replace()`. It checks each row
-  once per content and envelope: a row that passed is kept in the store by the SHA-256 of
-  the row and of its `rules_source`'s envelope, so a row unchanged since it was read, in an
-  unchanged envelope, is not checked again; a refusal is never kept, so a refused row is
-  checked (and logged) on every read. A `rules_source` that cannot be read
+  once per content and envelope: a row's read (`StoredRead`), whole or with rules skipped,
+  is kept in the store by the SHA-256 of the row and of its `rules_source`'s envelope, so a
+  row unchanged since it was read, in an unchanged envelope, is not checked again, and a
+  skip is logged at error once per distinct row and envelope, not on every read. A refusal
+  of the whole row is never kept, so a refused row is checked (and logged) on every read;
+  nor is a read whose skip may have been transient (not `StoredRead.settled`: an error other
+  than the row's own refusal, a `MemoryError` or an `OSError`, say), so such a rule is
+  checked again on the next read, never left out until the row changes. A `rules_source` that cannot be read
   (`CatalogUnavailable`, say) fails the read: `composed()` and `stored()` raise it, never
   a policy that is missing the row's rules. `stored()` reads and checks only the scope it
   returns, and hands out a copy; `composed()`'s writes are the ones the store keeps (each

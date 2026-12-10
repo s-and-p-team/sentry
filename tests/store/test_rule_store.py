@@ -619,7 +619,7 @@ _DESTINATION_ONLY = {k: v for k, v in rule("OLD-DEST").items() if k != "data_ite
 
 
 @pytest.mark.postgres
-def test_the_postgres_store_keeps_a_mixed_rows_valid_rules_and_checks_it_on_every_read(postgres_pool, monkeypatch):
+def test_the_postgres_store_keeps_a_mixed_rows_valid_rules(postgres_pool, monkeypatch):
     from sentry.store.postgres import PostgresRuleStore
     from sentry.store.postgres import rules as rules_module
 
@@ -639,7 +639,7 @@ def test_the_postgres_store_keeps_a_mixed_rows_valid_rules_and_checks_it_on_ever
     assert [r["rule_id"] for r in composed.organisation.rules] == ["R1", "OLD-DEST"]
     assert "org/R1" in composed.rego and "org/OLD-DEST" in composed.rego and "OLD-ALLOW" not in composed.rego
     assert [r["rule_id"] for r in store.stored(ORGANISATION).rules] == ["R1", "OLD-DEST"]
-    assert checked == [ORGANISATION, ORGANISATION]  # a rule skipped: the row is not kept
+    assert checked == [ORGANISATION]  # a rule skipped, settled: the read is kept (round 11)
 
 
 @pytest.mark.opa
@@ -749,3 +749,84 @@ def test_a_character_the_store_cannot_keep_in_a_key_is_refused(rule_store):
     assert "a character the store cannot keep" in str(refused.value)
     assert "\x00" not in str(refused.value)  # the reason names the key with "?" in its place
     assert rule_store.stored(ORGANISATION) is None
+
+
+# --- review round 11, finding 6: a partly valid row is kept, its skip logged once ----------
+
+
+def _skip_logs(caplog) -> list[str]:
+    messages = [r.getMessage() for r in caplog.records if r.name == "sentry.data_rules.written"]
+    return [m for m in messages if "skipped" in m]
+
+
+@pytest.mark.postgres
+def test_a_partly_valid_row_is_checked_and_logged_once_per_row_and_envelope(postgres_pool, tmp_path, caplog):
+    """A row with a rule skipped was checked, and its skip logged at error, on every read
+    (every few seconds, on every replica). Its read is kept by the row's and the envelope's
+    hash: checked and logged once; again only when the row or the envelope changes."""
+    from sentry.store.postgres import PostgresRuleStore
+
+    allow = rule("OLD-ALLOW", rule_decision={"enforcement_type": "allow"})
+    _insert_row(postgres_pool, ORGANISATION, "", [rule("R1"), allow])
+    source = _envelope_of_its_own(tmp_path)
+    store = PostgresRuleStore(postgres_pool, rules_source=source)
+    with caplog.at_level("ERROR", logger="sentry.data_rules.written"):
+        for _ in range(3):
+            assert [r["rule_id"] for r in store.composed().organisation.rules] == ["R1"]
+            assert [r["rule_id"] for r in store.stored(ORGANISATION).rules] == ["R1"]
+    (logged,) = _skip_logs(caplog)
+    assert "'OLD-ALLOW'" in logged and "'R1'" in logged
+
+    caplog.clear()  # a changed envelope: checked, and logged, once more
+    source.write_text(json.dumps({**json.loads(source.read_text()), "version": "9.9.9"}))
+    with caplog.at_level("ERROR", logger="sentry.data_rules.written"):
+        store.composed()
+        store.composed()
+    assert len(_skip_logs(caplog)) == 1
+
+
+@pytest.mark.postgres
+def test_a_skip_that_may_be_transient_is_never_kept(postgres_pool, monkeypatch):
+    """Fail closed: a rule skipped for an error that may be transient (here a MemoryError)
+    is checked again on the next read, never left out of enforcement until the row changes."""
+    from sentry.data_rules import written
+    from sentry.store.postgres import PostgresRuleStore
+
+    _insert_row(postgres_pool, ORGANISATION, "", [rule("R1"), rule("R2", data_items=[{"list_of_entities": ["SSN"]}])])
+    store = PostgresRuleStore(postgres_pool)
+    real = written._compile_alone
+    failing = {"on": True}
+
+    def flaky(write, catalogue):
+        if failing["on"] and any(r["rule_id"] == "R2" for r in write.rules):
+            raise MemoryError
+        return real(write, catalogue)
+
+    monkeypatch.setattr(written, "_compile_alone", flaky)
+    assert [r["rule_id"] for r in store.composed().organisation.rules] == ["R1"]
+    failing["on"] = False
+    assert [r["rule_id"] for r in store.composed().organisation.rules] == ["R1", "R2"]
+
+
+def test_check_stored_says_whether_its_skips_are_settled(monkeypatch):
+    from sentry.data_rules import written
+
+    args = (ORGANISATION, "", {"name": "p", "version": "1"}, "x")
+    allow = rule("OLD-ALLOW", rule_decision={"enforcement_type": "allow"})
+    read = written.check_stored(*args, [rule("R1"), allow], [])
+    assert read.skipped == ("OLD-ALLOW",) and read.settled and read.keepable and not read.complete
+    whole = written.check_stored(*args, [rule("R1")], [])
+    assert whole.complete and whole.keepable
+    refused = written.check_stored(*args, [allow], [])
+    assert refused.write is None and not refused.keepable  # a refusal of the whole row: never kept
+
+    real = written._compile_alone
+
+    def flaky(write, catalogue):
+        if any(r["rule_id"] == "R2" for r in write.rules):
+            raise OSError("a transient failure")
+        return real(write, catalogue)
+
+    monkeypatch.setattr(written, "_compile_alone", flaky)
+    transient = written.check_stored(*args, [rule("R1"), rule("R2")], [])
+    assert transient.skipped == ("R2",) and not transient.settled and not transient.keepable
