@@ -15,7 +15,8 @@ agent's), split into the rules Sentry enforces on an agent's tool calls.
   A sentence that only permits what is allowed anyway makes nothing and is listed in
   ``already_allowed``. A sentence the split placed nowhere is reported too (``NOT_SPLIT``).
 - **Unmatched**: role rules refused for their quote, their kind or their names, and grants that
-  name no operation and no agent (``blanket``: a grant names what it allows).
+  cover every operation through every agent, by empty lists or by listing each (``blanket``: a
+  grant names what it allows).
 
 ``split`` is one LLM pass. Each rule's text is verbatim (``quoted``: a role rule's clause, a data
 rule's whole sentence; one that is not is asked for once more; still not, it is refused, never

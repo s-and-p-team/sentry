@@ -335,6 +335,29 @@ def test_a_grant_that_names_no_operation_and_no_agent_is_refused_never_a_blanket
     assert checked(found, OPS, AGENTS, ROLES) == found
 
 
+@pytest.mark.parametrize(
+    ("operations", "agents"),
+    [
+        (list(OPS), []),
+        ([], list(AGENTS)),
+        (list(OPS), list(AGENTS)),
+    ],
+)
+def test_a_grant_listing_every_operation_and_every_agent_is_the_same_blanket_grant(operations, agents):
+    """Review round 1: a grant listing each operation and each agent given (or empty and each)
+    grants as much as one with both empty, and is refused the same way."""
+    every = RoleRule(text="Developers may do anything.", kind="grant", operations=operations, agents=agents,
+                     roles=["developer"])  # fmt: skip
+    out = checked(Split(role_rules=[every, LABEL]), OPS, AGENTS, ROLES)
+    assert out.role_rules == [LABEL]
+    assert out.unmatched == ["grant names no operation or agent: Developers may do anything."]
+
+
+def test_a_grant_naming_some_agents_and_no_operations_is_kept():
+    some = RoleRule(text="Testers may use the QA agent.", kind="grant", agents=["qa-signoff"], roles=["tester"])
+    assert checked(Split(role_rules=[some]), OPS, AGENTS, ROLES).role_rules == [some]
+
+
 def test_a_grant_that_names_its_operations_or_its_agents_is_kept():
     by_agent = RoleRule(text="Testers may use the QA agent.", kind="grant", agents=["qa-signoff"], roles=["tester"])
     out = checked(Split(role_rules=[LABEL, by_agent]), OPS, AGENTS, ROLES)

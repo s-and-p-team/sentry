@@ -308,8 +308,10 @@ mine = split(agent_text, own_operations, {"support-bot": agents["support-bot"]},
   An `already_allowed` entry that is not verbatim is left out; one that is a clause, not a
   whole sentence, is carried but covers nothing.
 - **A grant names what it allows.** An empty `operations` or `agents` means "every". A grant
-  with both empty would open every operation through every agent, so `checked` refuses it
-  (unmatched, `grant names no operation or agent: ...`). A restrict with both empty is kept:
+  whose operations and agents each cover every one given (empty, or listing each) would open
+  every operation through every agent, so `checked` refuses it (unmatched,
+  `grant names no operation or agent: ...`); one naming some of the agents or operations is
+  kept. A restrict with both empty is kept:
   it refuses more, which fails closed.
 - **Checked.** Each sentence's data rules are checked together against dg's schema, the
   subset of fields a rule from text may use, the outcomes, the scope, the agents and the

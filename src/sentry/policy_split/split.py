@@ -448,6 +448,11 @@ def blanket(text: str) -> str:
     return f"{GRANT_NAMES_NOTHING}: {text}"
 
 
+def _every(named: list[str], given: set[str]) -> bool:
+    """Whether a role rule's list covers every one given: empty (it means "every"), or naming each."""
+    return not named or set(named) >= given
+
+
 def checked(
     found: Split,
     operations: Collection[str],
@@ -456,18 +461,17 @@ def checked(
 ) -> Split:
     """The split with every role rule's name checked against the facts: a role rule naming an
     operation, agent or role that does not exist is moved to unmatched, never enforced in part, and
-    one that is neither a grant nor a restrict is refused as ``classified`` refuses it. A grant that
-    names no operation and no agent (both empty: every operation through every agent) is refused
-    too (``blanket``): a grant names what it allows. A restrict with both empty is kept: it refuses
-    every operation to a person holding none of its roles, which fails closed. Data rules were
-    checked by the split (``errors_of``) and are kept as they are."""
+    one that is neither a grant nor a restrict is refused as ``classified`` refuses it. A grant whose
+    operations and agents each cover every one given (empty, which means "every", or listing each)
+    grants every operation through every agent: it is refused too (``blanket``), a grant names
+    what it allows. One that names some of the agents, or some of the operations, is kept. A
+    restrict with both empty is kept: it refuses every operation to a person holding none of its
+    roles, which fails closed. Data rules were checked by the split (``errors_of``) and are kept as they are."""
     operations, agents, roles = set(operations), set(agents), set(roles)
     out = found.model_copy(update={"role_rules": [], "unmatched": list(found.unmatched)})
     for rule in found.role_rules:
         if rule.kind not in KINDS:
             out.unmatched.append(unclear(rule.text))
-        elif rule.kind == "grant" and not rule.operations and not rule.agents:
-            out.unmatched.append(blanket(rule.text))
         elif (
             (set(rule.operations) - operations)
             or (set(rule.agents) - agents)
@@ -475,6 +479,8 @@ def checked(
             or (set(rule.roles) - roles)
         ):
             out.unmatched.append(rule.text)
+        elif rule.kind == "grant" and _every(rule.operations, operations) and _every(rule.agents, agents):
+            out.unmatched.append(blanket(rule.text))
         else:
             out.role_rules.append(rule)
     return out
