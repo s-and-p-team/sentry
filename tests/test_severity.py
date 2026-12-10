@@ -128,6 +128,8 @@ def test_one_enforcement_rank_ranks_as_the_three_it_replaces():
         if value is None:
             return len(order) + 1
         rank = severity.rank_map(order).get(value) if isinstance(value, str) else None
+        if order == severity.RISK_LEVEL_ORDER and value == "unknown":
+            rank = None  # review round 8, finding 3: the literal "unknown" fails closed too
         return unknown if rank is None else rank
 
     for order, unknown_rank in ((order, unknown), (severity.RISK_LEVEL_ORDER, 0.5)):
@@ -143,6 +145,11 @@ def test_risk_level_rank_is_as_severe_as_critical_for_an_unknown_level():
     from sentry import severity
 
     for value in severity.RISK_LEVEL_ORDER:
-        assert severity.risk_level_rank(value) == severity.RISK_LEVEL_RANK[value]
+        if value != "unknown":
+            assert severity.risk_level_rank(value) == severity.RISK_LEVEL_RANK[value]
+    # Review round 8, finding 3: the literal "unknown" ranked 5, below "none" (4).
+    assert severity.risk_level_rank("unknown") == severity.UNKNOWN_RISK_LEVEL_RANK == 0.5
+    assert severity.RISK_LEVEL_DECISION_RANK["unknown"] == 0.5
+    assert severity.RISK_LEVEL_RANK["unknown"] == 5, "the catalogue's sort keeps it last"
     for value in _ODD_VALUES:
         assert severity.risk_level_rank(value) == severity.UNKNOWN_RISK_LEVEL_RANK == 0.5

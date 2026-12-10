@@ -33,7 +33,7 @@ triggered_rules contains "DG-004" if {
 _rule_decisions := {"DG-001": {"risk_level": "critical", "enforcement_type": "block", "allowed_actions": ["redact"], "explanation": "PII detected in payload sent to UNTRUSTED_EXTERNAL destination. Data exfiltration risk.", "confidence": 0.95}, "DG-002": {"risk_level": "critical", "enforcement_type": "block", "allowed_actions": [], "explanation": "PHI (Protected Health Information) detected in payload sent to UNTRUSTED_EXTERNAL destination. HIPAA violation.", "confidence": 0.95}, "DG-004": {"risk_level": "critical", "enforcement_type": "block", "allowed_actions": [], "explanation": "RESTRICTED document detected in external sharing event to UNTRUSTED_EXTERNAL destination. Sharing prohibited.", "confidence": 0.95}}
 _rule_order := {"DG-001": 0, "DG-002": 1, "DG-004": 2}
 _rule_explanations := {}
-_risk_level_rank := {"critical": 0, "high": 1, "medium": 2, "low": 3, "none": 4, "unknown": 5}
+_risk_level_rank := {"critical": 0, "high": 1, "medium": 2, "low": 3, "none": 4, "unknown": 0.5}
 _enforcement_rank := {"block": 0, "quarantine": 1, "require_approval": 2, "redact": 3, "mask": 4, "anonymize": 5, "encrypt": 6, "escalate": 7, "notify": 8, "warn": 9, "log_only": 10, "audit": 11, "allow": 12}
 
 default policy_decision := {"risk_level": "none", "enforcement_type": "allow", "allowed_actions": [], "explanation": "No rules fired, falling back to default rule", "confidence": 1.0, "triggered_rules": ["0000"], "rule_combining_mode": "most_restrictive", "rule_explanations": {}, "policy_version": "1.0.0"}

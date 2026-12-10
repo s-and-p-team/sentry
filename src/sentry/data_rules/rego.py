@@ -38,7 +38,8 @@ implementation callers should pick between.
 
 Under ``most_restrictive``, the combined decision is built **per field**
 rather than by picking one winning rule: ``risk_level`` comes from whichever
-firing rule ranks most severe on :data:`RISK_LEVEL_ORDER`; ``enforcement_type``,
+firing rule ranks most severe on :data:`sentry.severity.RISK_LEVEL_DECISION_RANK` (an
+unknown level, the literal ``unknown`` included, as severe as ``critical``); ``enforcement_type``,
 ``allowed_actions``, and ``confidence`` all come together from whichever
 firing rule ranks most severe on :data:`ENFORCEMENT_ORDER` (so those three
 stay one rule's consistent judgment); ``explanation`` concatenates the two
@@ -65,7 +66,7 @@ from sentry import vocabulary
 from sentry.severity import (
     ENFORCEMENT_ORDER,
     PERMISSIVE_ENFORCEMENT,
-    RISK_LEVEL_ORDER,
+    RISK_LEVEL_DECISION_RANK,
     UNKNOWN_ENFORCEMENT_RANK,
     UNKNOWN_RISK_LEVEL_RANK,
     stated_risk_level,
@@ -622,6 +623,13 @@ def _rank_object(order: tuple[str, ...]) -> str:
     return f"{{{pairs}}}"
 
 
+def _rank_literal(ranks: dict[str, float]) -> str:
+    """*ranks* (each value to its rank, 0 the most severe) as a Rego object literal, in
+    *ranks*' order."""
+    pairs = ", ".join(f"{_lit(value)}: {_lit(rank)}" for value, rank in ranks.items())
+    return f"{{{pairs}}}"
+
+
 def _policy_version(policy: dict[str, Any]) -> dict[str, str]:
     """``{"policy_version": <the policy's version>}`` for every decision, the fallback
     included (:func:`sentry.data_rules.written.composed_version` for a composed policy);
@@ -692,7 +700,9 @@ def _combining_block(policy: dict[str, Any]) -> str:
         f"_rule_decisions := {{{decisions_by_id}}}",
         f"_rule_order := {{{order_by_id}}}",
         f"_rule_explanations := {{{explanations_by_id}}}",
-        f"_risk_level_rank := {_rank_object(RISK_LEVEL_ORDER)}",
+        # The ranks a decision reads (sentry.severity.RISK_LEVEL_DECISION_RANK): the literal
+        # "unknown" is as severe as an unrecognised level, never below "none".
+        f"_risk_level_rank := {_rank_literal(RISK_LEVEL_DECISION_RANK)}",
         f"_enforcement_rank := {_rank_object(ENFORCEMENT_ORDER)}",
         "",
         f"default policy_decision := {_lit(fallback)}",

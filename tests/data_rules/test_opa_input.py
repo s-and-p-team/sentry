@@ -91,7 +91,7 @@ def test_severity_max_an_unknown_risk_level_is_as_severe_as_critical():
     used to rank least severe, so any known level beat it. It now fails closed: as severe
     as critical (a known critical is kept on the tie), never raising."""
     order = opa_input.RISK_LEVEL_ORDER
-    for known in ("high", "medium", "low", "none", "unknown"):
+    for known in ("high", "medium", "low", "none"):
         assert opa_input.severity_max(known, "totally-unknown", order=order) == "totally-unknown", known
         assert opa_input.severity_max("totally-unknown", known, order=order) == "totally-unknown", known
     assert opa_input.severity_max("critical", "totally-unknown", order=order) == "critical"
@@ -953,3 +953,23 @@ def test_the_whitelist_and_the_catalogue_classify_every_host_identically(host, p
     entries = [destinations.Entry(p, ("unknown",), "internal", "UNKNOWN") for p in patterns]
     named = destinations.Catalogue(entries).resolve(host).entry is not None
     assert opa_input.matches_internal_whitelist(host, patterns=patterns) is named
+
+
+def test_severity_max_the_literal_unknown_risk_level_is_as_severe_as_critical():
+    """Review round 8, finding 3: the literal "unknown", last in RISK_LEVEL_ORDER, ranked below
+    "none", while an unrecognised string ranked as critical. It fails closed too: it beats every
+    level but critical, ties an unrecognised one (the first is kept), and a trace whose only
+    record is "unknown" rolls up to "unknown", never to the roll-up's start, "none"."""
+    from sentry.data_rules import trace
+
+    order = opa_input.RISK_LEVEL_ORDER
+    for known in ("high", "medium", "low", "none"):
+        assert opa_input.severity_max(known, "unknown", order=order) == "unknown", known
+        assert opa_input.severity_max("unknown", known, order=order) == "unknown", known
+    assert opa_input.severity_max("critical", "unknown", order=order) == "critical"
+    assert opa_input.severity_max("unknown", "critical", order=order) == "critical"
+    assert opa_input.severity_max("unknown", "totally-unknown", order=order) == "unknown"
+    assert opa_input.severity_max("totally-unknown", "unknown", order=order) == "totally-unknown"
+    assert trace._severity_max_reduce_risk_level(["unknown"], order) == "unknown"
+    assert trace._severity_max_reduce_risk_level(["none", "unknown", "low"], order) == "unknown"
+    assert trace._severity_max_reduce_risk_level([], order) == "none"

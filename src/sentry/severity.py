@@ -26,7 +26,8 @@ permissive. Combining (the Rego and its oracle) and the comparisons of
 :data:`UNKNOWN_ENFORCEMENT_RANK`, after every restrictive type and before every permissive
 one, so a permissive decision never beats it (:func:`enforcement_rank`, the one statement
 of the rule); ``severity_max`` ranks an unknown risk level as severe as ``critical``
-(:func:`risk_level_rank`). The rank after ``allow``, ``len(order)``, is only for sorting
+(:func:`risk_level_rank`), and so does every decision the literal level ``unknown``, which
+``RISK_LEVEL_ORDER`` lists last for sorting only. The rank after ``allow``, ``len(order)``, is only for sorting
 (the catalogue's ``list_rules``).
 """
 
@@ -69,9 +70,25 @@ ENFORCEMENT_RANK: dict[str, int] = {value: rank for rank, value in enumerate(ENF
 #: one, so it beats ``notify`` to ``allow`` and loses to ``block`` to ``escalate``.
 UNKNOWN_ENFORCEMENT_RANK: float = len(RESTRICTIVE_ENFORCEMENT) - 0.5
 
-#: The rank a decision gives a risk level outside :data:`RISK_LEVEL_ORDER`: as severe as
-#: ``critical`` (0), after it only so a known critical is kept on the tie.
+#: The rank a decision gives a risk level outside :data:`RISK_LEVEL_ORDER`, and the literal
+#: level ``"unknown"``: as severe as ``critical`` (0), after it only so a known critical is
+#: kept on the tie.
 UNKNOWN_RISK_LEVEL_RANK: float = 0.5
+
+#: The literal risk level a decision may state for a level it does not know.
+#: :data:`RISK_LEVEL_ORDER` lists it last (the schema's name, and the catalogue's sort), but a
+#: decision ranks it fail closed, :data:`UNKNOWN_RISK_LEVEL_RANK`, as it ranks an unrecognised
+#: level: least severe, below ``none``, an unknown level let a ``none`` win.
+UNKNOWN_RISK_LEVEL = "unknown"
+
+#: Each risk level's rank as a decision ranks it (lower is more severe): :data:`RISK_LEVEL_RANK`
+#: but for :data:`UNKNOWN_RISK_LEVEL`, ranked :data:`UNKNOWN_RISK_LEVEL_RANK`. Read by
+#: :func:`risk_level_rank` and emitted as the compiled Rego's ``_risk_level_rank``.
+#: Read-only by convention.
+RISK_LEVEL_DECISION_RANK: dict[str, float] = {
+    **{value: rank for value, rank in RISK_LEVEL_RANK.items() if value != UNKNOWN_RISK_LEVEL},
+    UNKNOWN_RISK_LEVEL: UNKNOWN_RISK_LEVEL_RANK,
+}
 
 
 def enforcement_rank(value: object) -> float:
@@ -94,9 +111,10 @@ def stated_risk_level(value: object) -> object:
 
 def risk_level_rank(value: object) -> float:
     """*value*'s rank on :data:`RISK_LEVEL_ORDER` (lower is more severe), failing closed: a
-    risk level the order does not rank (or not a string) is as severe as ``critical``,
-    :data:`UNKNOWN_RISK_LEVEL_RANK`."""
-    rank = RISK_LEVEL_RANK.get(value) if isinstance(value, str) else None
+    risk level the order does not rank (or not a string), and the literal ``"unknown"``
+    (:data:`UNKNOWN_RISK_LEVEL`), is as severe as ``critical``,
+    :data:`UNKNOWN_RISK_LEVEL_RANK` (:data:`RISK_LEVEL_DECISION_RANK`)."""
+    rank = RISK_LEVEL_DECISION_RANK.get(value) if isinstance(value, str) else None
     return UNKNOWN_RISK_LEVEL_RANK if rank is None else rank
 
 
@@ -126,9 +144,11 @@ __all__ = [
     "MISSING_RISK_LEVEL",
     "PERMISSIVE_ENFORCEMENT",
     "RESTRICTIVE_ENFORCEMENT",
+    "RISK_LEVEL_DECISION_RANK",
     "RISK_LEVEL_ORDER",
     "RISK_LEVEL_RANK",
     "UNKNOWN_ENFORCEMENT_RANK",
+    "UNKNOWN_RISK_LEVEL",
     "UNKNOWN_RISK_LEVEL_RANK",
     "enforcement_rank",
     "rank_map",

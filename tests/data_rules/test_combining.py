@@ -410,3 +410,20 @@ def test_most_restrictive_ranks_an_unknown_enforcement_type_before_every_permiss
             [("B", _enforcing(known, "known")), ("A", _enforcing(unknown, "unknown"))], mode="most_restrictive"
         )
         assert result["enforcement_type"] == known, known
+
+
+# --- the literal risk level "unknown" is as severe as critical (review round 8, finding 3) -----
+
+
+def test_most_restrictive_ranks_the_literal_unknown_risk_level_as_critical():
+    """[unknown/block, none/allow] combined to risk_level none: the literal "unknown" ranked
+    last, below none. It fails closed, as an unrecognised level does: it wins against every
+    level but critical."""
+    unknown = {"risk_level": "unknown", "enforcement_type": "block", "explanation": "unknown"}
+    none = {"risk_level": "none", "enforcement_type": "allow", "explanation": "none"}
+    result = combine([("A", unknown), ("B", none)], mode="most_restrictive")
+    assert (result["risk_level"], result["enforcement_type"]) == ("unknown", "block")
+    result = combine([("A", none), ("B", unknown)], mode="most_restrictive")
+    assert result["risk_level"] == "unknown"
+    critical = {**none, "risk_level": "critical"}
+    assert combine([("A", unknown), ("B", critical)], mode="most_restrictive")["risk_level"] == "critical"

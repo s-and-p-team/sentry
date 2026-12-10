@@ -652,8 +652,9 @@ def test_most_restrictive_ranks_an_unknown_risk_level_as_critical_as_the_oracle(
         return _rule(rule_id, event_type="x", rule_decision=decision)
 
     # No level (missing, null, "") is stated as critical (finding 1); an unknown one as given.
+    # The literal "unknown" ranks as an unknown level since round 8 (its own test, below).
     unknown_level = unknown if unknown == "severe" else "critical"
-    for known in RISK_LEVEL_ORDER:
+    for known in (level for level in RISK_LEVEL_ORDER if level != "unknown"):
         for known_id, unknown_id in (("A", "B"), ("B", "A")):
             rules = [rule(known_id, known), rule(unknown_id, unknown)]
             put = opa.put_policy(compile_policy(_policy(rules), validate=False))
@@ -662,6 +663,44 @@ def test_most_restrictive_ranks_an_unknown_risk_level_as_critical_as_the_oracle(
             expected = combining.combine([(r["rule_id"], r["rule_decision"]) for r in rules], mode="most_restrictive")
             assert raw["risk_level"] == expected["risk_level"], (known, known_id)
             assert raw["risk_level"] == (known if known == "critical" else unknown_level), known
+
+
+# --- the literal risk level "unknown" is as severe as critical (review round 8, finding 3) -----
+
+
+def test_most_restrictive_ranks_the_literal_unknown_risk_level_as_critical_as_the_oracle(opa):
+    """The literal "unknown" was last in RISK_LEVEL_ORDER's ranks, below "none", while an
+    unrecognised string ranked as critical: [unknown/block, none/allow] decided risk_level
+    none. It now fails closed in both: against every other level, on both sides of the id
+    tie-break, it wins but against a critical, which it ties and loses to."""
+    from sentry.data_rules import combining
+    from sentry.severity import RISK_LEVEL_ORDER
+
+    def rule(rule_id, risk_level, enforcement_type="warn"):
+        decision = {
+            "enforcement_type": enforcement_type,
+            "explanation": rule_id,
+            "allowed_actions": [],
+            "confidence": 0.5,
+            "risk_level": risk_level,
+        }
+        return _rule(rule_id, event_type="x", rule_decision=decision)
+
+    for known in (level for level in RISK_LEVEL_ORDER if level != "unknown"):
+        for known_id, unknown_id in (("A", "B"), ("B", "A")):
+            rules = [rule(known_id, known), rule(unknown_id, "unknown")]
+            put = opa.put_policy(compile_policy(_policy(rules), validate=False))
+            assert put.status_code == 200, put.text
+            raw = _raw_policy_decision(opa, {"flows": {"request": {"event_type": "x"}}})
+            expected = combining.combine([(r["rule_id"], r["rule_decision"]) for r in rules], mode="most_restrictive")
+            assert raw["risk_level"] == expected["risk_level"], (known, known_id)
+            assert raw["risk_level"] == ("critical" if known == "critical" else "unknown"), known
+
+    rules = [rule("A", "unknown", "block"), rule("B", "none", "allow")]
+    put = opa.put_policy(compile_policy(_policy(rules), validate=False))
+    assert put.status_code == 200, put.text
+    raw = _raw_policy_decision(opa, {"flows": {"request": {"event_type": "x"}}})
+    assert (raw["risk_level"], raw["enforcement_type"]) == ("unknown", "block")
 
 
 # --- a decision always states a risk level OPA's client takes (review round 7, finding 1) ------

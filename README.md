@@ -448,7 +448,9 @@ rego = compile_bundle()                      # the same, memoized; compile_bundl
   so no permissive rule beats it, in both. A risk level `RISK_LEVEL_ORDER` does not rank
   (unknown, empty, null or missing) fails closed the same way: as severe as `critical`,
   after it only on a tie (`sentry.severity.risk_level_rank`, `UNKNOWN_RISK_LEVEL_RANK`), in
-  both; it used to rank least severe, so any known level beat it. A rule whose decision
+  both; it used to rank least severe, so any known level beat it. So does the literal level
+  `unknown` (`RISK_LEVEL_DECISION_RANK`), which `RISK_LEVEL_ORDER` lists last only for the
+  catalogue's sort: it ranked below `none`. A rule whose decision
   states no risk level (missing, null or `""`, which the schema allows) is compiled with
   `critical` (`sentry.severity.MISSING_RISK_LEVEL`), in both modes and in the oracle, so
   OPA's answer always carries a level its client takes (under `first_fires` it had none,
@@ -588,7 +590,8 @@ flow["flows"]["request"]   # data_items, data_sources, data_destinations, event_
   evidence digest dg caches decisions on), `strictest`, `classification_summary`.
   `stricter`, `strictest` and `severity_max` fail closed: an enforcement type
   `ENFORCEMENT_ORDER` does not rank (or none, for a decision) is restrictive, beaten only by a
-  restrictive type; `severity_max` ranks an unknown risk level as severe as `critical`.
+  restrictive type; `severity_max` ranks an unknown risk level, the literal `unknown`
+  included, as severe as `critical`.
 - Who the flow is for: the anchor's one principal (`AnchorFacts.principal_sub` and
   `principal_roles`, dg's span), as the flow's `accessing_user`; or `people=` (a list of
   `sentry.people.Person` or `{"username", "roles"}`, `roles` a list or a tuple of strings;
