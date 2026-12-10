@@ -266,7 +266,9 @@ class PostgresRuleStore:
     def publish_composed(self, publish: BeforeCommit) -> ComposedPolicy:
         """What is stored, composed and passed to *publish* in one transaction under the
         advisory lock a replace holds (:data:`LOCK_KEY`): a writer waits until it is published,
-        and one that committed before is in it."""
+        and one that committed before is in it. The lock is taken on a connection of the pool's,
+        so a caller that holds :data:`LOCK_KEY` on its own connection must not call this (nor
+        :func:`~sentry.store.publish_stored`): it would wait on itself forever."""
         with self._pool.connection() as conn, conn.transaction():
             conn.execute("SELECT pg_advisory_xact_lock(%s)", (LOCK_KEY,))
             composed = compose_policy(*self._load(conn), source=self._rules_source)

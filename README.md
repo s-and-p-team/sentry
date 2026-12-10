@@ -772,7 +772,10 @@ catalogue = CachedCatalogue(dests, ttl=5, internal_patterns=["*.svc.cluster.loca
   `ComposedPolicy` now served (`decide()` does not need it: it reads OPA's answer). `publish_stored` publishes
   what is stored (at start, or after OPA restarts: OPA keeps policies in memory only), under
   the store's write lock (`RuleStore.publish_composed`: the advisory lock on Postgres), so a
-  write kept while it runs is never overwritten in OPA by the policy stored before it. `opa`
+  write kept while it runs is never overwritten in OPA by the policy stored before it. A caller
+  must not hold `LOCK_KEY` itself when it calls `publish_stored` (or `replace`): the store
+  takes the advisory lock on a pool connection of its own and would wait on the caller's lock
+  forever. `opa`
   is an `OpaClient` or a base URL. How often to publish, and whether to retry, is the
   caller's.
 - **A destination store** (`DestinationStore`): `replace_written(source, entries)` takes a

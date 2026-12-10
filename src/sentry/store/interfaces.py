@@ -111,7 +111,9 @@ class RuleStore(Protocol):
         """Compose what is stored and call *publish* with it, under the store's write lock (the
         one :meth:`replace` holds), so a write kept in between is never overwritten in OPA by
         the policy stored before it. Returns the policy published; raises what *publish*
-        raised."""
+        raised. The caller must not hold the store's lock itself (on Postgres,
+        :data:`~sentry.store.postgres.LOCK_KEY` on another connection): the store takes it on
+        a connection of its own, and would wait forever."""
         ...
 
 

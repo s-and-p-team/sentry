@@ -98,5 +98,9 @@ def write_and_publish(
 def publish_stored(store: RuleStore, opa: OpaClient | str, *, policy_id: str = DEFAULT_POLICY_ID) -> ComposedPolicy:
     """Compose, compile and publish what *store* holds; the policy published. Under the
     store's write lock (:meth:`~sentry.store.RuleStore.publish_composed`), so a write kept
-    while it runs is never overwritten in OPA by the policy stored before it."""
+    while it runs is never overwritten in OPA by the policy stored before it.
+
+    A caller must not hold :data:`~sentry.store.postgres.LOCK_KEY` itself when it calls this: the
+    Postgres store takes the advisory lock on a connection of its own, so it would wait on the
+    caller's lock forever."""
     return store.publish_composed(lambda composed: publish(composed.rego, opa, policy_id=policy_id))
