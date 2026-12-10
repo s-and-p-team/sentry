@@ -758,3 +758,28 @@ def test_an_unless_naming_an_unhashable_value_is_an_error_not_a_crash():
     assert any("unless.processing_agents" in e for e in found)
     rule = {**one(emails()), "unless": {"accessing_user_roles": [["tester"]]}}
     assert any("unless.accessing_user_roles" in e for e in errors(rule))
+
+
+@pytest.mark.parametrize(
+    "policy",
+    [
+        f"Public docs may be shared… {EMAILS}",
+        f"公开文件可以分享。{EMAILS}",
+        f"公开文件可以分享！ {EMAILS}",
+    ],
+)
+def test_a_sentence_after_an_ellipsis_or_a_full_width_stop_is_quoted_whole(policy):
+    """Review round 2: the statements broke after these stops, but the quote check did not take a
+    sentence after them as whole."""
+    with fake_llm(emails(), already_allowed=[policy.split(EMAILS)[0].strip()]) as seam:
+        found = split(policy, *FACTS)
+    assert [r["source_text"] for r in found.data_rules] == [EMAILS] and seam.call_count == 1
+    assert found.unclear == [] and found.already_allowed == [policy.split(EMAILS)[0].strip()]
+
+
+def test_a_sentence_ending_in_a_full_width_stop_is_whole_with_no_space_after():
+    sentence = "电子邮件地址不得发布到GitHub。"
+    rule = emails(text=sentence)
+    with fake_llm(rule) as seam:
+        found = split(f"{sentence}Testers may read issues.", *FACTS)
+    assert [r["source_text"] for r in found.data_rules] == [sentence] and seam.call_count == 1

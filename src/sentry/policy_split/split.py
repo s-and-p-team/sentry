@@ -250,8 +250,11 @@ def _verbatim(clause: str, policy: str) -> str | None:
 
 # Where a sentence of the policy may begin: the policy's start, after a sentence's end, or at the
 # start of a line (after a list marker, or a heading's markers); and where it may end.
-_STARTS = re.compile(r"(?:(?:\A|\n)\s*(?:(?:[-*•]|\d+[.)]|#+)\s+)?|[.!?][\"')\]]*\s+)\Z")
-_ENDS_WITH_STOP = re.compile(r"[.!?][\"')\]]*\Z")
+# The stops are the statements' (``_BREAK``): ``.!?…`` before whitespace, and the full-width
+# ``。！？`` with or without it.
+_STARTS = re.compile(r"(?:(?:\A|\n)\s*(?:(?:[-*•]|\d+[.)]|#+)\s+)?|[.!?…][\"')\]]*\s+|[。！？][\"')\]]*\s*)\Z")
+_ENDS_WITH_STOP = re.compile(r"[.!?…。！？][\"')\]]*\Z")
+_ENDS_WITH_WIDE_STOP = re.compile(r"[。！？][\"')\]]*\Z")
 
 
 def _full_sentence(clause: str, policy: str) -> str | None:
@@ -273,7 +276,7 @@ def _whole_at(policy: str, start: int, end: int) -> str | None:
     if not _STARTS.search(before):
         return None
     if _ENDS_WITH_STOP.search(found):
-        return found if not after or after[0].isspace() else None
+        return found if not after or after[0].isspace() or _ENDS_WITH_WIDE_STOP.search(found) else None
     return found if not after.strip() or after[: len(after) - len(after.lstrip())].count("\n") else None
 
 
