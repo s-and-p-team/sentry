@@ -430,3 +430,59 @@ def test_both_stores_log_a_put_back_through_one_helper(rule_store, monkeypatch, 
             "OPA may serve a policy that is not stored until it is published again",
         ),
     ]
+
+
+# --- each row checked once per content, stored() one scope (review round 9, finding 5) -----
+
+
+@pytest.mark.postgres
+def test_the_postgres_store_checks_each_row_once_per_content_and_stored_one_scope(postgres_pool, monkeypatch):
+    """read_stored validated and compiled every row on every read, and stored() compiled every
+    scope to return one. A row unchanged is not checked again, stored() checks only its own
+    scope, and every answer is what a store with no cache answers."""
+    from sentry.store.postgres import PostgresRuleStore
+    from sentry.store.postgres import rules as rules_module
+
+    writer = PostgresRuleStore(postgres_pool)
+    writer.replace(write(rule()), scope_kind=ORGANISATION)
+    for name in ("a-bot", "b-bot"):
+        writer.replace(write(rule(), scope=agent_scope(name)), scope_kind=AGENT, agent_name=name)
+
+    checked: list[tuple[str, str]] = []
+    real = rules_module.read_stored
+
+    def spy(kind, agent, *rest, **kwargs):
+        checked.append((kind, agent))
+        return real(kind, agent, *rest, **kwargs)
+
+    monkeypatch.setattr(rules_module, "read_stored", spy)
+
+    one = PostgresRuleStore(postgres_pool)
+    assert one.stored(AGENT, "b-bot").agent_name == "b-bot"
+    assert checked == [(AGENT, "b-bot")]
+    assert one.stored(ORGANISATION) is not None and one.stored(AGENT, "nobody") is None
+    assert checked == [(AGENT, "b-bot"), (ORGANISATION, "")]
+
+    store = PostgresRuleStore(postgres_pool)
+    first = store.composed()
+    assert sorted(checked[2:]) == [(AGENT, "a-bot"), (AGENT, "b-bot"), (ORGANISATION, "")]
+    del checked[:]
+    again = store.composed()
+    assert checked == [] and again.rego == first.rego and again.policy == first.policy
+    assert store.stored(AGENT, "a-bot") == first.stored(AGENT, "a-bot") and checked == []
+
+    # A write handed out is a copy: changing it changes nothing kept.
+    store.stored(AGENT, "a-bot").rules[0]["source_text"] = "changed by a caller"
+    assert store.stored(AGENT, "a-bot") == first.stored(AGENT, "a-bot")
+
+    # One row changed: that row alone is checked again, and the answer is a fresh store's.
+    store.replace(
+        write(rule(text="Phone numbers stay inside."), scope=agent_scope("a-bot")), scope_kind=AGENT, agent_name="a-bot"
+    )
+    del checked[:]
+    changed = store.composed()
+    assert checked == [(AGENT, "a-bot")]
+    monkeypatch.setattr(rules_module, "read_stored", real)
+    fresh = PostgresRuleStore(postgres_pool).composed()
+    assert changed.rego == fresh.rego and changed.policy == fresh.policy
+    assert changed.stored(AGENT, "a-bot").rules[0]["source_text"] == "Phone numbers stay inside."

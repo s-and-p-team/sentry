@@ -670,7 +670,10 @@ catalogue = CachedCatalogue(dests, ttl=5, internal_patterns=["*.svc.cluster.loca
   agent_name)` read what is kept. The Postgres store holds each row it reads to the write
   check and compiles it on its own against the rule schema (`written.read_stored`): a row
   that fails either (stored before the check, or by another writer of the table) is skipped with a warning naming its scope and rule ids,
-  so it is never enforced and never blocks another scope's `replace()`.
+  so it is never enforced and never blocks another scope's `replace()`. It checks each row
+  once per content: the result is kept in the store by the SHA-256 of the row, so a row
+  unchanged since it was read is not checked again (a refused row is warned of once), and
+  `stored()` reads and checks only the scope it returns.
 - **Store, then publish.** `write_and_publish` passes OPA's `PUT` as `before_commit`: if the
   `PUT` fails, `PublishFailed` is raised and nothing is stored. When OPA refused the policy
   (a 4xx, `PublishFailed.refused`; `OpaPolicyRefused` from the client) it serves what it
