@@ -1,0 +1,115 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "sentry"
+version = "0.1.0"
+description = "The platform-free core of Sentry: aiac (automated access control management) and dg (data governance)."
+readme = "README.md"
+# 3.11 is the floor: dg's images (Containerfile, Containerfile.classification) run
+# python:3.11, and aiac (>=3.12) sits above it. Code here must stay 3.11-compatible.
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+# Base dependencies stay minimal: `import sentry` must work, and pull in nothing
+# platform-specific, on a bare install. Later slices add only what the core itself
+# needs (for example jsonschema for the rule schema).
+dependencies = [
+    # The core access-control models (sentry.models).
+    "pydantic>=2.7",
+    # Checking a rule against dg's rule schema (sentry.data/policy.schema.json): the compiler
+    # (sentry.data_rules) and the policy split (sentry.policy_split.dg_rules) check the rules
+    # they write, and the schema is the core's own contract, so the check belongs in base.
+    # Floor: aiac's uv.lock.
+    "jsonschema>=4.26",
+    # The OPA client (sentry.data_rules.opa). Asking OPA is the core's decision, not an
+    # adapter: dg asks it on every leg and decide() asks it on every call, so every
+    # consumer that decides needs it, and an `opa` extra would be one every such consumer
+    # names. httpx is pure Python, and already in each consumer's lock (dg's runtime,
+    # aiac's through langchain-openai). Floor: what the llm extra pinned before.
+    "httpx>=0.28.1",
+]
+
+[project.optional-dependencies]
+# The extras are declared now so integrations can name them; later slices fill them.
+# The NER model detector, sentry.classification.model (#8). The floors and the
+# transformers pin are dg's. torch resolves to the CPU build on Linux through
+# [tool.uv.sources] below; a plain pip install needs the CPU index itself (README).
+classifier = [
+    "torch>=2.2",
+    "transformers>=4.57,<4.58",
+]
+# Keycloak realm-roles adapter, sentry.idp.keycloak (#7).
+keycloak = []
+# Postgres rule and destination stores, sentry.store.postgres (#11): psycopg and its pool.
+# Floors: dg's (lab-data-governance pyproject.toml; dg has no lock file).
+postgres = [
+    "psycopg[binary]>=3.2",
+    "psycopg-pool>=3.2",
+]
+# LLM client for the policy split and the rules builder, sentry.llm (#4). tenacity also
+# backs sentry.util.upstream's retry loop. Floors: the versions aiac's uv.lock resolves.
+llm = [
+    # The policy split (sentry.policy_split) needs this extra too. Its optional readers of
+    # a running dg (fetch_dg_catalogue, fetch_dg_vocabulary from a URL) use httpx, which is
+    # in base.
+    "langchain-core>=1.5.2",
+    "langchain-openai>=1.4.1",
+    "tenacity>=9.1.4",
+]
+# The rules builder and its diagnostics, sentry.rules_builder (#6): the LLM client plus
+# langgraph for the propose/audit graph. Floor: the version aiac's uv.lock resolves.
+rules-builder = [
+    "sentry[llm]",
+    "langgraph>=1.2.10",
+]
+# Test tooling. testcontainers is imported only by the opa/postgres fixtures, lazily.
+test = [
+    "pytest>=8.3",
+    "testcontainers>=4.15",
+]
+
+# torch from the CPU-only index on Linux, so no CUDA packages (nvidia-*, triton) are
+# installed; on macOS PyPI's wheel is already CPU (with MPS). uv applies this to
+# `uv sync` and `uv lock`; it is not part of the wheel's metadata.
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.hatch.build.targets.wheel]
+# Every file under src/sentry/ that git tracks ships in the wheel, so package data
+# (src/sentry/data/: the rule schema, the entity table, the shipped catalogue,
+# generic_policy.md) needs no extra configuration.
+packages = ["src/sentry"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src/sentry", "tests", "README.md"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+force-exclude = true
+# A verbatim copy of dg's reference tool, kept unformatted (the logic parity fixture).
+extend-exclude = ["tests/classification/fixtures"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# Selection is marker-only. A bare `pytest` is the offline lane: the default `-m`
+# deselects every lane that needs a service. A command-line `-m` overrides it
+# (the last `-m` wins): `-m opa`, `-m postgres`, `-m llm`.
+addopts = ["-ra", "--strict-markers", "-m", "not llm and not opa and not postgres"]
+markers = [
+    "llm: calls a real LLM endpoint; skips unless LLM_BASE_URL, LLM_MODEL and LLM_API_KEY are set (-m llm)",
+    "opa: needs a real OPA container (podman or docker); skips when no container runtime is reachable (-m opa)",
+    "postgres: needs a real Postgres container (podman or docker); skips when no container runtime is reachable (-m postgres)",
+]
+filterwarnings = [
+    "ignore::DeprecationWarning:testcontainers.*",
+]

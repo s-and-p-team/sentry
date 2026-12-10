@@ -1,0 +1,721 @@
+"""Rules written from a policy's text: the check and compose half (dg issue #394), no Postgres.
+
+dg tests these through its write endpoints (``tests/risk/rules/test_written_rules_api.py``,
+which needs Postgres and OPA; storing and publishing stay in dg until the stores and
+``decide()`` move). Here the same cases run on :func:`written.check_write`,
+:func:`written.compose` and :func:`written.compile_composed` directly: a write dg
+refuses with 422 is a :class:`written.WriteRefused` here, with the same reason.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+from typing import Any
+
+import pytest
+
+from sentry.data_rules import catalog, written
+
+
+def _rule(rule_id="R1", text="Email addresses must never be posted to GitHub.", **fields):
+    rule = {
+        "rule_id": rule_id,
+        "source_text": text,
+        "data_items": [{"list_of_entities": ["EMAIL"]}],
+        "data_destinations": [{"data_destination_types": ["github"]}],
+        "rule_decision": {"enforcement_type": "block", "explanation": text, "confidence": 1.0},
+    }
+    rule.update(fields)
+    return rule
+
+
+def _write(*rules, scope=None, unclear=(), version="v1"):
+    return {
+        "policy": {"name": "Security policy", "version": version},
+        "scope": scope or {"kind": "organisation"},
+        "writer": "sentry",
+        "rules": list(rules),
+        "unclear": list(unclear),
+    }
+
+
+def _agent_scope(name):
+    return {"kind": "agent", "processing_agents": [name]}
+
+
+def _check_and_compile(body: Any, **scope: str) -> str:
+    """What dg's write does before it stores and publishes: check, compose, compile."""
+    new = written.check_write(body, **scope)
+    org, agents = (new, []) if new.scope_kind == written.ORGANISATION else (None, [new])
+    return written.compile_composed(written.compose(org, agents))
+
+
+def test_compose_keys_rules_and_sets_the_sentence_as_explanation():
+    org = written.check_write(
+        _write(_rule(rule_decision={"enforcement_type": "mask", "explanation": "other", "confidence": 1})),
+        scope_kind="organisation",
+    )
+    agent = written.check_write(_write(_rule(), scope=_agent_scope("bot")), scope_kind="agent", agent_name="bot")
+    policy = written.compose(org, [agent])
+    assert [r["rule_id"] for r in policy["rules"]] == ["org/R1", "agent/bot/R1"]
+    assert policy["rules"][0]["rule_decision"]["explanation"] == "Email addresses must never be posted to GitHub."
+    assert policy["rules"][1]["processing_agents"] == [{"agent_name": "bot"}]
+    shipped = written.compose(None, [])
+    assert shipped["rules"] == copy.deepcopy(catalog.load_rules_source())["rules"]
+
+
+def test_compose_defaults_a_written_rules_metadata_and_names_the_policy_version():
+    org = written.check_write(_write(_rule()), scope_kind="organisation")
+    policy = written.compose(org, [])
+    (rule,) = policy["rules"]
+    assert rule["rule_name"] == "org/R1"
+    assert rule["rule_categories"] == []
+    assert rule["rule_sources"] == [{"document_name": "Security policy", "version": "v1"}]
+    assert rule["rule_decision"]["risk_level"] == "high"
+    assert rule["rule_decision"]["allowed_actions"] == []
+    assert policy["version"] == "Security policy@v1"
+    # A mask too: the template's level (review round 7, finding 1; it was medium).
+    masked = written.check_write(
+        _write(_rule(rule_decision={"enforcement_type": "mask", "explanation": "x", "confidence": 1})),
+        scope_kind="organisation",
+    )
+    assert written.compose(masked, [])["rules"][0]["rule_decision"]["risk_level"] == "high"
+
+
+def test_the_composed_version_names_the_organisation_and_changes_with_an_agents_write():
+    """Review round 7, finding 7: policy_version was never emitted, and the policy's version
+    named the organisation's write alone, so an agent's write left it as it was."""
+    org = written.check_write(_write(_rule()), scope_kind="organisation")
+
+    def bot(version, name="bot"):
+        body = _write(_rule(), scope=_agent_scope(name), version=version)
+        return written.check_write(body, scope_kind="agent", agent_name=name)
+
+    alone = written.compose(org, [])["version"]
+    assert alone == "Security policy@v1"
+    with_bot = written.compose(org, [bot("v1")])["version"]
+    assert with_bot.startswith("Security policy@v1+agents:") and len(with_bot) == len(alone) + len("+agents:") + 16
+    assert written.compose(org, [bot("v2")])["version"] not in (alone, with_bot), "an agent's write changes it"
+    assert written.compose(org, [bot("v1")])["version"] == with_bot, "the same writes, the same version"
+    two = [bot("v1"), bot("v1", "a-bot")]
+    assert written.compose(org, two)["version"] == written.compose(org, two[::-1])["version"]
+    assert written.compose(org, two)["version"] != with_bot
+    shipped = written.compose(None, [bot("v1")])["version"]
+    assert shipped.startswith(catalog.load_rules_source()["version"] + "+agents:")
+    assert written.compose(None, [])["version"] == catalog.load_rules_source()["version"]
+
+
+def test_every_decision_of_the_compiled_policy_states_its_version():
+    org = written.check_write(_write(_rule()), scope_kind="organisation")
+    agent = written.check_write(_write(_rule(), scope=_agent_scope("bot")), scope_kind="agent", agent_name="bot")
+    composed = written.compose_policy(org, [agent])
+    version = composed.policy["version"]
+    stated = f'"policy_version": {json.dumps(version)}'
+    default_line = next(line for line in composed.rego.splitlines() if line.startswith("default policy_decision"))
+    assert stated in default_line
+    assert composed.rego.count(stated) == 2  # the fallback and the combined decision
+
+
+def test_compose_orders_agents_by_name_after_the_organisations_rules():
+    a = written.check_write(_write(_rule(), scope=_agent_scope("b-bot")), scope_kind="agent", agent_name="b-bot")
+    b = written.check_write(_write(_rule(), scope=_agent_scope("a-bot")), scope_kind="agent", agent_name="a-bot")
+    ids = [r["rule_id"] for r in written.compose(None, [a, b])["rules"]]
+    assert ids[-2:] == ["agent/a-bot/R1", "agent/b-bot/R1"]
+    assert ids[:-2] == [r["rule_id"] for r in catalog.load_rules_source()["rules"]]
+
+
+def test_compose_takes_the_catalogue_from_a_source(tmp_path):
+    source = tmp_path / "catalog.json"
+    policy = catalog.load_rules_source()
+    source.write_text(json.dumps({**policy, "rules": policy["rules"][:1]}))
+    assert [r["rule_id"] for r in written.compose(None, [], source=source)["rules"]] == ["DG-001"]
+
+
+def test_compose_does_not_change_the_catalogue():
+    before = copy.deepcopy(catalog.load_rules_source())
+    org = written.check_write(_write(_rule()), scope_kind="organisation")
+    written.compose(org, [])["rules"].append({"rule_id": "x"})
+    written.compose(None, [])["rules"].append({"rule_id": "x"})
+    assert catalog.load_rules_source() == before
+
+
+def test_a_write_compiles_with_its_keyed_rules():
+    rego = _check_and_compile(_write(_rule()), scope_kind="organisation")
+    assert 'triggered_rules contains "org/R1"' in rego
+
+
+def test_the_answer_and_the_stored_form():
+    w = written.check_write(
+        _write(_rule(), unclear=[{"text": "Be careful.", "reason": "no outcome"}]), scope_kind="organisation"
+    )
+    assert w.answer() == {
+        "policy": {"name": "Security policy", "version": "v1"},
+        "scope": {"kind": "organisation"},
+        "writer": "sentry",
+        "rules": ["org/R1"],
+        "unclear": [{"text": "Be careful.", "reason": "no outcome"}],
+    }
+    assert w.stored_form()["rules"][0]["rule_id"] == "R1"
+    agent = written.check_write(_write(_rule(), scope=_agent_scope("bot")), scope_kind="agent", agent_name="bot")
+    assert agent.scope == _agent_scope("bot") and agent.answer()["rules"] == ["agent/bot/R1"]
+
+
+@pytest.mark.parametrize(
+    "bad,reason",
+    [
+        ({"data_items": [{"list_of_entities": ["NOT_AN_ENTITY"]}]}, "NOT_AN_ENTITY"),
+        ({"rule_decision": {"enforcement_type": "warn", "explanation": "x", "confidence": 1}}, "enforcement_type"),
+        ({"source_text": ""}, "source_text"),
+        ({"scope": [{"action_type": "send", "count": 1, "time_span": 1}]}, "does not use scope"),
+        ({"processing_agents": [{"agent_name": "qa-signoff"}]}, "processing_agents"),
+        (
+            {"data_destinations": [{"data_destination_types": ["github"]}, {"data_destination_types": ["slack"]}]},
+            "at most one",
+        ),
+    ],
+)
+def test_a_bad_rule_refuses_the_whole_write(bad, reason):
+    body = _write(_rule("R9", data_items=[{"list_of_entities": ["SSN"]}]), _rule("R10", **bad), version="v2")
+    with pytest.raises(written.WriteRefused) as refused:
+        _check_and_compile(body, scope_kind="organisation")
+    assert reason in str(refused.value) and refused.value.errors
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        _write(_rule(), scope={"kind": "agent", "processing_agents": ["qa-signoff"]}),
+        {**_write(_rule()), "policy": {"name": "p"}},
+        {**_write(_rule()), "unclear": [{"text": "x"}]},
+        {**_write(_rule()), "extra": 1},
+        _write(_rule("R1"), _rule("R1")),
+        "not an object",
+    ],
+)
+def test_a_malformed_write_is_refused(body):
+    with pytest.raises(written.WriteRefused):
+        written.check_write(body, scope_kind="organisation")
+
+
+def test_an_agent_write_names_its_agent():
+    with pytest.raises(written.WriteRefused, match="is not a name"):
+        written.check_write(_write(_rule(), scope=_agent_scope("")), scope_kind="agent", agent_name="")
+    with pytest.raises(written.WriteRefused, match="as the path says"):
+        written.check_write(_write(_rule(), scope=_agent_scope("a")), scope_kind="agent", agent_name="b")
+    w = written.check_write(
+        _write(_rule(processing_agents=[{"agent_name": "bot"}]), scope=_agent_scope("bot")),
+        scope_kind="agent",
+        agent_name="bot",
+    )
+    assert w.keyed_rules()[0]["processing_agents"] == [{"agent_name": "bot"}]
+
+
+def test_every_reason_is_reported():
+    body = {**_write(_rule("bad id!", source_text="")), "writer": ""}
+    with pytest.raises(written.WriteRefused) as refused:
+        written.check_write(body, scope_kind="organisation")
+    assert len(refused.value.errors) == 3
+
+
+def test_the_longest_key_a_write_allows_is_a_triggered_rule_the_opa_client_takes():
+    """agent/<name>/<id> at the caps is at most the OPA client's identifier limit, and it
+    comes back through _parse_decision as it was keyed."""
+    from sentry.data_rules.opa import _MAX_IDENTIFIER, _parse_decision
+
+    name, rule_id = "a" * written.MAX_AGENT_NAME, "R" * written.MAX_RULE_ID
+    w = written.check_write(_write(_rule(rule_id), scope=_agent_scope(name)), scope_kind="agent", agent_name=name)
+    (key,) = [r["rule_id"] for r in w.keyed_rules()]
+    assert key == f"agent/{name}/{rule_id}" and len(key) == _MAX_IDENTIFIER
+    decision = _parse_decision(
+        {"result": {"risk_level": "high", "enforcement_type": "block", "triggered_rules": [key]}}
+    )
+    assert decision.triggered_rules == [key]
+
+
+def test_an_agent_name_or_a_rule_id_past_its_cap_is_refused():
+    with pytest.raises(written.WriteRefused, match="is not a name"):
+        # 186 characters: with a 64-character rule id the key would be 257, past the client's 256.
+        name = "a" * 186
+        written.check_write(_write(_rule(), scope=_agent_scope(name)), scope_kind="agent", agent_name=name)
+    with pytest.raises(written.WriteRefused, match="rule_id is 1 to 64"):
+        written.check_write(_write(_rule("R" * 65)), scope_kind="organisation")
+
+
+# --- the scope is the organisation or an agent (review round 4) -----------------------------
+
+
+@pytest.mark.parametrize("scope_kind", ["bogus", "", "Organisation", "agents", None, 7])
+def test_a_scope_kind_that_is_neither_the_organisation_nor_an_agent_is_refused(scope_kind):
+    # The body's scope matches what check_write expected for a kind it did not know (an
+    # agent's, with no agent): the write was taken, as kind 'bogus'.
+    body = _write(_rule(), scope={"kind": "agent", "processing_agents": [""]})
+    with pytest.raises(written.WriteRefused, match="scope_kind"):
+        written.check_write(body, scope_kind=scope_kind)
+
+
+def test_the_organisations_write_names_no_agent():
+    with pytest.raises(written.WriteRefused, match="names no agent"):
+        written.check_write(_write(_rule()), scope_kind="organisation", agent_name="bot")
+
+
+@pytest.mark.parametrize(
+    ("scope_kind", "agent_name"),
+    [("organisation", ""), ("agent", "bot")],
+)
+def test_check_scope_takes_the_organisation_and_an_agent(scope_kind, agent_name):
+    written.check_scope(scope_kind, agent_name)
+
+
+@pytest.mark.parametrize(
+    ("scope_kind", "agent_name"),
+    [("bogus", ""), ("organisation", "bot"), ("agent", ""), ("agent", None)],
+)
+def test_check_scope_refuses_what_the_tables_checks_refuse(scope_kind, agent_name):
+    with pytest.raises(written.WriteRefused):
+        written.check_scope(scope_kind, agent_name)
+
+
+class _CountedId(str):
+    """A rule id that counts its comparisons: one pass over the ids (a Counter) compares
+    none of n distinct ones; ids.count(i) for each compares n squared."""
+
+    compared = 0
+
+    def __eq__(self, other):
+        _CountedId.compared += 1
+        return str.__eq__(self, other)
+
+    __hash__ = str.__hash__
+
+
+def test_duplicate_rule_ids_are_found_in_one_pass():
+    # Review round 5, finding 10.
+    n = 200
+    _CountedId.compared = 0
+    written.check_write(_write(*[_rule(_CountedId(f"R{i}")) for i in range(n)]), scope_kind=written.ORGANISATION)
+    assert _CountedId.compared < n
+    with pytest.raises(written.WriteRefused, match="rule_id given twice: R1, R2"):
+        written.check_write(
+            _write(_rule("R2"), _rule("R1"), _rule("R2"), _rule("R1"), _rule("R3")), scope_kind="organisation"
+        )
+
+
+@pytest.mark.parametrize(
+    "fields,path",
+    [
+        ({"data_items": []}, "rules[0].data_items"),
+        ({"data_items": [{"list_of_entities": []}]}, "rules[0].data_items[0].list_of_entities"),
+        ({"data_items": [{"regulatory_tags": []}]}, "rules[0].data_items[0].regulatory_tags"),
+        ({"data_destinations": []}, "rules[0].data_destinations"),
+        (
+            {"data_destinations": [{"data_destination_types": []}]},
+            "rules[0].data_destinations[0].data_destination_types",
+        ),
+        (
+            {"data_destinations": [{"data_destination_categories": []}]},
+            "rules[0].data_destinations[0].data_destination_categories",
+        ),
+        ({"data_lineage": {"transformations": []}}, "rules[0].data_lineage.transformations"),
+    ],
+)
+def test_an_empty_list_in_a_written_rule_is_refused_with_its_path(fields, path):
+    # Review round 6, finding 2: an any-of list of no values compiled to
+    # count([...]) > 0, which never fires, so a block on it was an allow.
+    with pytest.raises(written.WriteRefused) as refused:
+        written.check_write(_write(_rule(**fields)), scope_kind="organisation")
+    assert any(e.startswith(f"{path}: an empty list") for e in refused.value.errors), refused.value.errors
+
+
+def test_the_empty_lists_a_written_rule_may_carry_are_still_taken():
+    # Metadata lists and an exception's lists are no condition: allowed_actions: [] is
+    # what the split writes, and an unless of empty lists is no exception.
+    rule = _rule(rule_categories=[], rule_sources=[], unless={"accessing_user_roles": []})
+    rule["rule_decision"]["allowed_actions"] = []
+    kept = copy.deepcopy(rule)
+    kept["rule_decision"]["risk_level"] = written.DEFAULT_RISK_LEVEL
+    assert written.check_write(_write(rule), scope_kind="organisation").rules == [kept]
+
+
+def test_the_write_check_and_the_compiler_read_one_statement_of_the_empty_lists(monkeypatch):
+    """Review round 7, finding 9: _check_rule re-implemented rego._refuse_empty_lists (the
+    fields skipped, the walk). Both read rego.empty_condition_lists, so they cannot drift."""
+    from sentry.data_rules import rego
+
+    asked = []
+
+    def empty(rule, where=""):
+        asked.append(where)
+        return [f"{where}.made_up" if where else "made_up"]
+
+    monkeypatch.setattr(rego, "empty_condition_lists", empty)
+    monkeypatch.setattr(written, "empty_condition_lists", empty, raising=False)
+    with pytest.raises(written.WriteRefused) as refused:
+        written.check_write(_write(_rule()), scope_kind="organisation")
+    assert "rules[0].made_up: an empty list, which a rule written from text never matches" in refused.value.errors
+    with pytest.raises(ValueError, match="empty list at made_up"):
+        rego.compile_policy({**catalog.load_rules_source(), "rules": [{**_rule(), "rule_id": "R1"}]}, validate=False)
+    assert asked == ["rules[0]", ""]
+
+
+@pytest.mark.parametrize("stated", ["missing", None, ""], ids=["missing", "null", "empty"])
+def test_a_written_rule_that_states_no_risk_level_is_kept_with_the_templates(stated):
+    """Review round 7, finding 1: "" was kept, compiled and emitted, and OPA's client refuses a
+    decision with an empty risk level, so a block was undecided."""
+    decision = {"enforcement_type": "redact", "explanation": "x", "confidence": 1.0}
+    if stated != "missing":
+        decision["risk_level"] = stated
+    checked = written.check_write(_write(_rule(rule_decision=decision)), scope_kind="organisation")
+    assert written.DEFAULT_RISK_LEVEL == "high"
+    assert checked.rules[0]["rule_decision"]["risk_level"] == "high"
+    assert checked.stored_form()["rules"][0]["rule_decision"]["risk_level"] == "high"
+    assert written.compose(checked, [])["rules"][0]["rule_decision"]["risk_level"] == "high"
+
+
+@pytest.mark.parametrize("level", ["severe", "HIGH", " high", 3, ["high"], {"level": "high"}, True])
+def test_a_risk_level_outside_the_schemas_is_refused(level):
+    decision = {"enforcement_type": "block", "explanation": "x", "confidence": 1.0, "risk_level": level}
+    with pytest.raises(written.WriteRefused) as refused:
+        written.check_write(_write(_rule(rule_decision=decision)), scope_kind="organisation")
+    assert any(
+        e.startswith("rules[0]: rule_decision.risk_level is one of critical, high") for e in refused.value.errors
+    )
+
+
+def test_every_level_of_the_schema_is_taken():
+    from sentry import vocabulary
+
+    levels = [v for v in vocabulary.schema()["$defs"]["riskLevelValues"]["enum"] if v]
+    for level in levels:
+        decision = {"enforcement_type": "block", "explanation": "x", "confidence": 1.0, "risk_level": level}
+        checked = written.check_write(_write(_rule(rule_decision=decision)), scope_kind="organisation")
+        assert checked.rules[0]["rule_decision"]["risk_level"] == level
+
+
+def _old_compose(org, agents, source=None):
+    # compose() before review round 6, finding 10: the whole catalogue deep-copied.
+    policy = copy.deepcopy(catalog.load_rules_source(source))
+    rules = org.keyed_rules() if org is not None else policy["rules"]
+    for agent in sorted(agents, key=lambda w: w.agent_name):
+        rules = [*rules, *agent.keyed_rules()]
+    policy["rules"] = rules
+    if org is not None:
+        policy["version"] = f"{org.policy['name']}@{org.policy['version']}"
+    # Review round 7, finding 7: the agents' versions too.
+    policy["version"] = written.composed_version(policy["version"], agents)
+    return policy
+
+
+def _writes():
+    org = written.check_write(_write(_rule(), _rule("R2", text="Never post an SSN.")), scope_kind="organisation")
+    bot = written.check_write(
+        _write(_rule("R1", text="The bot never posts email."), scope=_agent_scope("bot")),
+        scope_kind="agent",
+        agent_name="bot",
+    )
+    return org, bot
+
+
+def test_compose_copies_the_envelope_only_and_composes_the_same_policy(monkeypatch):
+    """Review round 6, finding 10: compose deep-copied the whole shipped catalogue, its
+    rules too, even when the organisation's write replaces them."""
+    org, bot = _writes()
+    for scopes in ((org, [bot]), (None, [bot]), (org, []), (None, [])):
+        composed = written.compose(*scopes)
+        assert composed == _old_compose(*scopes)
+        assert list(composed) == list(_old_compose(*scopes))  # the keys in the same order
+    copied = []
+    real = copy.deepcopy
+    monkeypatch.setattr(written.copy, "deepcopy", lambda value, *a: copied.append(value) or real(value, *a))
+    shipped = catalog.load_rules_source()["rules"]
+    written.compose(org, [bot])
+    assert not any(value is shipped or any(value is r for r in shipped) for value in copied)
+    copied.clear()
+    assert written.compose(None, [])["rules"] == shipped
+    assert any(value is shipped for value in copied)  # the catalogue's rules, when they are enforced
+
+
+def test_the_sentences_are_read_without_copying_a_rule(monkeypatch):
+    org, bot = _writes()
+    policy = written.compose_policy(org, [bot])
+
+    def no_copy(self):
+        raise AssertionError("keyed_rules copies every rule")
+
+    monkeypatch.setattr(written.Write, "keyed_rules", no_copy)
+    assert policy.sentences(["agent/bot/R1", "org/R2", "org/R1", "DG-001", "org/R2"]) == [
+        "The bot never posts email.",
+        "Never post an SSN.",
+        "Email addresses must never be posted to GitHub.",
+    ]
+    assert policy._sentence_of == {
+        "org/R1": "Email addresses must never be posted to GitHub.",
+        "org/R2": "Never post an SSN.",
+        "agent/bot/R1": "The bot never posts email.",
+    }
+
+
+# --- a written rule names a condition (review round 9, finding 1; round 10, finding 2) -------
+
+
+@pytest.mark.parametrize(
+    ("fields", "reason"),
+    [
+        ({}, "rules[0]: " + written.NAMES_A_CONDITION),  # compiled to `if { true }`: blocked every call
+        ({"data_items": [{}]}, "rules[0]: " + written.NAMES_A_CONDITION),
+        ({"data_items": ["PII"]}, "rules[0]: " + written.NAMES_A_CONDITION),
+        ({"data_items": "PII"}, "rules[0]: data_items has at most one entry"),
+        (
+            {"data_items": [{"regulatory_tags": ["PII"]}, {"list_of_entities": ["SSN"]}]},
+            "rules[0]: data_items has at most one entry",
+        ),
+        ({"data_destinations": [{}]}, "rules[0]: " + written.NAMES_A_CONDITION),
+        ({"event_type": ""}, "rules[0]: " + written.NAMES_A_CONDITION),
+        ({"data_lineage": {}}, "rules[0]: " + written.NAMES_A_CONDITION),
+    ],
+    ids=[
+        "no-condition",
+        "empty-item",
+        "item-not-an-object",
+        "not-a-list",
+        "two-items",
+        "empty-destination",
+        "empty-event-type",
+        "empty-lineage",
+    ],
+)
+def test_a_written_rule_with_no_condition_is_refused(fields, reason):
+    rule = {k: v for k, v in _rule().items() if k not in ("data_items", "data_destinations")}
+    rule.update(fields)
+    with pytest.raises(written.WriteRefused) as refused:
+        written.check_write(_write(rule), scope_kind="organisation")
+    assert reason in refused.value.errors
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"data_destinations": [{"data_destination_types": ["github"]}]},
+        {"event_type": "external_sharing"},
+        {"data_lineage": {"transformations": ["RAW"]}},
+        {"data_items": [{"list_of_entities": ["EMAIL"]}]},
+    ],
+    ids=["destination-only", "event-type-only", "lineage-only", "data-only"],
+)
+def test_a_written_rule_with_one_condition_is_taken(fields):
+    """Round 9 refused every rule that named no data item, and read_stored then dropped a
+    stored write with a destination-only rule whole: a fail-open. The write path asks for
+    one condition, of any kind."""
+    rule = {k: v for k, v in _rule().items() if k not in ("data_items", "data_destinations")}
+    rule.update(fields)
+    taken = written.check_write(_write(rule), scope_kind="organisation")
+    written.compile_composed(written.compose(taken, []))
+    assert taken.rules[0]["rule_id"] == "R1"
+
+
+def test_the_split_keeps_its_stricter_rule_for_the_data():
+    """The split's errors_of still asks a rule of its own to name its data (names_the_data);
+    check_write asks for a condition only."""
+    from sentry.policy_split import dg_rules
+    from sentry.policy_split.dg_vocabulary import shipped_vocabulary
+
+    destination_only = {k: v for k, v in _rule().items() if k != "data_items"}
+    written.check_write(_write(destination_only), scope_kind="organisation")
+    assert f"data_items: {written.NAMES_THE_DATA}" in dg_rules.errors_of(destination_only, shipped_vocabulary())
+    assert f"data_items: {written.NAMES_THE_DATA}" not in dg_rules.errors_of(_rule(), shipped_vocabulary())
+
+
+_STORED = (written.ORGANISATION, "", {"name": "Old policy", "version": "v0"}, "old-writer")
+
+
+def test_an_old_destination_only_rule_is_kept_when_read(caplog):
+    destination_only = {k: v for k, v in _rule("OLD-DEST").items() if k != "data_items"}
+    with caplog.at_level("WARNING", logger="sentry.data_rules.written"):
+        read = written.check_stored(*_STORED, [destination_only], [])
+    assert read.complete and [r["rule_id"] for r in read.write.rules] == ["OLD-DEST"]
+    assert "org/OLD-DEST" in written.compose_policy(read.write, []).rego
+    assert caplog.records == []
+
+
+def test_a_mixed_stored_write_skips_only_its_failing_rules(caplog):
+    """read_stored dropped the whole write when one rule failed: the valid ones were not
+    enforced. The failing rules are skipped, the valid ones kept, the skip logged at error
+    (scope and rule ids only)."""
+    good = _rule("GOOD")
+    destination_only = {k: v for k, v in _rule("DEST").items() if k != "data_items"}
+    allow = _rule("ALLOW", rule_decision={"enforcement_type": "allow"})  # a rule from text never allows
+    no_condition = {k: v for k, v in _rule("BARE").items() if k not in ("data_items", "data_destinations")}
+    bad_unless = _rule("UNLESS", unless={"accessing_user_roles": "admin"})  # the schema refuses it
+    twice = _rule("GOOD", text="Never post phone numbers.")
+    rules = [good, allow, destination_only, no_condition, bad_unless, twice]
+    with caplog.at_level("WARNING", logger="sentry.data_rules.written"):
+        read = written.check_stored(*_STORED, rules, [])
+    assert not read.complete
+    assert [r["rule_id"] for r in read.write.rules] == ["GOOD", "DEST"]
+    assert read.write.rules[0]["source_text"] == good["source_text"]
+    assert read.skipped == ("ALLOW", "BARE", "UNLESS", "GOOD")
+    rego = written.compose_policy(read.write, []).rego
+    assert "org/GOOD" in rego and "org/DEST" in rego and "org/ALLOW" not in rego
+
+    (record,) = caplog.records
+    assert record.levelname == "ERROR" and "skipped" in record.getMessage()
+    message = record.getMessage()
+    assert "'organisation'" in message and "'ALLOW'" in message and "'BARE'" in message and "'GOOD'" in message
+    assert "Email" not in message and "old-writer" not in message and "admin" not in message
+    assert written.read_stored(*_STORED, rules, []) == read.write
+
+
+def test_an_organisation_write_whose_every_rule_fails_counts_as_absent(caplog):
+    """Review round 10, correction: an organisation write with every rule failing became a write
+    with no rules, so the shipped catalogue stopped applying too, less strict than before. It
+    counts as absent: the shipped catalogue applies, logged at error."""
+    allow = _rule("ALLOW", rule_decision={"enforcement_type": "allow"})
+    with caplog.at_level("WARNING", logger="sentry.data_rules.written"):
+        read = written.check_stored(*_STORED, [allow], [])
+    assert read.write is None and read.skipped == ("ALLOW",) and not read.complete
+    assert written.compose(read.write, [])["rules"] == catalog.load_rules_source()["rules"]
+    (record,) = caplog.records
+    message = record.getMessage()
+    assert record.levelname == "ERROR" and "every rule" in message and "'ALLOW'" in message
+    assert "shipped catalogue applies" in message
+
+
+def test_an_agent_write_whose_every_rule_fails_gives_the_agent_no_rules(caplog):
+    allow = _rule("ALLOW", rule_decision={"enforcement_type": "allow"})
+    with caplog.at_level("WARNING", logger="sentry.data_rules.written"):
+        read = written.check_stored(written.AGENT, "bot", {"name": "p", "version": "1"}, "w", [allow], [])
+    assert read.write is not None and read.write.agent_name == "bot" and read.write.rules == []
+    assert read.skipped == ("ALLOW",)
+    org = written.check_write(_write(_rule()), scope_kind="organisation")
+    assert [r["rule_id"] for r in written.compose(org, [read.write])["rules"]] == ["org/R1"]
+    (record,) = caplog.records
+    assert record.levelname == "ERROR" and "'bot'" in record.getMessage()
+
+
+def test_a_stored_write_that_fails_without_its_rules_is_ignored(caplog):
+    with caplog.at_level("WARNING", logger="sentry.data_rules.written"):
+        read = written.check_stored(written.ORGANISATION, "", {"name": ""}, "old-writer", [_rule()], [])
+    assert read.write is None and not read.complete
+    (record,) = caplog.records
+    assert record.levelname == "ERROR" and "'R1'" in record.getMessage() and "ignored" in record.getMessage()
+
+
+def test_compose_grows_one_list_of_rules_never_one_per_agent(monkeypatch):
+    """Review round 9, finding 9: compose rebuilt the whole list for each agent (quadratic in
+    the agents). The organisation's keyed rules are the list every agent's are added to."""
+    org = written.check_write(_write(_rule()), scope_kind="organisation")
+    agents = [
+        written.check_write(_write(_rule(), scope=_agent_scope(n)), scope_kind="agent", agent_name=n)
+        for n in ("c", "a", "b")
+    ]
+    made: list[list] = []
+    real = written.Write.keyed_rules
+
+    def keyed(self):
+        made.append(real(self))
+        return made[-1]
+
+    monkeypatch.setattr(written.Write, "keyed_rules", keyed)
+    policy = written.compose(org, agents)
+    assert policy["rules"] is made[0]
+    assert [r["rule_id"] for r in policy["rules"]] == ["org/R1", "agent/a/R1", "agent/b/R1", "agent/c/R1"]
+
+
+# --- the per-rule fallback validates each rule and compiles once (review round 12, finding 7)
+
+
+def _counted_compiles(monkeypatch, refuse=()):
+    """Spy on written.compile_composed: the rule ids of each policy it compiles. A policy
+    holding a rule keyed in *refuse* is refused, as a rule the schema takes but the compiler
+    does not would be."""
+    compiled: list[list[str]] = []
+    real = written.compile_composed
+
+    def spy(policy):
+        ids = [r["rule_id"] for r in policy["rules"]]
+        compiled.append(ids)
+        if any(i in refuse for i in ids):
+            raise written.WriteRefused(["does not compile"])
+        return real(policy)
+
+    monkeypatch.setattr(written, "compile_composed", spy)
+    return compiled
+
+
+def test_a_mixed_stored_write_validates_each_rule_and_compiles_the_kept_once(monkeypatch):
+    """check_stored's fallback deep-copied the envelope and validated and compiled the whole
+    policy once per rule. Each rule is validated against $defs/rule; the kept rules are
+    compiled once, together. The result is the same."""
+    good, later = _rule("GOOD"), _rule("LATER", text="Never post phone numbers.")
+    bad_unless = _rule("UNLESS", unless={"accessing_user_roles": "admin"})  # the schema refuses it
+    allow = _rule("ALLOW", rule_decision={"enforcement_type": "allow"})  # the write check refuses it
+    compiled = _counted_compiles(monkeypatch)
+    read = written.check_stored(*_STORED, [good, bad_unless, allow, later], [])
+    assert [r["rule_id"] for r in read.write.rules] == ["GOOD", "LATER"]
+    assert read.skipped == ("UNLESS", "ALLOW") and read.settled
+    # The whole write fails the write check (ALLOW), so is never compiled; then one compile.
+    assert compiled == [["org/GOOD", "org/LATER"]]
+
+
+def test_a_rule_the_schema_takes_but_that_does_not_compile_is_found_alone(monkeypatch, caplog):
+    """When the kept rules do not compile together, each is compiled alone, as before, so
+    only the rule that does not compile is skipped."""
+    rules = [_rule("GOOD"), _rule("NOPE"), _rule("LATER", text="Never post phone numbers.")]
+    compiled = _counted_compiles(monkeypatch, refuse={"org/NOPE"})
+    with caplog.at_level("WARNING", logger="sentry.data_rules.written"):
+        read = written.check_stored(*_STORED, rules, [])
+    assert [r["rule_id"] for r in read.write.rules] == ["GOOD", "LATER"]
+    assert read.skipped == ("NOPE",) and read.settled
+    assert compiled[-1] == ["org/GOOD", "org/LATER"]
+    (record,) = caplog.records
+    assert "'NOPE'" in record.getMessage() and "skipped" in record.getMessage()
+
+
+def test_rules_that_compile_alone_but_not_together_keep_none(monkeypatch):
+    """Rounds 10 and 11: rules each compiled alone but not together are none kept; for the
+    organisation, absent."""
+    rules = [_rule("A"), _rule("B", text="Never post phone numbers.")]
+    real = written.compile_composed
+
+    def together_fails(policy):
+        if len(policy["rules"]) == 2:
+            raise written.WriteRefused(["not together"])
+        return real(policy)
+
+    monkeypatch.setattr(written, "compile_composed", together_fails)
+    read = written.check_stored(*_STORED, rules, [])
+    assert read.write is None and read.skipped == ("A", "B") and read.settled
+    agent = written.check_stored(written.AGENT, "bot", {"name": "p", "version": "1"}, "w", rules, [])
+    assert agent.write.rules == [] and agent.skipped == ("A", "B")
+
+
+# --- the fallback reuses each rule's write check (review round 13, finding 9) -----------------
+
+
+def test_the_compile_fallback_reuses_each_rules_write_check(monkeypatch):
+    """check_stored's compile fallback ran check_write again for every rule. Each rule is
+    checked once; the fallback reuses the first pass's checked rules, and the read is the
+    same: the rule that does not compile skipped, the one the check refuses skipped, a rule
+    id given twice kept the first time."""
+    rules = [
+        _rule("GOOD"),
+        _rule("NOPE"),
+        _rule("ALLOW", rule_decision={"enforcement_type": "allow"}),  # the write check refuses it
+        _rule("GOOD", text="Never post phone numbers."),  # given twice
+        _rule("LATER", text="Never post phone numbers."),
+    ]
+    _counted_compiles(monkeypatch, refuse={"org/NOPE"})
+    real = written.check_write
+    checked: list[list] = []
+
+    def spy(body, **kw):
+        checked.append([r.get("rule_id") for r in body["rules"]] if isinstance(body.get("rules"), list) else None)
+        return real(body, **kw)
+
+    monkeypatch.setattr(written, "check_write", spy)
+    read = written.check_stored(*_STORED, rules, [])
+    assert [r["rule_id"] for r in read.write.rules] == ["GOOD", "LATER"]
+    assert read.write.rules[0]["source_text"] == rules[0]["source_text"]
+    assert read.skipped == ("NOPE", "ALLOW", "GOOD") and read.settled
+    per_rule = [ids for ids in checked if ids is not None and len(ids) == 1]
+    assert sorted(map(tuple, per_rule)) == sorted([("GOOD",), ("NOPE",), ("ALLOW",), ("LATER",)])

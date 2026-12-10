@@ -1,0 +1,319 @@
+"""The split (one LLM pass) and its check against the facts it was given.
+
+The LLM settings are passed in (``settings``); with none, ``load_llm_settings()`` reads the
+``LLM_*`` environment. Each public entry point that calls the LLM resolves them once and hands the
+same settings to every call it makes. dg's catalogue and vocabulary default to the ones sentry
+ships (``shipped_catalogue``, ``shipped_vocabulary``), read in-process: the split makes no HTTP
+call to dg."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Collection, Iterator, Mapping
+from typing import Any, TypeVar
+
+from langchain_core.messages import BaseMessage
+
+from sentry.llm import (
+    LLMAccessError,
+    LLMCredentialsError,
+    LLMSettings,
+    UnparseableLLMResponseError,
+    load_llm_settings,
+    structured_call,
+)
+
+from .dg_catalogue import shipped_catalogue
+from .dg_rules import ORGANISATION, Scope, errors_of, numbered, template
+from .dg_vocabulary import DgVocabulary, shipped_vocabulary
+from .models import KINDS, DataRetry, DataRule, Draft, Quote, Split, Unclear
+from .prompts import build_data_retry_messages, build_requote_messages, build_split_messages
+
+_Answer = TypeVar("_Answer", Draft, Quote, DataRetry)
+
+# The reasons a refused rule is reported with in the split's unmatched (role rules) or unclear
+# (data rules).
+NOT_VERBATIM = "not quoted verbatim"
+KIND_UNCLEAR = "kind unclear"
+NOT_A_DG_RULE = "not a rule dg takes"
+
+
+def _resolved(settings: LLMSettings | None) -> LLMSettings:
+    """The settings given, or the ``LLM_*`` environment's."""
+    return settings if settings is not None else load_llm_settings()
+
+
+def _split_call(
+    messages: list[BaseMessage], schema: type[_Answer] = Draft, *, settings: LLMSettings | None = None
+) -> _Answer:
+    """THE split's LLM seam: the split's pass (``Draft``), each quote's retry (``Quote``) and each data
+    sentence's retry (``DataRetry``), with the settings the entry point resolved.
+
+    The shared :func:`sentry.llm.structured_call`, with :mod:`sentry.llm`'s error types. Every
+    failure is raised sanitised, as the rules builder's and the digester's are:
+    ``LLMAccessError`` (unreachable after the retries: a timeout, a 5xx, a 408 or 429; or the
+    client could not be built from the settings), ``LLMCredentialsError`` (401 or 403) or
+    ``UnparseableLLMResponseError`` (anything else, an answer that does not validate
+    included). Their messages never carry the endpoint, the key or what the LLM answered;
+    the raw error is on ``__cause__``, for internal logs only."""
+    return structured_call(
+        schema,
+        messages,
+        _resolved(settings),
+        access_error=LLMAccessError,
+        unparseable_error=UnparseableLLMResponseError,
+        credentials_error=LLMCredentialsError,
+    )
+
+
+def split(
+    text: str,
+    operations: Mapping[str, str],
+    agents: Mapping[str, str],
+    roles: list[str],
+    catalogue: Mapping[str, Mapping[str, Any]] | None = None,
+    vocabulary: DgVocabulary | None = None,
+    scope: Scope = ORGANISATION,
+    policy_version: str = "",
+    *,
+    settings: LLMSettings | None = None,
+) -> Split:
+    """Split the policy text against the operations (name -> description), the agents (name ->
+    description), the roles, dg's catalogue (id -> describing fields) and dg's rule vocabulary, for
+    the scope the policy is (the organisation's, or one agent's: then ``agents`` is that agent).
+    An empty policy is no rules, with no LLM call.
+
+    - ``catalogue``: none given, sentry's shipped catalogue (``shipped_catalogue``); a caller that
+      reads dg's own passes ``fetch_dg_catalogue(...)``.
+    - ``vocabulary``: none given, sentry's own copy of dg's schema and entity list
+      (``shipped_vocabulary``); a caller that reads another passes ``fetch_dg_vocabulary(...)``.
+    - ``settings``: the LLM's; none given, the ``LLM_*`` environment's, resolved once for every call.
+
+    - Role rules: each quotes a verbatim clause (``quoted``) and is a grant or a restrict
+      (``classified``); their names are checked against ``operations``, ``agents`` and ``roles``
+      (``checked``, run here): a rule naming one not given is in ``unmatched``.
+    - Data rules: each is dg's rule template filled from one sentence, quoting it whole, and checked
+      against dg's schema, the contract's fields and outcomes, the scope, the agents and the roles
+      (``written``). A sentence whose rules fail is asked for once more; still failing, it is
+      reported in ``unclear``, never kept in part.
+    - Sentences neither kind expresses, conflicts and instructions inside the policy are reported in
+      ``unclear`` with a reason; one that only permits what is allowed anyway makes nothing."""
+    if not text.strip():
+        return Split()
+    settings = _resolved(settings)
+    catalogue = shipped_catalogue() if catalogue is None else catalogue
+    vocabulary = shipped_vocabulary() if vocabulary is None else vocabulary
+    facts = (operations, agents, roles, catalogue, vocabulary, scope)
+    draft = _split_call(build_split_messages(text, *facts), settings=settings)
+    # The role rules' names are checked here (``checked``), as the package says: a rule naming an
+    # operation, agent or role not given is unmatched, never returned as valid. ``checked`` is
+    # idempotent, so a caller that also runs it gets the same split.
+    out = checked(classified(quoted(Split(role_rules=draft.role_rules), text, settings=settings)), *facts[:3])
+    out.unclear = [_quoted_unclear(u, text) for u in draft.unclear]
+    rules, unclear = written(draft.data_rules, text, facts, policy_version=policy_version, settings=settings)
+    out.data_rules = rules
+    out.unclear += unclear
+    return out
+
+
+def _verbatim_spans(clause: str, policy: str) -> Iterator[tuple[int, int]]:
+    """Every occurrence of *clause* in *policy*, whitespace aside, in order; occurrences
+    that overlap too (a search from each one's next character), so none is missed."""
+    words = clause.split()
+    if not words:
+        return
+    pattern = re.compile(r"\s+".join(map(re.escape, words)))
+    position = 0
+    while (found := pattern.search(policy, position)) is not None:
+        yield found.span()
+        position = found.start() + 1
+
+
+def _verbatim_span(clause: str, policy: str) -> tuple[int, int] | None:
+    return next(_verbatim_spans(clause, policy), None)
+
+
+def _verbatim(clause: str, policy: str) -> str | None:
+    """The clause as the policy writes it, when it is a verbatim substring of the policy; a
+    difference of whitespace alone (a line break the model wrote as a space) still matches, and
+    the policy's own characters are kept."""
+    span = _verbatim_span(clause, policy)
+    return policy[span[0] : span[1]] if span else None
+
+
+# Where a sentence of the policy may begin: the policy's start, after a sentence's end, or at the
+# start of a line (after a list marker); and where it may end.
+_STARTS = re.compile(r"(?:(?:\A|\n)\s*(?:(?:[-*•]|\d+[.)])\s+)?|[.!?][\"')\]]*\s+)\Z")
+_ENDS_WITH_STOP = re.compile(r"[.!?][\"')\]]*\Z")
+
+
+def _full_sentence(clause: str, policy: str) -> str | None:
+    """The clause as the policy writes it, when it is verbatim and a whole sentence of the policy: it
+    begins where a sentence begins and ends with its final punctuation (or where its line or the
+    policy ends). Never widened to one: a clause that is not is refused or asked for again.
+
+    The first occurrence that is a whole sentence: a sentence may also be the tail of an
+    earlier one ("For the docs team, X. X.")."""
+    for start, end in _verbatim_spans(clause, policy):
+        if (sentence := _whole_at(policy, start, end)) is not None:
+            return sentence
+    return None
+
+
+def _whole_at(policy: str, start: int, end: int) -> str | None:
+    """``policy[start:end]`` when it is a whole sentence of *policy* there (:func:`_full_sentence`)."""
+    before, found, after = policy[:start], policy[start:end], policy[end:]
+    if not _STARTS.search(before):
+        return None
+    if _ENDS_WITH_STOP.search(found):
+        return found if not after or after[0].isspace() else None
+    return found if not after.strip() or after[: len(after) - len(after.lstrip())].count("\n") else None
+
+
+def _quoted_unclear(entry: Unclear, policy: str) -> Unclear:
+    """An unclear entry with its text as the policy writes it, when it is verbatim; kept as the model
+    gave it otherwise: it is a report, not a rule."""
+    return entry.model_copy(update={"text": _verbatim(entry.text, policy) or entry.text})
+
+
+def refused(text: str) -> str:
+    """The split's unmatched entry for a rule refused because its text is not a verbatim clause."""
+    return f"{NOT_VERBATIM}: {text}"
+
+
+def unclear(text: str) -> str:
+    """The split's unmatched entry for a role rule refused because its kind is neither grant nor
+    restrict."""
+    return f"{KIND_UNCLEAR}: {text}"
+
+
+def classified(found: Split) -> Split:
+    """Each role rule kept only when the model classified it as a grant or a restrict; one whose
+    kind is unclear (or missing, or another word) is refused: dropped and reported in unmatched
+    (``unclear``). A kind is never guessed from the sentence here."""
+    out = found.model_copy(update={"role_rules": [], "unmatched": list(found.unmatched)})
+    for rule in found.role_rules:
+        if rule.kind in KINDS:
+            out.role_rules.append(rule)
+        else:
+            out.unmatched.append(unclear(rule.text))
+    return out
+
+
+def quoted(found: Split, policy: str, *, settings: LLMSettings | None = None) -> Split:
+    """Each role rule's text checked against the policy: kept when it is a verbatim clause of it. For
+    a rule whose text is not, the model is asked once more, for that rule alone, with the policy and
+    the text it gave, for a verbatim clause; when that is still not one, the rule is refused: it is
+    dropped and reported in unmatched (``refused``). No clause is ever guessed. ``settings``: the
+    LLM's for the retries; none given, the ``LLM_*`` environment's."""
+    settings = _resolved(settings)
+    out = found.model_copy(update={"role_rules": [], "unmatched": list(found.unmatched)})
+    for rule in found.role_rules:
+        clause = _verbatim(rule.text, policy)
+        if clause is None:
+            retry = _split_call(
+                build_requote_messages(policy, rule.model_dump(exclude={"text"}), rule.text), Quote, settings=settings
+            )
+            clause = _verbatim(retry.text, policy)
+        if clause is None:
+            out.unmatched.append(refused(rule.text))
+        else:
+            out.role_rules.append(rule.model_copy(update={"text": clause}))
+    return out
+
+
+def _quote_sentence(rule: DataRule, policy: str, settings: LLMSettings) -> str | None:
+    """A data rule's sentence, whole and verbatim; asked for once more when it is not."""
+    sentence = _full_sentence(rule.text, policy)
+    if sentence is None:
+        retry = _split_call(
+            build_requote_messages(policy, rule.model_dump(exclude={"text"}), rule.text, data_rule=True),
+            Quote,
+            settings=settings,
+        )
+        sentence = _full_sentence(retry.text, policy)
+    return sentence
+
+
+def _rules_of(drafts: list[DataRule], facts: tuple, policy_version: str) -> tuple[list[dict], list[str]]:
+    """The written rules of one sentence's data rules, and every error any of them has."""
+    _, agents, roles, _, vocabulary, scope = facts
+    rules, errors = [], []
+    for draft in drafts:
+        for rule in template(draft, scope, policy_version):
+            rules.append(rule)
+            errors += errors_of(rule, vocabulary, scope=scope, agents=agents, roles=roles)
+    if not rules:
+        errors.append("no data rule")
+    return rules, errors
+
+
+def written(
+    drafts: list[DataRule], policy: str, facts: tuple, policy_version: str = "", *, settings: LLMSettings | None = None
+) -> tuple[list[dict], list[Unclear]]:
+    """The split's data rules as dg's rule format, and the sentences reported instead.
+
+    Each rule's sentence is quoted whole and verbatim (asked for once more when not; then refused).
+    The rules of one sentence are checked together (``errors_of``); when any fails, the model is
+    asked once more for that sentence's rules, given the errors; when they still fail, or the model
+    answers that the sentence cannot be written, the sentence is reported with the reason and none
+    of its rules is kept. ``settings``: the LLM's for the retries; none given, the ``LLM_*``
+    environment's."""
+    settings = _resolved(settings)
+    by_sentence: dict[str, list[DataRule]] = {}
+    reported: list[Unclear] = []
+    for draft in drafts:
+        sentence = _quote_sentence(draft, policy, settings)
+        if sentence is None:
+            reported.append(
+                Unclear(
+                    text=draft.text, reason=f"{NOT_VERBATIM}: the rule's sentence is not copied whole from the policy"
+                )
+            )
+            continue
+        by_sentence.setdefault(sentence, []).append(draft.model_copy(update={"text": sentence}))
+
+    rules: list[dict] = []
+    for sentence, group in by_sentence.items():
+        found, errors = _rules_of(group, facts, policy_version)
+        if errors:
+            retry = _split_call(
+                build_data_retry_messages(policy, sentence, group, errors, *facts), DataRetry, settings=settings
+            )
+            if retry.unclear_reason.strip() and not retry.data_rules:
+                reported.append(Unclear(text=sentence, reason=retry.unclear_reason.strip()))
+                continue
+            group = [r.model_copy(update={"text": sentence}) for r in retry.data_rules]
+            found, errors = _rules_of(group, facts, policy_version)
+        if errors:
+            reported.append(Unclear(text=sentence, reason=f"{NOT_A_DG_RULE}: {'; '.join(errors)}"))
+        else:
+            rules += found
+    return numbered(rules), reported
+
+
+def checked(
+    found: Split,
+    operations: Collection[str],
+    agents: Collection[str],
+    roles: Collection[str],
+) -> Split:
+    """The split with every role rule's name checked against the facts: a role rule naming an
+    operation, agent or role that does not exist is moved to unmatched, never enforced in part, and
+    one that is neither a grant nor a restrict is refused as ``classified`` refuses it. Data rules
+    were checked by the split (``errors_of``) and are kept as they are."""
+    operations, agents, roles = set(operations), set(agents), set(roles)
+    out = found.model_copy(update={"role_rules": [], "unmatched": list(found.unmatched)})
+    for rule in found.role_rules:
+        if rule.kind not in KINDS:
+            out.unmatched.append(unclear(rule.text))
+        elif (
+            (set(rule.operations) - operations)
+            or (set(rule.agents) - agents)
+            or not rule.roles
+            or (set(rule.roles) - roles)
+        ):
+            out.unmatched.append(rule.text)
+        else:
+            out.role_rules.append(rule)
+    return out
