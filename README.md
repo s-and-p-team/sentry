@@ -697,7 +697,8 @@ catalogue = CachedCatalogue(dests, ttl=5, internal_patterns=["*.svc.cluster.loca
   checked (and logged) on every read. A `rules_source` that cannot be read
   (`CatalogUnavailable`, say) fails the read: `composed()` and `stored()` raise it, never
   a policy that is missing the row's rules. `stored()` reads and checks only the scope it
-  returns.
+  returns, and hands out a copy; `composed()`'s writes are the ones the store keeps (each
+  row's content hashed once per read, no write copied), to read, never to change.
 - **Store, then publish.** `write_and_publish` passes OPA's `PUT` as `before_commit`: if the
   `PUT` fails, `PublishFailed` is raised and nothing is stored. When OPA refused the policy
   (a 4xx, `PublishFailed.refused`; `OpaPolicyRefused` from the client) it serves what it

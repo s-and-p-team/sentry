@@ -155,8 +155,10 @@ class PostgresRuleStore:
     def _checker(self, seen: set[str] | None = None) -> Callable[[Row], Write | None]:
         """:func:`_check_row` of each row, once per row content and envelope: a row unchanged
         since it passed, in the same envelope, is not checked again; a refused row is
-        checked on every read. A copy is returned, so no caller changes the one kept. Each
-        row's key is added to *seen*."""
+        checked on every read. The write kept is returned, not a copy: compose reads it and
+        never changes it (``keyed_rules`` copies each rule it keys), and :meth:`stored`
+        copies the one it hands out. Each row's content hash is computed once per read of
+        the row; its key is added to *seen*."""
         catalogue, envelope = self._catalogue()
 
         def check(row: Row) -> Write | None:
@@ -168,12 +170,12 @@ class PostgresRuleStore:
                 with self._checks_lock:
                     kept = self._checks.get(key)
                 if kept is not None:
-                    return copy.deepcopy(kept)
+                    return kept
             checked = _check_row(row, self._rules_source, catalogue)
             if key is not None and checked.complete:
                 with self._checks_lock:
                     self._checks[key] = checked.write
-            return copy.deepcopy(checked.write)
+            return checked.write
 
         return check
 
@@ -191,6 +193,9 @@ class PostgresRuleStore:
             return self._load(conn)
 
     def composed(self) -> ComposedPolicy:
+        """The policy composed from every stored write. Its writes (``organisation``,
+        ``agents``) are the ones the store keeps, not copies: read them, never change them
+        (:meth:`stored` hands out a copy)."""
         org, agents = self._stored_writes()
         return compose_policy(org, agents, source=self._rules_source)
 
@@ -205,7 +210,8 @@ class PostgresRuleStore:
             return None  # no agent is named so
         with self._pool.connection() as conn, conn.transaction():
             rows = conn.execute(sql, params).fetchall()
-        return stored_write(*_writes(rows, self._checker()), scope_kind, agent_name)
+        # A copy: the write kept is the store's, and the caller may change what it is given.
+        return copy.deepcopy(stored_write(*_writes(rows, self._checker()), scope_kind, agent_name))
 
     def replace(
         self,

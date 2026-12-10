@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import threading
+import types
 
 import pytest
 
@@ -648,3 +649,44 @@ def test_an_old_destination_only_rule_is_enforced(opa):
     assert opa.put_policy(compose_policy(stored, []).rego).status_code == 200
     decision = opa.decide(flow(entity="PHONE_NUMBER"))
     assert decision.enforcement_type == "block" and decision.triggered_rules == ["org/OLD-DEST"]
+
+
+# --- a kept write is not copied on each read (review round 10, finding 6) -------------------
+
+
+@pytest.mark.postgres
+def test_the_postgres_store_copies_a_kept_write_only_in_stored(postgres_pool, monkeypatch):
+    """_check deep-copied the kept write on every hit, and compose copied each rule again.
+    _load returns the write kept; only stored() copies; each row is hashed once per read."""
+    from sentry.store.postgres import PostgresRuleStore
+    from sentry.store.postgres import rules as rules_module
+
+    store = PostgresRuleStore(postgres_pool)
+    store.replace(write(rule()), scope_kind=ORGANISATION)
+    store.replace(write(rule(), scope=agent_scope("bot")), scope_kind=AGENT, agent_name="bot")
+    first = store.composed()
+
+    copies: list[object] = []
+    hashed: list[object] = []
+    real_hash = rules_module._row_hash
+
+    def counted_copy(value, *args):
+        copies.append(value)
+        return rules_module_copy.deepcopy(value, *args)
+
+    def counted_hash(row):
+        hashed.append(row[0])
+        return real_hash(row)
+
+    rules_module_copy = rules_module.copy
+    # The store module's own copies only (compose's, in written, are not counted).
+    monkeypatch.setattr(rules_module, "copy", types.SimpleNamespace(deepcopy=counted_copy))
+    monkeypatch.setattr(rules_module, "_row_hash", counted_hash)
+    again = store.composed()
+    assert again.organisation is first.organisation and again.agents[0] is first.agents[0]
+    assert copies == [] and hashed == [ORGANISATION, AGENT]
+
+    handed = store.stored(AGENT, "bot")
+    assert len(copies) == 1 and handed == first.agents[0] and handed is not first.agents[0]
+    handed.rules[0]["source_text"] = "changed by a caller"
+    assert store.composed().agents[0].rules[0]["source_text"] == rule()["source_text"]
