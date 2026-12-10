@@ -560,3 +560,58 @@ def test_the_default_cap_is_a_mebibyte_of_text():
     assert decision.outcome == UNDECIDED and "too large to classify" in decision.reason and detector.texts == []
     assert _decide(FakeOpa(), arguments="x" * MAX_CLASSIFIABLE_TEXT, detector=detector).outcome == ALLOW
     assert len(detector.texts) == 1
+
+
+# --- review round 11, finding 8: the arguments are never encoded whole on the caller's thread
+
+
+def _request_attributes(span: bytes) -> dict:
+    from sentry.audit import export_request
+
+    return _otlp.spans(export_request([span]))[0]["attributes"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "é" * 200_000,
+        "x" * 300_000,
+        "😀a" * 70_000,
+        "é" * 70_000 + "\ud800" + "x" * 70_000,  # a lone surrogate past the cut
+        "a😀" * 40_000,  # a pair given as two code units
+    ],
+    ids=["two-byte", "ascii", "four-byte", "lone-surrogate", "split-pair"],
+)
+def test_a_large_arguments_text_is_cut_from_a_prefix_and_sized_in_chunks(monkeypatch, text):
+    import sentry.audit as audit_module
+    from sentry.audit import request_span, utf8
+
+    expected = utf8(text)
+    encoded: list[int] = []
+    real = audit_module.utf8
+
+    def counted(value):
+        encoded.append(len(value))
+        return real(value)
+
+    monkeypatch.setattr(audit_module, "utf8", counted)
+    span = request_span(
+        b"\x01" * 16, b"\x02" * 8, agent="a", namespace="dam", host="h", tool="t", arguments=None, arguments_text=text
+    )
+    assert max(encoded) <= audit_module._SIZE_CHUNK  # never the whole text in one encode
+    attributes = _request_attributes(span)
+    assert attributes["http.request.body.size"] == len(expected)
+    assert attributes["input.value"] == expected[:4096].decode("utf-8", errors="ignore") + "…[truncated]"
+
+
+@pytest.mark.parametrize("text", ['{"a": "é"}', "x" * 4096, "é" * 2048, '{"a": "\ud800"}', ""])
+def test_a_small_arguments_texts_span_is_as_it_was(text):
+    from sentry.audit import request_span, utf8
+
+    span = request_span(
+        b"\x01" * 16, b"\x02" * 8, agent="a", namespace="dam", host="h", tool="t", arguments=None, arguments_text=text
+    )
+    attributes = _request_attributes(span)
+    assert attributes["input.value"] == utf8(text).decode("utf-8") and attributes["http.request.body.size"] == len(
+        utf8(text)
+    )

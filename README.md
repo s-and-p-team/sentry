@@ -936,7 +936,11 @@ roles, and the intersection is the only one true of each person.
   form for, is encoded with `surrogatepass` and decoded with `replace` (U+FFFD for each of
   its bytes; a pair given as two code units stays its character), and the payload hash is
   of the same bytes. `decide()` refuses such arguments (`undecided`) and still records the
-  call. `arguments_json` never raises: arguments JSON cannot serialise (keys of mixed types,
+  call. Only a prefix of the text is encoded for `input.value` (its first `max_payload_bytes`
+  characters, then cut to as many bytes), and `http.request.body.size` is counted without
+  encoding the whole text (`utf8_size`: an ASCII text's length, any other encoded 64 Ki
+  characters at a time), so a large argument is never copied whole on the caller's thread;
+  a small one's span is as it was. `arguments_json` never raises: arguments JSON cannot serialise (keys of mixed types,
   a cycle, nesting deeper than `MAX_ARGUMENTS_DEPTH`, 256 levels of objects and arrays,
   `ArgumentsTooDeep` on every Python) are `{"sentry.not_serialisable": <error type>, "repr": <a
   bounded, cycle-safe repr>}`; `decide()` refuses them (`undecided`) and sends that span with

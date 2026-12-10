@@ -114,6 +114,22 @@ def utf8(text: str) -> bytes:
         return text.encode("utf-8", "surrogatepass").decode("utf-8", "replace").encode("utf-8")
 
 
+#: The most characters :func:`utf8_size` encodes at a time: the arguments' size is counted
+#: in chunks, never by encoding the whole text in one (a copy as large as the arguments, on
+#: the caller's thread).
+_SIZE_CHUNK = 1 << 16
+
+
+def utf8_size(text: str) -> int:
+    """``len(utf8(text))``, without encoding *text* whole: an ASCII text's length is its
+    size; any other is encoded :data:`_SIZE_CHUNK` characters at a time. Exact: UTF-8
+    encodes each character on its own, and :func:`utf8` gives each surrogate code unit (a
+    lone one, or half of a pair given as two) the same bytes in a chunk as in the whole."""
+    if text.isascii():
+        return len(text)
+    return sum(len(utf8(text[i : i + _SIZE_CHUNK])) for i in range(0, len(text), _SIZE_CHUNK))
+
+
 def _str(field: int, value: str) -> bytes:
     return _len(field, utf8(value))
 
@@ -347,9 +363,14 @@ def request_span(
     is ``arguments_json(arguments)`` when the caller already holds it (the decision
     does), so the arguments are not serialised again."""
     now = time.time_ns()
-    encoded = utf8(arguments_json(arguments) if arguments_text is None else arguments_text)
-    size = len(encoded)
-    value = encoded[:max_payload_bytes].decode("utf-8", errors="ignore")
+    text = arguments_json(arguments) if arguments_text is None else arguments_text
+    # Only a prefix is encoded for the value: every character is at least one byte, so the
+    # first max_payload_bytes characters hold the first max_payload_bytes bytes (UTF-8 keeps
+    # a prefix a prefix). The size is counted in chunks (utf8_size), never by encoding the
+    # whole text on the caller's thread. A small text's span is as it was.
+    head = utf8(text[: max(max_payload_bytes, 0)])
+    size = utf8_size(text)
+    value = head[:max_payload_bytes].decode("utf-8", errors="ignore")
     if size > max_payload_bytes:
         value += "…[truncated]"
     attrs: dict[str, Any] = {
