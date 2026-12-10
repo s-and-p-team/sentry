@@ -6,11 +6,14 @@ A replace runs in one transaction under a transaction-level advisory lock
 lock, load every write, put the new one in its scope, compose and compile, upsert, run
 *before_commit*, commit. Any error rolls the transaction back.
 
-*before_commit* (OPA's PUT) runs before the COMMIT, so OPA's refusal rolls the write
-back. A COMMIT that fails after it returned would leave OPA serving a policy that is not
-stored, so *before_commit* is called once more, under the advisory lock again, with the
-policy composed from what is stored then (a writer that committed in between included;
-best effort: a failure of that call is logged), and the commit's error is raised.
+*before_commit* (OPA's PUT) runs before the COMMIT, so its failure rolls the write back.
+OPA may still serve the new policy: when the COMMIT fails after *before_commit* returned,
+or when *before_commit* failed other than by a clear refusal
+(:func:`~sentry.store.interfaces.clear_refusal`: a timeout or a transport error, after
+which OPA may have taken the PUT). Either way *before_commit* is called once more, under
+the advisory lock again, with the policy composed from what is stored then (a writer that
+committed in between included; best effort: a failure of that call is logged), and the
+first error is raised. After a clear refusal (OPA answered 4xx) nothing is put back.
 """
 
 from __future__ import annotations
@@ -32,7 +35,7 @@ from sentry.data_rules.written import (
     read_stored,
     replace_scope,
 )
-from sentry.store.interfaces import BeforeCommit
+from sentry.store.interfaces import BeforeCommit, clear_refusal
 
 __all__ = ["LOCK_KEY", "PostgresRuleStore"]
 
@@ -103,9 +106,10 @@ class PostgresRuleStore:
         before_commit: BeforeCommit | None = None,
     ) -> ComposedPolicy:
         new = check_write(body, scope_kind=scope_kind, agent_name=agent_name)
-        # Whether before_commit took the new policy: if the COMMIT then fails, the stored
-        # policy is published again.
-        published = False
+        # Whether OPA may hold the new policy, and why: before_commit returned (and the
+        # COMMIT then failed), or it failed other than by a clear refusal. Either way the
+        # stored policy is published again.
+        reached: str | None = None
         try:
             with self._pool.connection() as conn, conn.transaction():
                 conn.execute("SELECT pg_advisory_xact_lock(%s)", (LOCK_KEY,))
@@ -124,24 +128,31 @@ class PostgresRuleStore:
                     ),
                 )
                 if before_commit is not None:
-                    before_commit(composed)
-                    published = True
+                    try:
+                        before_commit(composed)
+                    except BaseException as exc:
+                        if not clear_refusal(exc):
+                            reached = "the policy's publish failed"
+                        raise
+                    reached = "the commit failed"
         except BaseException as exc:
-            if published and before_commit is not None:
-                self._put_back(before_commit, exc)
+            if reached is not None and before_commit is not None:
+                self._put_back(before_commit, exc, reached)
             raise
         return composed
 
-    def _put_back(self, before_commit: BeforeCommit, exc: BaseException) -> None:
-        """The COMMIT failed after *before_commit* took the new policy: publish what is
-        stored, as :func:`~sentry.store.publish_stored` does, but as a writer does, under
-        the advisory lock (on a connection of its own: the failed one may be broken).
-        The lock is taken again, the store read again and composed, and *before_commit*
-        called with that, before the lock is let go: a writer that committed in between
-        is kept, never overwritten by the policy stored before it. Best effort: its
-        failure is logged, never raised over the commit's error."""
+    def _put_back(self, before_commit: BeforeCommit, exc: BaseException, what: str) -> None:
+        """OPA may hold the new policy, which is not stored (*what*: the COMMIT failed after
+        *before_commit* took it, or *before_commit* failed with OPA perhaps holding it):
+        publish what is stored, as :func:`~sentry.store.publish_stored` does, but as a
+        writer does, under the advisory lock (on a connection of its own: the failed one
+        may be broken). The lock is taken again, the store read again and composed, and
+        *before_commit* called with that, before the lock is let go: a writer that
+        committed in between is kept, never overwritten by the policy stored before it.
+        Best effort: its failure is logged, never raised over the first error."""
         log.warning(
-            "written rules: the commit failed (%s) after the policy was published; publishing the stored policy again",
+            "written rules: %s (%s) after the policy may have reached OPA; publishing the stored policy again",
+            what,
             type(exc).__name__,
         )
         try:

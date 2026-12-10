@@ -8,6 +8,7 @@ transaction under the advisory lock is.
 from __future__ import annotations
 
 import copy
+import logging
 import threading
 from typing import Any
 
@@ -21,7 +22,9 @@ from sentry.data_rules.written import (
     compose_policy,
     replace_scope,
 )
-from sentry.store.interfaces import BeforeCommit, check_entries, check_writer
+from sentry.store.interfaces import BeforeCommit, check_entries, check_writer, clear_refusal
+
+log = logging.getLogger(__name__)
 
 __all__ = ["MemoryDestinationStore", "MemoryRuleStore"]
 
@@ -69,9 +72,33 @@ class MemoryRuleStore:
             # is not kept.
             kept = copy.deepcopy(org), copy.deepcopy(agents)
             if before_commit is not None:
-                before_commit(composed)
+                try:
+                    before_commit(composed)
+                except BaseException as exc:
+                    if not clear_refusal(exc):
+                        self._put_back(before_commit, exc)
+                    raise
             self._org, self._agents = kept
         return composed
+
+    def _put_back(self, before_commit: BeforeCommit, exc: BaseException) -> None:
+        """*before_commit* failed other than by a clear refusal (a timeout, say): OPA may
+        hold the new policy, which is not kept. Publish what is kept, still under the lock,
+        as the Postgres store does under its advisory lock. Best effort: its failure is
+        logged, never raised over *exc*."""
+        log.warning(
+            "written rules: the policy's publish failed (%s) after the policy may have reached OPA; "
+            "publishing the stored policy again",
+            type(exc).__name__,
+        )
+        try:
+            before_commit(compose_policy(*self._load(), source=self._rules_source))
+        except Exception as again:
+            log.error(
+                "written rules: publishing the stored policy again failed (%s); "
+                "OPA may serve a policy that is not stored until it is published again",
+                type(again).__name__,
+            )
 
 
 class MemoryDestinationStore:

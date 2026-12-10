@@ -629,10 +629,16 @@ catalogue = CachedCatalogue(dests, ttl=5, internal_patterns=["*.svc.cluster.loca
   check (`written.read_stored`): a row that fails it (stored before the check, or by
   another writer of the table) is skipped with a warning naming its scope and rule ids,
   so it is never enforced and never blocks another scope's `replace()`.
-- **Store, then publish.** `write_and_publish` passes OPA's `PUT` as `before_commit`: if OPA
-  does not take the policy, `PublishFailed` is raised and nothing is stored. If OPA took it
-  but the COMMIT then fails, what is stored is published again, under the write lock
-  (best effort, logged), and the commit's error is raised. It returns the
+- **Store, then publish.** `write_and_publish` passes OPA's `PUT` as `before_commit`: if the
+  `PUT` fails, `PublishFailed` is raised and nothing is stored. When OPA refused the policy
+  (a 4xx, `PublishFailed.refused`; `OpaPolicyRefused` from the client) it serves what it
+  had, and nothing more is sent. Any other failure (a timeout, a transport error, a 5xx)
+  may have reached OPA, which may have applied the policy: what is stored is published
+  again, under the write lock (best effort, logged), before `PublishFailed` is raised. A
+  `before_commit` of the caller's own says the same with a `refused = True` attribute on
+  what it raises (`sentry.store.interfaces.clear_refusal`). If OPA took the policy but the
+  COMMIT then fails, what is stored is published again the same way, and the commit's
+  error is raised. It returns the
   `ComposedPolicy` now served, which the decision path holds. `publish_stored` publishes
   what is stored (at start, or after OPA restarts: OPA keeps policies in memory only). `opa`
   is an `OpaClient` or a base URL. How often to publish, and whether to retry, is the
@@ -1071,7 +1077,7 @@ slice issues it names hold the detail.
   `written_rules` row that `check_write` refuses stays in the table, unenforced, until its
   scope is written again. The check is `check_write`'s, not the compiler's: a row that
   passes it but does not compile still refuses every write until it is rewritten.
-- **A failed COMMIT's re-publish is best effort.** It takes the advisory lock again, reads
+- **A failed COMMIT's or publish's re-publish is best effort.** It takes the advisory lock again, reads
   what is stored then (a writer that committed in between included) and publishes that;
   if OPA cannot be reached, OPA may serve a policy that is not the stored one until
   `publish_stored` runs.

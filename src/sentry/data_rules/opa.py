@@ -46,6 +46,7 @@ __all__ = [
     "OpaClient",
     "OpaDecision",
     "OpaError",
+    "OpaPolicyRefused",
     "OpaRequestError",
     "OpaResponseError",
     "OpaTimeoutError",
@@ -81,6 +82,12 @@ class OpaTimeoutError(OpaError):
 class OpaRequestError(OpaError):
     """The HTTP request failed (connection error or non-2xx status), even
     after retries."""
+
+
+class OpaPolicyRefused(OpaRequestError):
+    """OPA answered the policy PUT with a 4xx: it did not take the policy (a parse or compile
+    error, say), so it serves what it had. Any other failure of the PUT (a timeout, a transport
+    error, a 5xx) leaves it unknown whether OPA took it."""
 
 
 class OpaResponseError(OpaError):
@@ -355,8 +362,9 @@ class OpaClient:
         """PUT *rego* as the policy *policy_id* (OPA's policy API), once, with no retry:
         a publisher that wants retries is the caller (dg's ``_publish``).
 
-        :class:`OpaTimeoutError` or :class:`OpaRequestError` when OPA could not be
-        reached, or did not take the policy (any answer but 200)."""
+        :class:`OpaPolicyRefused` when OPA refused it (a 4xx: it serves what it had);
+        :class:`OpaTimeoutError` or :class:`OpaRequestError` when OPA could not be reached
+        or answered anything else but 200, and so may or may not have taken it."""
         try:
             response = self._http_client.put(
                 f"/v1/policies/{policy_id}", content=rego.encode(), headers={"Content-Type": "text/plain"}
@@ -365,8 +373,10 @@ class OpaClient:
             raise OpaTimeoutError(f"OPA did not respond to the policy PUT: {exc}") from exc
         except httpx.HTTPError as exc:
             raise OpaRequestError(f"OPA could not be reached: {exc}") from exc
+        if response.status_code // 100 == 4:
+            raise OpaPolicyRefused(f"OPA refused the policy ({response.status_code}): {response.text[:500]}")
         if response.status_code != 200:
-            raise OpaRequestError(f"OPA refused the policy ({response.status_code}): {response.text[:500]}")
+            raise OpaRequestError(f"OPA did not take the policy ({response.status_code}): {response.text[:500]}")
 
 
 def create_opa_client(

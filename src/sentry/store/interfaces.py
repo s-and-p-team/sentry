@@ -7,9 +7,12 @@ and compiled (:func:`sentry.data_rules.written.compose_policy`), and only then s
 Any error refuses it whole (:class:`~sentry.data_rules.written.WriteRefused`) and
 nothing changes. A *before_commit* callback runs with the compiled policy before the
 write is kept, inside the store's transaction: if it raises (OPA did not take the
-policy), the write is not kept either. If keeping the write then fails (Postgres's
-COMMIT), *before_commit* is called once more with the policy composed from what is
-stored then, under the store's write lock, best effort, and the failure is raised. That is how
+policy), the write is not kept either; unless it raised a clear refusal
+(:func:`clear_refusal`: OPA answered 4xx, it serves what it had), it may have reached OPA
+all the same (a timeout, a transport error), so *before_commit* is called once more with
+the policy composed from what is stored, under the store's write lock, best effort, and
+its error is raised. If keeping the write fails after *before_commit* returned
+(Postgres's COMMIT), the same put-back is made and the failure raised. That is how
 :mod:`sentry.store.publish` makes "store, then publish" one step, as dg's
 ``written.write`` does.
 
@@ -34,12 +37,21 @@ __all__ = [
     "RuleStore",
     "check_entries",
     "check_writer",
+    "clear_refusal",
 ]
 
 #: Called with the policy a write composes to, before the write is kept; raising keeps
 #: nothing. Called a second time, with the policy stored then, when keeping the write
-#: fails after it returned.
+#: fails after it returned, or when it raised anything but a clear refusal
+#: (:func:`clear_refusal`).
 BeforeCommit = Callable[[ComposedPolicy], None]
+
+
+def clear_refusal(exc: BaseException) -> bool:
+    """Whether *exc*, raised by a *before_commit*, says the policy was not published at all
+    (its ``refused`` attribute is ``True``: :class:`sentry.store.PublishFailed` for a 4xx),
+    so nothing needs putting back. Any other failure may have reached OPA."""
+    return getattr(exc, "refused", False) is True
 
 
 @runtime_checkable

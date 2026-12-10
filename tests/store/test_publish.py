@@ -39,9 +39,79 @@ def test_a_published_write_puts_the_compiled_policy(rule_store):
 
 def test_a_write_opa_refuses_changes_nothing(rule_store):
     write_and_publish(rule_store, write(rule()), scope_kind=ORGANISATION, opa=_mock_opa(200, []))
-    with pytest.raises(PublishFailed, match="refused the policy \\(400\\)"):
-        write_and_publish(rule_store, write(rule("R2"), version="v2"), scope_kind=ORGANISATION, opa=_mock_opa(400, []))
+    seen: list[httpx.Request] = []
+    with pytest.raises(PublishFailed, match="refused the policy \\(400\\)") as failed:
+        write_and_publish(
+            rule_store, write(rule("R2"), version="v2"), scope_kind=ORGANISATION, opa=_mock_opa(400, seen)
+        )
+    assert failed.value.refused
+    assert len(seen) == 1, "a clear refusal: OPA serves what it had, nothing is put back"
     assert rule_store.stored(ORGANISATION).policy["version"] == "v1"
+
+
+class _AppliesThenFails:
+    """A mock OPA that applies each PUT it is sent; the first PUT after *arm()* then fails
+    (a timeout, a transport error or a 5xx), so the writer cannot know OPA took it."""
+
+    def __init__(self, failure: str) -> None:
+        self.failure = failure
+        self.serving: str | None = None
+        self.puts: list[str] = []
+        self.armed = False
+
+    def arm(self) -> None:
+        self.armed = True
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        self.serving = request.content.decode()
+        self.puts.append(self.serving)
+        if self.armed:
+            self.armed = False
+            if self.failure == "timeout":
+                raise httpx.ReadTimeout("read timed out", request=request)
+            if self.failure == "transport":
+                raise httpx.RemoteProtocolError("server disconnected", request=request)
+            return httpx.Response(503, text="unavailable")
+        return httpx.Response(200)
+
+    def client(self) -> OpaClient:
+        http = httpx.Client(base_url="http://opa.test", transport=httpx.MockTransport(self.handler))
+        return OpaClient(http_client=http, decision_path="/unused", max_retries=0)
+
+
+@pytest.mark.parametrize("failure", ["timeout", "transport", "5xx"])
+def test_a_publish_that_fails_after_opa_applied_it_puts_the_stored_policy_back(rule_store, failure, caplog):
+    """Review round 7, finding 2: OPA applied the PUT, then the answer timed out (or the
+    connection dropped, or a 5xx came back). The write rolled back, and nothing published
+    again: OPA served a policy that is not stored. Any failure but a clear refusal (4xx)
+    now puts the stored policy back, under the store's lock, then raises."""
+    opa = _AppliesThenFails(failure)
+    write_and_publish(rule_store, write(rule()), scope_kind=ORGANISATION, opa=opa.client())
+    stored = rule_store.composed().rego
+    opa.arm()
+    with caplog.at_level("WARNING"):
+        with pytest.raises(PublishFailed) as failed:
+            write_and_publish(rule_store, write(rule("R2"), version="v2"), scope_kind=ORGANISATION, opa=opa.client())
+    assert not failed.value.refused
+    assert len(opa.puts) == 3 and "org/R2" in opa.puts[1]
+    assert opa.serving == stored == rule_store.composed().rego  # v1, put back
+    assert rule_store.stored(ORGANISATION).policy["version"] == "v1"
+    assert any("publish failed" in r.getMessage() for r in caplog.records)
+
+
+def test_a_failed_put_back_after_a_failed_publish_is_logged_and_the_publish_failure_raised(rule_store, caplog):
+    calls: list[str] = []
+
+    def before_commit(composed):
+        calls.append(composed.rego)
+        raise PublishFailed("OPA did not respond to the policy PUT")
+
+    with caplog.at_level("WARNING"):
+        with pytest.raises(PublishFailed, match="did not respond"):
+            rule_store.replace(write(rule()), scope_kind=ORGANISATION, before_commit=before_commit)
+    assert len(calls) == 2 and "org/R1" in calls[0] and "org/R1" not in calls[1]  # the shipped catalogue's
+    assert any("publishing the stored policy again failed" in r.getMessage() for r in caplog.records)
+    assert rule_store.stored(ORGANISATION) is None
 
 
 def test_a_write_opa_cannot_be_reached_for_changes_nothing(rule_store):
