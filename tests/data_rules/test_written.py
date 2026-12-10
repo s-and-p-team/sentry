@@ -301,6 +301,27 @@ def test_the_empty_lists_a_written_rule_may_carry_are_still_taken():
     assert written.check_write(_write(rule), scope_kind="organisation").rules == [rule]
 
 
+def test_the_write_check_and_the_compiler_read_one_statement_of_the_empty_lists(monkeypatch):
+    """Review round 7, finding 9: _check_rule re-implemented rego._refuse_empty_lists (the
+    fields skipped, the walk). Both read rego.empty_condition_lists, so they cannot drift."""
+    from sentry.data_rules import rego
+
+    asked = []
+
+    def empty(rule, where=""):
+        asked.append(where)
+        return [f"{where}.made_up" if where else "made_up"]
+
+    monkeypatch.setattr(rego, "empty_condition_lists", empty)
+    monkeypatch.setattr(written, "empty_condition_lists", empty, raising=False)
+    with pytest.raises(written.WriteRefused) as refused:
+        written.check_write(_write(_rule()), scope_kind="organisation")
+    assert "rules[0].made_up: an empty list, which a rule written from text never matches" in refused.value.errors
+    with pytest.raises(ValueError, match="empty list at made_up"):
+        rego.compile_policy({**catalog.load_rules_source(), "rules": [{**_rule(), "rule_id": "R1"}]}, validate=False)
+    assert asked == ["rules[0]", ""]
+
+
 def _old_compose(org, agents, source=None):
     # compose() before review round 6, finding 10: the whole catalogue deep-copied.
     policy = copy.deepcopy(catalog.load_rules_source(source))

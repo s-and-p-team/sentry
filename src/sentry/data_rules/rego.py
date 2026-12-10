@@ -480,15 +480,27 @@ def empty_lists(value: Any, path: str) -> list[str]:
 LISTS_MAY_BE_EMPTY: frozenset[str] = frozenset({*_RULE_METADATA_FIELDS, "unless"})
 
 
+def empty_condition_lists(rule: dict[str, Any], where: str = "") -> list[str]:
+    """The paths of the empty lists in *rule*'s conditions (every field but
+    :data:`LISTS_MAY_BE_EMPTY`), each below *where* when it is given (``rules[0].data_items``),
+    else from the field (``data_items``). The one statement of which empty lists a rule
+    written from text may not carry, read by the compiler (:func:`_refuse_empty_lists`) and
+    by the write check (:func:`sentry.data_rules.written.check_write`)."""
+    return [
+        path
+        for field, value in rule.items()
+        if field not in LISTS_MAY_BE_EMPTY
+        for path in empty_lists(value, f"{where}.{field}" if where else field)
+    ]
+
+
 def _refuse_empty_lists(rule: dict[str, Any]) -> None:
     """``ValueError`` for an empty list in a condition of a rule written from text,
     with or without the schema check. Its lists read "any of", and any of no values is
     never true: the rule would never fire (an empty ``data_items`` or ``entities`` would
     instead be no condition at all). Refused, never compiled: a restrictive rule that
     never fires is an allow, and a permissive one that always does is one too."""
-    empty = [
-        path for field, value in rule.items() if field not in LISTS_MAY_BE_EMPTY for path in empty_lists(value, field)
-    ]
+    empty = empty_condition_lists(rule)
     if empty:
         raise ValueError(
             f"rule {rule['rule_id']!r} carries an empty list at {', '.join(empty)}, "
