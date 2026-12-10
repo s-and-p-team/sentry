@@ -57,10 +57,7 @@ backslash in a policy value cannot break out into injected Rego.
 from __future__ import annotations
 
 import functools
-import hashlib
 import json
-from collections import Counter
-from collections.abc import Iterable
 from typing import Any
 
 import jsonschema
@@ -162,29 +159,17 @@ def _sanitised(rule_id: str) -> str:
     return "".join(c if c.isascii() and c.isalnum() else "_" for c in rule_id)
 
 
-def _var_stems(rule_ids: Iterable[str]) -> dict[str, str]:
-    """Each of *rule_ids* to the stem of its rules' variable names (:func:`_rule_var`):
-    :func:`_sanitised`, unique across the policy. Two ids that sanitise alike (``DG-é01``
-    and ``DG-ü01``, both ``DG__01``) each get the first 8 hex digits of the SHA-256 of
-    their id after it (``DG__01_h1a2b3c4d``), so the stem is the same whatever the rules'
-    order; an id no other shares keeps its plain stem (every shipped id does, so the
-    shipped Rego is unchanged)."""
-    ids = list(dict.fromkeys(rule_ids))
-    shared = Counter(_sanitised(rule_id) for rule_id in ids)
-    return {
-        rule_id: stem
-        if shared[stem] == 1
-        else f"{stem}_h{hashlib.sha256(rule_id.encode('utf-8', 'surrogatepass')).hexdigest()[:8]}"
-        for rule_id in ids
-        for stem in [_sanitised(rule_id)]
-    }
+def _rule_var(rule_id: str, suffix: str, index: int) -> str:
+    """A Rego-safe local variable name from a rule's id (:func:`_sanitised`: ASCII letters
+    and digits only), a fixed per-field-type suffix, and *index* — a rule's
+    position within that field's list on this rule (e.g. the second ``data_items[]``
+    entry).
 
-
-def _rule_var(stem: str, suffix: str, index: int) -> str:
-    """A Rego-safe local variable name from a rule's stem (:func:`_var_stems`: its id with
-    ASCII letters and digits only, unique in the policy), a fixed per-field-type suffix,
-    and *index* — a rule's position within that field's list on this rule (e.g. the
-    second ``data_items[]`` entry).
+    The name needs no uniqueness across the policy: a ``some`` variable is local to its
+    rule body, so two rules whose ids sanitise alike (``DG-é01`` and ``DG-ü01``, both
+    ``DG__01``) may bind the same name, each in its own body, and each fires on its own
+    (checked with ``opa check`` and a real OPA). What is policy-wide, a rule's exception
+    function, is named by the rule's index (:func:`_unless_name`).
 
     Rego requires every use of the same ``some``-bound variable within one
     rule body to resolve to the same value, so two entries of the same field
@@ -195,7 +180,7 @@ def _rule_var(stem: str, suffix: str, index: int) -> str:
     intended "some item satisfies entry 1 and some (possibly different) item
     satisfies entry 2."
     """
-    return f"_{stem}_{suffix}_{index}"
+    return f"_{_sanitised(rule_id)}_{suffix}_{index}"
 
 
 def _scalar_clause(field: str, value: Any) -> str:
@@ -278,12 +263,10 @@ def _data_item_clause(
     index: int,
     *,
     any_of: bool = False,
-    stem: str | None = None,
 ) -> str:
     """One ``data_items[]`` entry: matched if *some* input data item
     satisfies every field the rule specifies on this entry."""
-    stem = _sanitised(rule_id) if stem is None else stem
-    var = _rule_var(stem, "item", index)
+    var = _rule_var(rule_id, "item", index)
     lines = [f"some {var} in flow.data_items"]
     lines.extend(
         _object_field_clauses(
@@ -304,7 +287,7 @@ def _data_item_clause(
     for entity_index, entity in enumerate(item.get("entities", [])):
         # Include the parent item index: entities in distinct item predicates
         # must not accidentally share one existential variable.
-        entity_var = _rule_var(stem, f"item_{index}_entity", entity_index)
+        entity_var = _rule_var(rule_id, f"item_{index}_entity", entity_index)
         lines.append(f"some {entity_var} in {var}.entities")
         lines.extend(
             _object_field_clauses(
@@ -335,11 +318,10 @@ def _data_destination_clause(
     index: int,
     *,
     any_of: bool = False,
-    stem: str | None = None,
 ) -> str:
     """One ``data_destinations[]`` entry: matched if *some* input
     destination satisfies every field the rule specifies on this entry."""
-    var = _rule_var(_sanitised(rule_id) if stem is None else stem, "dest", index)
+    var = _rule_var(rule_id, "dest", index)
     lines = [f"some {var} in flow.data_destinations"]
     lines.extend(
         _object_field_clauses(
@@ -360,9 +342,9 @@ def _data_destination_clause(
     return "\n    ".join(lines)
 
 
-def _data_source_clause(rule_id: str, source: dict[str, Any], index: int, *, stem: str | None = None) -> str:
+def _data_source_clause(rule_id: str, source: dict[str, Any], index: int) -> str:
     """Mirror of :func:`_data_destination_clause` for ``data_sources[]``."""
-    var = _rule_var(_sanitised(rule_id) if stem is None else stem, "src", index)
+    var = _rule_var(rule_id, "src", index)
     lines = [f"some {var} in flow.data_sources"]
     lines.extend(
         _object_field_clauses(
@@ -377,8 +359,8 @@ def _data_source_clause(rule_id: str, source: dict[str, Any], index: int, *, ste
     return "\n    ".join(lines)
 
 
-def _processing_agent_clause(rule_id: str, agent: dict[str, Any], index: int, *, stem: str | None = None) -> str:
-    var = _rule_var(_sanitised(rule_id) if stem is None else stem, "agent", index)
+def _processing_agent_clause(rule_id: str, agent: dict[str, Any], index: int) -> str:
+    var = _rule_var(rule_id, "agent", index)
     lines = [f"some {var} in flow.processing_agents"]
     lines.extend(
         _object_field_clauses(
@@ -572,7 +554,7 @@ def _refuse_empty_lists(rule: dict[str, Any]) -> None:
         )
 
 
-def _rule_predicate_clauses(rule: dict[str, Any], index: int = 0, stem: str | None = None) -> list[str]:
+def _rule_predicate_clauses(rule: dict[str, Any], index: int = 0) -> list[str]:
     """Every top-level predicate clause for one rule, per the field ->
     predicate mapping in the module docstring. A field absent from *rule*
     contributes no clause.
@@ -620,22 +602,21 @@ def _rule_predicate_clauses(rule: dict[str, Any], index: int = 0, stem: str | No
         )
 
     rule_id = rule["rule_id"]
-    stem = _sanitised(rule_id) if stem is None else stem
 
     for n, item in enumerate(rule.get("data_items", [])):
-        clauses.append(_data_item_clause(rule_id, item, n, any_of=any_of, stem=stem))
+        clauses.append(_data_item_clause(rule_id, item, n, any_of=any_of))
 
     for n, destination in enumerate(rule.get("data_destinations", [])):
-        clauses.append(_data_destination_clause(rule_id, destination, n, any_of=any_of, stem=stem))
+        clauses.append(_data_destination_clause(rule_id, destination, n, any_of=any_of))
 
     for n, source in enumerate(rule.get("data_sources", [])):
-        clauses.append(_data_source_clause(rule_id, source, n, stem=stem))
+        clauses.append(_data_source_clause(rule_id, source, n))
 
     if "data_lineage" in rule:
         clauses.extend(_data_lineage_clause(rule_id, rule["data_lineage"], any_of=any_of))
 
     for n, agent in enumerate(rule.get("processing_agents", [])):
-        clauses.append(_processing_agent_clause(rule_id, agent, n, stem=stem))
+        clauses.append(_processing_agent_clause(rule_id, agent, n))
 
     if rule.get("unless"):
         _check_supported_fields(rule_id, rule["unless"], _UNLESS_FIELDS, path="unless")
@@ -645,7 +626,7 @@ def _rule_predicate_clauses(rule: dict[str, Any], index: int = 0, stem: str | No
     return clauses
 
 
-def _rule_block(rule: dict[str, Any], index: int = 0, stem: str | None = None) -> str:
+def _rule_block(rule: dict[str, Any], index: int = 0) -> str:
     """One ``triggered_rules contains "<id>" if { ... }`` block. Every clause
     reads the same ``flow``, bound once by ``some flow in input.flows`` (which
     walks the flows of both legs, whatever their keys): the rule fires when
@@ -654,7 +635,7 @@ def _rule_block(rule: dict[str, Any], index: int = 0, stem: str | None = None) -
     clauses at all (every match field absent) always fires — that is what the
     schema's all-optional match fields mean structurally, though no shipped
     rule is actually shapeless like this."""
-    clauses = _rule_predicate_clauses(rule, index, stem)
+    clauses = _rule_predicate_clauses(rule, index)
     rule_id_literal = _lit(rule["rule_id"])
     if not clauses:
         return f"triggered_rules contains {rule_id_literal} if {{\n    true\n}}"
@@ -864,11 +845,7 @@ def compile_policy(
     if validate:
         _validate(policy)
 
-    # Each rule's variable names are its own: ASCII, and unique across the policy.
-    stems = _var_stems(rule["rule_id"] for rule in policy["rules"])
-    rule_blocks = "\n\n".join(
-        _rule_block(rule, index, stems[rule["rule_id"]]) for index, rule in enumerate(policy["rules"])
-    )
+    rule_blocks = "\n\n".join(_rule_block(rule, index) for index, rule in enumerate(policy["rules"]))
     combining = _combining_block(policy)
 
     parts = [f"package {_PACKAGE}", ""]

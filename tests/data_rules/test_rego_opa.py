@@ -841,3 +841,52 @@ def test_rules_whose_ids_are_not_ascii_compile_and_fire_each_on_its_own(opa):
     assert fired("RESTRICTED") == ["DG-é01"]
     assert fired("CONFIDENTIAL") == ["DG-e01"]
     assert fired("INTERNAL") == ["DG-ü01"]
+
+
+# --- review round 12, finding 8: ids that sanitise alike need no unique names ---------------
+
+
+def test_rules_whose_ids_sanitise_alike_share_local_names_and_fire_each_on_its_own(opa):
+    """Without round 11's SHA-256 suffix, DG-é01 and DG-ü01 bind the same some-variables
+    (nested entities too), each in its own rule body, and their exceptions are _unless_0 and
+    _unless_1, by index: OPA takes the module and each rule fires, and is excepted, alone."""
+
+    def one(rule_id: str, level: str, role: str) -> dict:
+        return {
+            "rule_id": rule_id,
+            "source_text": f"{rule_id} text.",
+            "data_items": [{"classification_level": level}, {"entities": [{"entity_type": "EMAIL"}]}],
+            "data_destinations": [{"data_destination_types": ["github"]}],
+            "unless": {"accessing_user_roles": [role]},
+            "rule_decision": {
+                "risk_level": "high",
+                "enforcement_type": "block",
+                "allowed_actions": [],
+                "explanation": rule_id,
+                "confidence": 1.0,
+            },
+        }
+
+    policy = {
+        "runtime_enforcement_mode": {"unknown_behavior_enforcement_type": "allow"},
+        "rule_combining_mode": "most_restrictive",
+        "rules": [one("DG-é01", "RESTRICTED", "tester"), one("DG-ü01", "INTERNAL", "admin")],
+    }
+    rego = compile_policy(policy, validate=False)
+    assert rego.count("some _DG__01_item_1_entity_0 in") == 2
+    put_response = opa.put_policy(rego)
+    assert put_response.status_code == 200, put_response.text
+
+    def fired(level: str, role: str) -> list[str]:
+        flow = {
+            "data_items": [{"classification_level": level}, {"entities": [{"entity_type": "EMAIL"}]}],
+            "data_destinations": [{"data_destination_types": ["github"]}],
+            "accessing_user": {"user_roles": [role]},
+        }
+        return opa.decide({"flows": {"request": flow}}).triggered_rules
+
+    assert fired("RESTRICTED", "dev") == ["DG-é01"]
+    assert fired("RESTRICTED", "tester") == [FALLBACK_RULE_ID]
+    assert fired("INTERNAL", "dev") == ["DG-ü01"]
+    assert fired("INTERNAL", "admin") == [FALLBACK_RULE_ID]
+    assert fired("RESTRICTED", "admin") == ["DG-é01"]

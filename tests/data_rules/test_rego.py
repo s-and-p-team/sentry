@@ -459,7 +459,7 @@ def test_the_cached_validator_raises_what_jsonschema_validate_raises(change):
     )
 
 
-# --- review round 11, finding 2: variable names are ASCII, and unique in the policy --------
+# --- review round 11, finding 2: variable names are ASCII (round 12, finding 8: local, not unique)
 
 _NON_ASCII_IDS = ("DG-é01", "DG-e01", "DG-ü01")
 
@@ -492,13 +492,18 @@ def _bound_vars(rego: str) -> list[str]:
     return [line.split()[1] for line in rego.splitlines() if line.strip().startswith("some _")]
 
 
-def test_a_non_ascii_rule_id_gives_ascii_variable_names_unique_in_the_policy():
+def test_a_non_ascii_rule_id_gives_ascii_variable_names_local_to_its_rule():
+    """Round 11 made the names unique across the policy with a SHA-256 of the id. A ``some``
+    variable is local to its rule body, so two ids that sanitise alike bind the same names,
+    each in its own body; opa check and a real OPA (the opa lane) take it, and each rule fires
+    on its own."""
     rego = compile_policy(_non_ascii_policy(), validate=False)
     names = _bound_vars(rego)
     assert len(names) == 6 and all(name.isascii() for name in names)
-    assert len(set(names)) == 6  # DG-é01 and DG-ü01 both sanitise to DG__01: told apart
-    assert "_DG_e01_item_0" in names  # an id no other shares keeps its plain stem
-    # The stem is the id's, whatever the rules' order.
+    assert names == ["_DG__01_item_0", "_DG__01_dest_0", "_DG_e01_item_0", "_DG_e01_dest_0"] + [
+        "_DG__01_item_0",
+        "_DG__01_dest_0",
+    ]
     reordered = _non_ascii_policy()
     reordered["rules"].reverse()
     assert set(_bound_vars(compile_policy(reordered, validate=False))) == set(names)

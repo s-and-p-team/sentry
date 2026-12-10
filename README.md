@@ -449,10 +449,11 @@ rego = compile_bundle()                      # the same, memoized; compile_bundl
   (`rule_categories`, `rule_sources`, `rule_decision.allowed_actions`) and `unless`'s
   lists may be empty.
 - A rule's Rego variables are named from its id with ASCII letters and digits only (Rego
-  refuses `é` in a name), each other character as `_`. Two ids that sanitise alike
-  (`DG-é01`, `DG-ü01`) each get 8 hex digits of their id's SHA-256 after the stem, so the
-  names are unique in the policy whatever the rules' order; every shipped id keeps its
-  plain stem, and the golden Rego is unchanged.
+  refuses `é` in a name), each other character as `_`. The names need not be unique in the
+  policy: a `some` variable is local to its rule body, so two ids that sanitise alike
+  (`DG-é01`, `DG-ü01`) bind the same names, each in its own rule, and each fires on its own
+  (`opa check` and the opa lane check it); a rule's exception function is named by its
+  index (`_unless_N`). The golden Rego is unchanged.
 - The compiler covers any-of lists, destination types and trust, transformations (a flow
   that states none is `RAW`), roles, processing agents and `unless`. A predicate the
   runtime cannot supply raises `NotImplementedError`.
