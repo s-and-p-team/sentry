@@ -392,10 +392,16 @@ def test_build_opa_input_names_every_one_of_several_people():
     assert flow["accessing_user"] == {"username": "alice,bob", "user_roles": ["x"]}
 
 
-@pytest.mark.parametrize("nobody", [[], [{"username": "", "roles": ["tester"]}]])
-def test_build_opa_input_names_nobody_when_no_person_is_given(nobody):
-    flow = _people_flow(nobody, anchor=opa_input.AnchorFacts(principal_sub="carol", principal_roles=("tester",)))
+def test_build_opa_input_names_nobody_when_no_person_is_given():
+    flow = _people_flow([], anchor=opa_input.AnchorFacts(principal_sub="carol", principal_roles=("tester",)))
     assert "accessing_user" not in flow and "accessing_users" not in flow
+
+
+def test_build_opa_input_names_a_person_with_no_name_by_their_roles():
+    # Review round 6, finding 4: a nameless contractor was nobody, their roles dropped.
+    flow = _people_flow([{"username": "", "roles": ["contractor"]}])
+    assert flow["accessing_user"] == {"username": "", "user_roles": ["contractor"]}
+    assert "accessing_users" not in flow
 
 
 def test_build_opa_input_without_people_still_takes_the_anchors_one_principal():

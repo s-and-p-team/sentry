@@ -748,7 +748,10 @@ passes them down. `People` is the one alias for the people as a caller gives the
   All of these fail closed: a refusal fires as soon as anyone matches, and a permission or
   an exception holds only when no one falls outside it, as a DAM restriction refuses as
   soon as anyone lacks the role;
-- no people (or none with a username) is nobody: the flow names no person. Nobody meets no
+- a person with no username is a person all the same (`""`): alone, they are the
+  `accessing_user` with their roles, so a nameless contractor still fires "block when
+  contractor", and the audit span carries their roles with a blank `lineage.principal.sub`;
+- no people (no entries at all) is nobody: the flow names no person. Nobody meets no
   `accessing_user` condition, and no exception for roles of a restrictive rule (the rule
   applies), but meets the exception for roles of a permissive one (the permission does not
   apply): who is behind the call is not known, so the stricter answer is the one taken.

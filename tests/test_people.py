@@ -31,7 +31,6 @@ def test_each_name_once():
 def test_nobody_is_no_principal():
     assert principal([]) is None
     assert principal(None) is None
-    assert principal([{"username": "", "roles": ["tester"]}]) is None
 
 
 def test_every_person_is_named_once_sorted_with_their_own_roles():
@@ -72,7 +71,16 @@ def test_a_person_with_no_name_still_counts_beside_one_with_a_name():
 
 def test_nobody_is_no_person():
     assert persons([]) == () and persons(None) == ()
-    assert persons([{"username": "", "roles": ["tester"]}]) == ()
+
+
+def test_a_person_with_no_name_alone_is_a_person_with_their_roles():
+    # Review round 6, finding 4: people none of whom had a username were nobody, so a
+    # nameless contractor's roles were dropped and "block when contractor" never fired.
+    assert persons([{"username": "", "roles": ["contractor"]}]) == (Person("", ("contractor",)),)
+    assert persons([{"roles": ["contractor"]}, Person("", ())]) == (Person("", ()), Person("", ("contractor",)))
+    assert persons([{"username": None}]) == (Person("", ()),)
+    assert principal([{"username": "", "roles": ["contractor", "a"]}]) == Principal("", ("a", "contractor"))
+    assert principal([Person("", ("x", "y")), Person("", ("y",))]) == Principal("", ("y",))
 
 
 def test_persons_of_persons_is_the_same_tuple_not_a_second_pass():

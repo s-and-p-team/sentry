@@ -18,9 +18,11 @@ it). The same people are named the same way in every integration:
   ``accessing_user``. Its **username** is every person's, distinct, sorted and joined with
   ``,`` (``alice,bob``; a username given twice is in it once); its **roles** are the realm
   roles **every** person holds (the intersection), the only roles that can be said of all
-  of them at once;
-- **nobody** (no people, or none with a username) is no person and no principal: the flow
-  states no ``accessing_user``. No ``accessing_user`` condition holds, and no exception for
+  of them at once. A person with no username is a person all the same (``""``, left out
+  of the joined username, never out of the roles), so a nameless contractor still fires
+  "block when contractor", and the span still carries their roles;
+- **nobody** (no entries at all) is no person and no principal: the flow states no
+  ``accessing_user``. No ``accessing_user`` condition holds, and no exception for
   a role of a restrictive rule is met (the rule applies), while that of a permissive rule
   is (the permission does not apply).
 
@@ -106,11 +108,9 @@ def persons(people: People | None) -> Persons:
     (Merging them into one person holding the roles both hold met "allow unless
     contractor" less often: an employee entry and a contractor entry made a person who
     was neither.) An exact duplicate (the same username and roles) is one person, which
-    changes neither reading. A person
-    with no username is kept (as ``""``), so the roles they lack still count: an
-    exception is never met because a person without a name was left out. People none of
-    whom has a username are nobody, as a span whose ``lineage.principal.sub`` is blank is
-    to dg.
+    changes neither reading. A person with no username is kept (as ``""``), alone or
+    beside others: the roles they hold still fire a rule's condition on roles, and the
+    roles they lack still count against an exception. Nobody is no entries at all.
 
     People of the wrong shape are refused with a :class:`TypeError`: a single
     :class:`Person` or mapping, a string, anything that is not an iterable of persons
@@ -126,8 +126,6 @@ def persons(people: People | None) -> Persons:
             f"not a single {type(people).__name__}"
         )
     given = [Person.of(p) for p in people]
-    if not any(p.username for p in given):
-        return Persons()
     distinct = {Person(p.username, tuple(sorted(set(p.roles)))) for p in given}
     return Persons(sorted(distinct, key=lambda p: (p.username, p.roles)))
 

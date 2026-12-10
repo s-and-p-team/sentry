@@ -276,6 +276,21 @@ def test_a_call_nobody_is_behind_names_no_user(nobody):
     assert "accessing_users" not in fake.request_flow
 
 
+def test_a_call_for_a_person_with_no_name_names_them_by_their_roles():
+    # Review round 6, finding 4: a nameless contractor was nobody, in the flow and on the
+    # span, so "block when contractor" never fired and the span carried no roles.
+    from tests.decide import _otlp
+
+    fake = FakeOpa()
+    audit, post = _audited()
+    _decide(fake, people=[{"username": "", "roles": ["contractor"]}], audit=audit)
+    assert fake.request_flow["accessing_user"] == {"username": "", "user_roles": ["contractor"]}
+    assert audit.flush(5)
+    attributes = _otlp.spans(post.exports[0])[0]["attributes"]
+    assert attributes["lineage.principal.sub"] == ""
+    assert attributes["lineage.principal.roles"] == ["contractor"]
+
+
 def test_an_interaction_id_is_generated_unless_given():
     fake = FakeOpa()
     first, second = _decide(fake), _decide(fake)

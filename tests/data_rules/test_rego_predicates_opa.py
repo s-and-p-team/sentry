@@ -273,6 +273,7 @@ CONTRACTOR, EMPLOYEE = ("carl", ["contractor"]), ("erin", ["employee"])
             False,
         ),
         ({"accessing_user": _users(EMPLOYEE)[0]}, False),
+        ({"accessing_user": {"username": "", "user_roles": ["contractor"]}}, True),
         # accessing_users, when stated, is who the flow is for, over accessing_user.
         ({"accessing_user": _users(EMPLOYEE)[0], "accessing_users": _users(EMPLOYEE, CONTRACTOR)}, True),
         ({"accessing_user": _users(CONTRACTOR)[0], "accessing_users": []}, False),
@@ -283,6 +284,7 @@ CONTRACTOR, EMPLOYEE = ("carl", ["contractor"]), ("erin", ["employee"])
         "a-contractor-and-an-employee",
         "employees-only",
         "an-employee",
+        "a-contractor-with-no-name",
         "the-list-first",
         "an-empty-list",
         "nobody",
