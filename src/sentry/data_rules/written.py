@@ -426,7 +426,7 @@ def compose(org: Write | None, agents: list[Write], *, source: catalog.Source = 
     policy = {key: None if key == "rules" else copy.deepcopy(value) for key, value in catalogue.items()}
     rules = org.keyed_rules() if org is not None else copy.deepcopy(catalogue["rules"])
     for agent in sorted(agents, key=lambda w: w.agent_name):
-        rules = [*rules, *agent.keyed_rules()]
+        rules.extend(agent.keyed_rules())  # one list, grown: never rebuilt per agent
     policy["rules"] = rules
     org_version = f"{org.policy['name']}@{org.policy['version']}" if org is not None else policy["version"]
     policy["version"] = composed_version(org_version, agents)

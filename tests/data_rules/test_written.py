@@ -501,3 +501,24 @@ def test_the_write_check_and_the_split_read_one_rule_for_the_data(monkeypatch):
     errors = dg_rules.errors_of(_rule("R2"), shipped_vocabulary())
     assert f"data_items: {written.NAMES_THE_DATA}" in errors
     assert asked == ["R1", "R2"]
+
+
+def test_compose_grows_one_list_of_rules_never_one_per_agent(monkeypatch):
+    """Review round 9, finding 9: compose rebuilt the whole list for each agent (quadratic in
+    the agents). The organisation's keyed rules are the list every agent's are added to."""
+    org = written.check_write(_write(_rule()), scope_kind="organisation")
+    agents = [
+        written.check_write(_write(_rule(), scope=_agent_scope(n)), scope_kind="agent", agent_name=n)
+        for n in ("c", "a", "b")
+    ]
+    made: list[list] = []
+    real = written.Write.keyed_rules
+
+    def keyed(self):
+        made.append(real(self))
+        return made[-1]
+
+    monkeypatch.setattr(written.Write, "keyed_rules", keyed)
+    policy = written.compose(org, agents)
+    assert policy["rules"] is made[0]
+    assert [r["rule_id"] for r in policy["rules"]] == ["org/R1", "agent/a/R1", "agent/b/R1", "agent/c/R1"]
