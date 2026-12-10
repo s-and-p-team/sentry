@@ -688,3 +688,31 @@ def test_an_agents_rule_exempting_its_own_agent_is_refused_and_reported():
 def test_an_organisations_rule_may_still_exempt_an_agent():
     rule = one(emails(unless_agents=["support-bot"]))
     assert errors_of(rule, VOCABULARY, agents=AGENTS) == []
+
+
+# --- an unless that exempts everyone (review round 1) ------------------------------------------
+
+
+def test_an_unless_exempting_every_role_given_is_refused_and_reported():
+    """Every role given exempt: the rule never fires. Asked once more, still so, it is reported."""
+    everyone = pii_to_github(unless_roles=list(ROLES))
+    with fake_llm(everyone, retries=[DataRetry(data_rules=[everyone])]):
+        found = split(TESTERS, *FACTS)
+    assert found.data_rules == []
+    (reported,) = found.unclear
+    assert reported.reason.startswith("not a rule dg takes: ") and "exempts every realm role given" in reported.reason
+
+
+def test_an_organisations_unless_exempting_every_agent_given_is_refused():
+    rule = one(emails(unless_agents=list(AGENTS)))
+    assert any("exempts every agent given" in e for e in errors(rule))
+    assert errors(one(emails(unless_agents=["support-bot"]))) == []
+    assert errors(one(pii_to_github())) == [], "some of the roles: kept"
+
+
+def test_an_unless_naming_an_unhashable_value_is_an_error_not_a_crash():
+    rule = {**one(emails(), agent_scope("qa-signoff")), "unless": {"processing_agents": [{"name": "x"}]}}
+    found = errors(rule, scope=agent_scope("qa-signoff"))
+    assert any("unless.processing_agents" in e for e in found)
+    rule = {**one(emails()), "unless": {"accessing_user_roles": [["tester"]]}}
+    assert any("unless.accessing_user_roles" in e for e in errors(rule))

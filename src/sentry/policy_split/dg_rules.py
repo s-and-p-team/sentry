@@ -164,6 +164,11 @@ def _in(
             errors.append(f"{where}: {v!r} is not one of {of}")
 
 
+def _names(values: Any) -> set[str]:
+    """The names of a list (each a string; anything else, which ``_in`` reports, left out)."""
+    return {v for v in values if isinstance(v, str)} if isinstance(values, list) else set()
+
+
 def errors_of(
     rule: Mapping[str, Any],
     vocabulary: DgVocabulary,
@@ -175,7 +180,7 @@ def errors_of(
     """Why a written rule is not one dg takes, empty when it is: against dg's schema (``$defs/rule``),
     the contract's subset of its fields and outcomes, the values of dg's enums, the scope (an agent's
     rule names that agent alone, and never exempts it in ``unless``) and the agents and roles given
-    (``unless`` names only those)."""
+    (``unless`` names only those, and never all of them: the rule would never fire)."""
     errors: list[str] = []
     extra = sorted(set(rule) - RULE_FIELDS)
     if extra:
@@ -278,11 +283,22 @@ def errors_of(
             ):
                 if name in unless:
                     _in(unless[name], sorted(known), f"unless.{name}", errors, of=of)
-            exempt = unless.get("processing_agents")
-            if own_agents and isinstance(exempt, list) and set(exempt) & set(own_agents):
+            # An exception that takes in everyone the rule could apply to: it would never fire.
+            exempt_agents = _names(unless.get("processing_agents"))
+            if own_agents and exempt_agents & set(own_agents):
                 # An agent's rule is that agent's: exempting it, the rule would never fire.
                 errors.append(
                     f"unless.processing_agents: an agent's policy's rule never exempts its own agent ({own_agents})"
+                )
+            elif agents and exempt_agents >= set(agents):
+                errors.append(
+                    "unless.processing_agents: exempts every agent given, so the rule would never fire; "
+                    "name only the agents the sentence exempts"
+                )
+            if roles and _names(unless.get("accessing_user_roles")) >= set(roles):
+                errors.append(
+                    "unless.accessing_user_roles: exempts every realm role given, so the rule would never fire; "
+                    "name only the roles the sentence exempts"
                 )
 
     decision = rule.get("rule_decision")
