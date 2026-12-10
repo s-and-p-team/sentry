@@ -872,3 +872,22 @@ def test_the_memory_store_copies_only_the_write_stored_returns(monkeypatch):
     kept = store.composed().organisation
     assert kept.unclear == [{"text": "Be careful.", "reason": "no outcome"}] and kept.policy["version"] == "v1"
     assert kept.rules[0]["source_text"] == rule()["source_text"]
+
+
+# --- stored() checks the scope first, as replace() does (review round 12, finding 3) ---------
+
+
+@pytest.mark.parametrize(
+    ("scope_kind", "agent_name"),
+    [("Agent", "bot"), ("agents", "bot"), ("", "bot"), (None, "bot"), (AGENT, ""), (AGENT, 5), (ORGANISATION, "bot")],
+)
+def test_stored_refuses_a_scope_check_scope_refuses(rule_store, scope_kind, agent_name):
+    """stored() read any kind but the organisation's as an agent's: stored("Agent", "bot")
+    answered bot's write, a scope replace() refuses. The scope is check_scope's first, on
+    both stores and on the composed policy."""
+    composed = rule_store.replace(write(rule(), scope=agent_scope("bot")), scope_kind=AGENT, agent_name="bot")
+    with pytest.raises(WriteRefused):
+        rule_store.stored(scope_kind, agent_name)
+    with pytest.raises(WriteRefused):
+        composed.stored(scope_kind, agent_name)
+    assert rule_store.stored(AGENT, "bot").agent_name == "bot"

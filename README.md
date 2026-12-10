@@ -701,7 +701,9 @@ catalogue = CachedCatalogue(dests, ttl=5, internal_patterns=["*.svc.cluster.loca
 - **A rule store** (`RuleStore`): `replace(body, scope_kind=, agent_name=, before_commit=)`
   checks the write, composes and compiles the whole policy with it, runs `before_commit`
   and only then keeps it. Any error keeps nothing. `composed()` and `stored(scope_kind,
-  agent_name)` read what is kept. The Postgres store holds each row it reads to the write
+  agent_name)` read what is kept; `stored()` holds its scope to `written.check_scope` first,
+  as `replace()` does, so an unknown kind, or an agent with no name, raises `WriteRefused`
+  and is never read as an agent's. The Postgres store holds each row it reads to the write
   check and compiles it on its own against the rule schema, in the envelope of the store's
   `rules_source`, the one the policy is composed with (`written.check_stored(...,
   source=)`, `read_stored`, `compiles_alone(write, source=)`). A row that passes whole is

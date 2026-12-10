@@ -86,7 +86,9 @@ class RuleStore(Protocol):
         ...
 
     def stored(self, scope_kind: str, agent_name: str = "") -> Write | None:
-        """One scope's stored write, or ``None``."""
+        """One scope's stored write, or ``None``. A scope
+        :func:`~sentry.data_rules.written.check_scope` refuses raises its
+        :class:`~sentry.data_rules.written.WriteRefused`."""
         ...
 
     def replace(

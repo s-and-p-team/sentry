@@ -677,7 +677,10 @@ def compile_composed(policy: dict[str, Any]) -> str:
 def stored_write(org: Write | None, agents: Iterable[Write], scope_kind: str, agent_name: str = "") -> Write | None:
     """The write of one scope among *org* and *agents*: the organisation's, or the agent's
     by name; ``None`` when none is written. The one lookup both stores' and
-    :meth:`ComposedPolicy.stored` read."""
+    :meth:`ComposedPolicy.stored` read. The scope is :func:`check_scope`'s, as a write's
+    is: any other (an unknown kind, an agent with no name) is :class:`WriteRefused`,
+    never read as an agent's."""
+    check_scope(scope_kind, agent_name)
     if scope_kind == ORGANISATION:
         return org
     return next((a for a in agents if a.agent_name == agent_name), None)

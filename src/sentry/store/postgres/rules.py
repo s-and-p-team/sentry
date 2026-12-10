@@ -50,6 +50,7 @@ from sentry.data_rules.written import (
     ComposedPolicy,
     StoredRead,
     Write,
+    check_scope,
     check_stored,
     check_write,
     compose_policy,
@@ -206,13 +207,13 @@ class PostgresRuleStore:
 
     def stored(self, scope_kind: str, agent_name: str = "") -> Write | None:
         """The write of one scope (:func:`~sentry.data_rules.written.stored_write`), read and
-        checked alone: no other scope's row is read."""
+        checked alone: no other scope's row is read. A scope :func:`check_scope` refuses
+        is :class:`WriteRefused` before any row is read, as in :meth:`replace`."""
+        check_scope(scope_kind, agent_name)
         if scope_kind == ORGANISATION:
             sql, params = _SELECT_ORGANISATION_SQL, ()
-        elif isinstance(agent_name, str):
-            sql, params = _SELECT_AGENT_SQL, (agent_name,)
         else:
-            return None  # no agent is named so
+            sql, params = _SELECT_AGENT_SQL, (agent_name,)
         with self._pool.connection() as conn, conn.transaction():
             rows = conn.execute(sql, params).fetchall()
         # A copy: the write kept is the store's, and the caller may change what it is given.
