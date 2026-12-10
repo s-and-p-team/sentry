@@ -45,6 +45,12 @@ BASE_TOKENIZER = "ibm-granite/granite-embedding-125m-english"
 MAX_LENGTH = 512
 STRIDE = 32
 
+# The chunks of one text run through the model at most this many at a time. A huge
+# argument made thousands of windows, and one forward pass over all of them held every
+# window's activations at once. Each chunk is decided alone, so the findings do not depend
+# on how the chunks are grouped.
+BATCH_SIZE = 16
+
 # The fine-tuned model's generation, stamped on its verdicts: the one dg passes for it
 # (the no-model generation, STUB_MODEL_VERSION, is 1). A new model's weights, entity
 # table and config move together, and so does this number.
@@ -251,6 +257,30 @@ def get_optimal_device():
     return torch.device("cpu"), False
 
 
+def forward_in_batches(
+    model: Any,
+    inputs: dict[str, Any],
+    count: int,
+    score: Any,
+    batch_size: int = BATCH_SIZE,
+) -> tuple[list[Any], list[Any]]:
+    """*model* over the *count* chunks of *inputs* (each value sliceable by chunk, a tensor
+    or a list), at most *batch_size* chunks per forward pass, in order. *score* turns one
+    pass's logits into ``(label ids per chunk, confidences per chunk)``; the chunks' are
+    returned joined, as one pass over every chunk would give them. Torch-free itself, so a
+    stub model drives it."""
+    if batch_size < 1:
+        raise ValueError(f"batch_size is at least 1, not {batch_size!r}")
+    labels: list[Any] = []
+    confidences: list[Any] = []
+    for start in range(0, count, batch_size):
+        batch = {key: value[start : start + batch_size] for key, value in inputs.items()}
+        ids, confs = score(model(**batch).logits)
+        labels.extend(ids)
+        confidences.extend(confs)
+    return labels, confidences
+
+
 def predict_entities(
     text: str,
     model: Any,
@@ -258,13 +288,15 @@ def predict_entities(
     id2label: dict[int, str],
     device: Any,
     is_cuda: bool = False,
+    batch_size: int = BATCH_SIZE,
 ) -> list[Annotation]:
     """Run the fine-tuned NER *model* over *text*, returning **Finding**
     annotations.
 
     Sliding-window tokenization (``MAX_LENGTH`` / ``STRIDE`` overflow chunks) so
-    text beyond one window is not dropped; a forward pass per chunk; then
-    :func:`group_annotations` per chunk and a cross-chunk merge. Behaviour-
+    text beyond one window is not dropped; a forward pass per *batch_size* chunks
+    (:func:`forward_in_batches`; one pass over every chunk held them all in memory at
+    once); then :func:`group_annotations` per chunk and a cross-chunk merge. Behaviour-
     preserving port of the reference harness's ``predict_entities``. ``torch`` is
     imported here (the ``classifier`` extra).
     """
@@ -288,12 +320,15 @@ def predict_entities(
     inputs_original = inputs
     inputs_device = {k: v.to(device) for k, v in inputs.items()}
 
+    def score(logits: Any) -> tuple[Any, list[list[float]]]:
+        probs = F.softmax(logits, dim=-1)
+        return torch.argmax(logits, dim=-1), torch.max(probs, dim=-1).values.tolist()
+
     model.eval()
     with torch.no_grad():
-        logits = model(**inputs_device).logits
-        predicted_label_ids = torch.argmax(logits, dim=-1)
-        probs = F.softmax(logits, dim=-1)
-        confidences = torch.max(probs, dim=-1).values.tolist()
+        predicted_label_ids, confidences = forward_in_batches(
+            model, inputs_device, len(inputs_device["input_ids"]), score, batch_size
+        )
 
     if is_cuda:
         torch.cuda.empty_cache()

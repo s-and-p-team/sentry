@@ -510,3 +510,54 @@ def test_decide_refuses_too_deep_arguments_and_records_them():
     decision = _decide(FakeOpa(BLOCKS), arguments={"body": _nested(5000)}, audit=audit, tool="t")
     assert decision.outcome == UNDECIDED and "ArgumentsTooDeep" in decision.reason
     assert decision.audit is not None and audit.flush(5)
+
+
+# --- arguments too large to classify are refused, and recorded (review round 9, finding 8) ---
+
+
+class _Counting:
+    def __init__(self) -> None:
+        self.texts: list[str] = []
+
+    def detect(self, text):
+        self.texts.append(text)
+        return []
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [{"body": "x" * 80}, "x" * 100, [{"message.content": "x" * 100}]],
+    ids=["serialised-whole", "a-string", "message-bodies"],
+)
+def test_arguments_past_the_cap_are_undecided_unclassified_and_their_span_is_sent(arguments):
+    """A huge argument was classified whole: thousands of model windows in one pass. Past the
+    cap the call is refused, never a prefix classified and allowed, and still recorded."""
+    detector, fake, post = _Counting(), FakeOpa(), Recorder()
+    audit = _sender(post)
+    decision = _decide(fake, arguments=arguments, detector=detector, audit=audit, max_classifiable_text=60)
+    assert decision.outcome == UNDECIDED and not decision.allowed
+    assert decision.reason == "the arguments are too large to classify (more than 60 characters)"
+    assert detector.texts == [] and fake.inputs == []
+    assert decision.audit is not None and audit.flush(5)
+    _, response = _otlp.spans(post.exports[0])
+    assert response["attributes"]["lineage.outcome"] == "denied"
+
+
+def test_arguments_at_the_cap_are_classified_whole():
+    from sentry.classification import project
+
+    detector = _Counting()
+    text = project("x" * 60)
+    decision = _decide(FakeOpa(), arguments="x" * 60, detector=detector, max_classifiable_text=60)
+    assert decision.outcome == ALLOW and detector.texts == [text]
+
+
+def test_the_default_cap_is_a_mebibyte_of_text():
+    from sentry.decide import MAX_CLASSIFIABLE_TEXT
+
+    assert MAX_CLASSIFIABLE_TEXT == 1 << 20
+    detector = _Counting()
+    decision = _decide(FakeOpa(), arguments="x" * (MAX_CLASSIFIABLE_TEXT + 1), detector=detector)
+    assert decision.outcome == UNDECIDED and "too large to classify" in decision.reason and detector.texts == []
+    assert _decide(FakeOpa(), arguments="x" * MAX_CLASSIFIABLE_TEXT, detector=detector).outcome == ALLOW
+    assert len(detector.texts) == 1

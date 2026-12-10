@@ -32,7 +32,9 @@ fails, a live catalogue that cannot be read, or a decision with no enforcement t
 one dg's vocabulary does not name, is the outcome :data:`UNDECIDED`, with a reason,
 never :data:`ALLOW`. So is every other failure of reading the people (of the wrong
 shape), classifying, building or sending OPA's input, and mapping the fired rules to
-their sentences, a programming error too (logged with its exception's type): neither
+their sentences, a programming error too (logged with its exception's type), and
+arguments whose classifiable text is past *max_classifiable_text*
+(:data:`MAX_CLASSIFIABLE_TEXT`), which are never classified in part: neither
 :func:`decide` nor :func:`decide_classified` raises.
 
 **The audit span** (optional): with an *audit* sender (:class:`sentry.audit.AuditSender`,
@@ -55,7 +57,7 @@ from typing import Any, Protocol
 
 from sentry import carries as _carries
 from sentry.audit import AuditSender, serialise_arguments, utf8
-from sentry.classification import Detector, Verdict, classify, detector_model_version, is_projectable
+from sentry.classification import Detector, Verdict, classify, detector_model_version, is_projectable, project
 from sentry.data_rules import destinations
 from sentry.data_rules.opa import OpaClient
 from sentry.data_rules.opa_input import AnchorFacts, LegEvidence, build_opa_input
@@ -66,6 +68,7 @@ from sentry.people import People, Persons, Principal, persons, principal
 __all__ = [
     "ALLOW",
     "BLOCK",
+    "MAX_CLASSIFIABLE_TEXT",
     "UNDECIDED",
     "Decision",
     "decide",
@@ -83,6 +86,12 @@ log = logging.getLogger(__name__)
 ALLOW = "allow"
 BLOCK = "block"
 UNDECIDED = "undecided"
+
+#: The most classifiable text :func:`decide` classifies, in characters (1 MiB): past it the
+#: call is refused, undecided, never classified in part. A huge argument made thousands of
+#: 512-token windows for the model; a prefix classified and allowed would let the rest go
+#: unread.
+MAX_CLASSIFIABLE_TEXT = 1 << 20
 
 # The anchor facts of an outbound MCP tool call, as the sidecar's request span states them.
 _URL_SCHEME = "https"
@@ -170,7 +179,8 @@ def _classifiable_text(arguments: Any, text: str) -> str | None:
     too: when the projection serialises them whole (:func:`~sentry.classification.is_projectable`
     is false), as :func:`~sentry.audit.arguments_json` does, and they are not ``None``
     (which the projection serialises as ``null``, the audit as ``{}``). Else ``None``: the
-    projection is another text (a bare string, the message bodies and the rest), made by classify."""
+    projection is another text (a bare string, the message bodies and the rest), which
+    :func:`decide` projects itself (:func:`~sentry.classification.project`)."""
     if arguments is None or is_projectable(arguments):
         return None
     return text
@@ -487,6 +497,7 @@ def decide(
     interaction_id: str | None = None,
     audit: AuditSender | None = None,
     tool: str | None = None,
+    max_classifiable_text: int = MAX_CLASSIFIABLE_TEXT,
 ) -> Decision:
     """Decide one outbound MCP tool call's data (the module docstring).
 
@@ -509,6 +520,10 @@ def decide(
     - *interaction_id*: the id OPA is asked under; one is generated when none is given.
     - *audit*: dg's receiver, to send a span of the decision to, without waiting.
     - *tool*: the tool's name, for the audit span (``mcp.tool``) only.
+    - *max_classifiable_text*: the most classifiable text classified, in characters
+      (:data:`MAX_CLASSIFIABLE_TEXT`, 1 MiB, by default). Arguments whose text is longer are
+      refused, :data:`UNDECIDED` ("the arguments are too large to classify"), never
+      classified in part, and the audit span is still sent.
     """
     interaction_id = interaction_id or uuid.uuid4().hex
     host = _peer_host(host)  # once: the flow and the audit span name the same host[:port]
@@ -542,13 +557,22 @@ def decide(
                 people=everyone,
                 **call,
             )
-        verdict = classify(
-            payload_hash,
-            arguments,
-            detector,
-            detector_model_version(detector),
-            text=_classifiable_text(arguments, text),
-        )
+        classifiable = _classifiable_text(arguments, text)
+        if classifiable is None:
+            classifiable = project(arguments)
+        if len(classifiable) > max_classifiable_text:
+            # Refused, never a prefix classified and allowed; recorded as any refused call.
+            log.warning("decide: the arguments are too large to classify (%d characters)", len(classifiable))
+            return _with_audit(
+                _undecided(
+                    interaction_id,
+                    f"the arguments are too large to classify (more than {max_classifiable_text} characters)",
+                ),
+                audit,
+                people=everyone,
+                **call,
+            )
+        verdict = classify(payload_hash, arguments, detector, detector_model_version(detector), text=classifiable)
     except Exception as exc:  # noqa: BLE001 - a call that cannot be classified is not allowed
         return _with_audit(
             _failed(interaction_id, "the arguments could not be classified", exc), audit, people=everyone, **call

@@ -400,7 +400,9 @@ verdict.sensitivity_level, verdict.regulatory_tags, verdict.findings
 - `Detector` is the text-in, `(start, end, tag)`-out seam. `NullDetector`, the default,
   finds nothing: a payload through it is a real `PUBLIC`, zero-findings verdict.
   `ModelDetector`, the fine-tuned NER model, lives in `sentry.classification.model`, which
-  the core never imports.
+  the core never imports. It reads a text in 512-token windows (32 overlapping) and runs
+  them through the model at most 16 at a time (`BATCH_SIZE`; `predict_entities(...,
+  batch_size=)`), so a long text never puts every window in one forward pass.
 - `classify` stamps `model_version` (default `STUB_MODEL_VERSION`, 1) on the verdict; pass
   it with the detector so a verdict's findings and its generation agree. A detector carries
   its generation as `model_version` (`ModelDetector`'s is `MODEL_VERSION`, 2, or its
@@ -723,7 +725,7 @@ the same call seen on the wire, in one direct call with no span pipeline.
 
 ```python
 from sentry.audit import AuditSender
-from sentry.decide import decide
+from sentry.decide import MAX_CLASSIFIABLE_TEXT, decide
 
 decision = decide(
     arguments,                                   # the tool call's arguments (JSON-shaped)
@@ -737,6 +739,7 @@ decision = decide(
     interaction_id=None,                         # generated when not given
     audit=AuditSender("http://dg-receiver:4318/v1/traces", namespace="agents"),  # optional
     tool="add_issue_comment",                    # for the audit span only
+    max_classifiable_text=MAX_CLASSIFIABLE_TEXT, # past it: undecided, never classified (1 MiB)
 )
 ```
 
@@ -777,7 +780,11 @@ The `Decision`:
   the wrong shape (a single person or mapping, a string, roles that are not a list of
   strings), OPA's input that cannot be built or sent (a finding value JSON has no form
   for, an invalid URL), fired rules that cannot be mapped to their sentences, and any
-  programming error, which is logged with its exception's type. `decide()` never raises,
+  programming error, which is logged with its exception's type. So are arguments whose
+  classifiable text is longer than `max_classifiable_text` (default `MAX_CLASSIFIABLE_TEXT`,
+  1 MiB of characters): "the arguments are too large to classify", never a prefix
+  classified and allowed (`decide_classified`, for a caller that classified, has no cap).
+  `decide()` never raises,
   and the audit span is sent on every path, the audit never raising either.
 - **Soft outcomes are blocks.** OPA's `mask`, `redact`, `require_approval` or `escalate`
   (and any other restrictive type: `quarantine`, `anonymize`, `encrypt`) is outcome `block`
@@ -998,6 +1005,7 @@ environment. Their settings are:
 | Postgres | `migrate(dsn)`, `create_pool(dsn, min_size=, max_size=, timeout=)` | pool 1 to 4, 30 s |
 | dg's receiver | `AuditSender(url, namespace=, timeout=, max_pending=, max_payload_bytes=)` | 3 s, 1000, 4096 bytes |
 | The classifier's generation | `classify(model_version=)`; `decide()` reads the detector's `model_version` | 1 (`ModelDetector`: 2) |
+| The most text `decide()` classifies | `decide(max_classifiable_text=)` | 1 MiB (`MAX_CLASSIFIABLE_TEXT`, 1,048,576 characters) |
 | The split's vocabulary and catalogue | `split(vocabulary=, catalogue=)` | sentry's shipped ones |
 
 ## Tests
