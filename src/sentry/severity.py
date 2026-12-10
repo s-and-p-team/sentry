@@ -133,9 +133,22 @@ _RANKS: dict[tuple[str, ...], dict[str, int]] = {
 def rank_map(order: tuple[str, ...]) -> dict[str, int]:
     """*order*'s ranks: :data:`RISK_LEVEL_RANK` or :data:`ENFORCEMENT_RANK` for those
     orders (built once, never per call; an equal tuple is the same order), else built for
-    *order*. Read-only."""
-    known = _RANKS.get(order) if isinstance(order, tuple) else None
-    return known if known is not None else {value: rank for rank, value in enumerate(order)}
+    *order*. Read-only. Tolerates an order that is not hashable (a list, or a tuple holding
+    a list or a dict): the lookup is tried, and when it cannot hash the order the map is
+    built, an element that is not hashable ranking nothing. Never a ``TypeError``."""
+    try:
+        known = _RANKS.get(order)
+    except TypeError:  # the order, or an element of it, is not hashable
+        known = None
+    if known is not None:
+        return known
+    ranks: dict[str, int] = {}
+    for rank, value in enumerate(order):
+        try:
+            ranks[value] = rank
+        except TypeError:  # not hashable: no value looked up is it
+            continue
+    return ranks
 
 
 __all__ = [

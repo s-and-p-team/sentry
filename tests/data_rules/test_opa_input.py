@@ -1006,10 +1006,11 @@ def _severity_max_before_round_8(a, b, *, order):
 
 
 def test_severity_max_resolves_its_rank_once_per_order_with_identical_results():
-    """Review round 8, finding 9: severity_max rebuilt the tuple, the comparisons and the rank
-    closures on every call (a roll-up calls it once per record). The rank function is cached
-    per order, keyed by the tuple (a list of the same values is the same order), and every
-    result is the one before."""
+    """Review round 8, finding 9: severity_max rebuilt the comparisons and the rank closures
+    on every call (a roll-up calls it once per record). The built-in orders rank through one
+    module function each (a list of the same values is the same order), and every result is
+    the one before. (Round 10, finding 7: the per-order cache, which hashed the order, is
+    gone; a caller's own order is ranked through rank_map.)"""
     custom = ("red", "amber", "green")
     odd = [None, "", "unknown", "totally-unknown", 3, ("x",), "critical", "block", "red"]
     for order in (
@@ -1028,7 +1029,7 @@ def test_severity_max_resolves_its_rank_once_per_order_with_identical_results():
 
     rank = opa_input._severity_rank
     assert rank(opa_input.RISK_LEVEL_ORDER) is rank(tuple(list(opa_input.RISK_LEVEL_ORDER)))
-    assert rank(custom) is rank(("red", "amber", "green"))
+    assert rank(opa_input.ENFORCEMENT_ORDER) is rank(tuple(list(opa_input.ENFORCEMENT_ORDER)))
     assert rank(custom) is not rank(opa_input.ENFORCEMENT_ORDER)
 
 
@@ -1046,3 +1047,26 @@ def test_severity_max_on_an_order_with_an_unhashable_element_never_raises(order)
     assert opa_input.severity_max(None, "novel", order=order) == "novel"
     assert opa_input.severity_max(["x"], "low", order=order) == "low"
     assert opa_input.severity_max("novel", "other", order=order) == "novel"  # a tie: a
+
+
+# --- one ranking helper, no TypeError caught (review round 10, finding 7) -------------------
+
+
+def test_severity_max_ranks_every_order_through_one_helper(monkeypatch):
+    """_unhashable_rank and severity_max's TypeError catch are gone: rank_map tolerates an
+    order that is not hashable, and severity_max ranks every order through _severity_rank."""
+    from sentry import severity
+
+    assert not hasattr(opa_input, "_unhashable_rank")
+    asked = []
+    real = severity.rank_map
+
+    def spy(order):
+        asked.append(order)
+        return real(order)
+
+    monkeypatch.setattr(opa_input, "rank_map", spy)
+    order = ("high", ["x"], "low")
+    assert opa_input.severity_max("low", "high", order=order) == "high"
+    assert opa_input.severity_max("novel", "low", order=list(order)) == "low"
+    assert asked == [order, order]

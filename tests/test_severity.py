@@ -59,17 +59,7 @@ def test_the_rank_maps_are_module_level_and_read_through_rank_map():
     assert severity.rank_map(("b", "a")) == {"b": 0, "a": 1}
 
 
-@pytest.fixture
-def _fresh_severity_rank():
-    """Requested before monkeypatch, so torn down after it: the ranks the spies were resolved
-    into are dropped once the spies are gone."""
-    from sentry.data_rules import opa_input
-
-    yield
-    opa_input._severity_rank.cache_clear()
-
-
-def test_severity_max_and_the_oracle_rank_through_the_module_maps(_fresh_severity_rank, monkeypatch):
+def test_severity_max_and_the_oracle_rank_through_the_module_maps(monkeypatch):
     from sentry import severity
     from sentry.data_rules import combining, opa_input
 
@@ -98,9 +88,6 @@ def test_severity_max_and_the_oracle_rank_through_the_module_maps(_fresh_severit
     monkeypatch.setattr(opa_input, "enforcement_rank", rank_spy)
     monkeypatch.setattr(combining, "enforcement_rank", rank_spy)
     monkeypatch.setattr(combining, "risk_level_rank", level_spy)
-    # severity_max resolves its rank once per order (review round 8, finding 9): drop what an
-    # earlier test resolved, so the spies are read (_fresh_severity_rank drops theirs after).
-    opa_input._severity_rank.cache_clear()
     assert opa_input.severity_max("low", "high", order=severity.RISK_LEVEL_ORDER) == "high"
     assert opa_input.severity_max("novel", None, order=severity.RISK_LEVEL_ORDER) == "novel"
     assert opa_input.severity_max("b", "a", order=("a", "b")) == "a"
@@ -168,3 +155,21 @@ def test_risk_level_rank_is_as_severe_as_critical_for_an_unknown_level():
     assert severity.RISK_LEVEL_RANK["unknown"] == 5, "the catalogue's sort keeps it last"
     for value in _ODD_VALUES:
         assert severity.risk_level_rank(value) == severity.UNKNOWN_RISK_LEVEL_RANK == 0.5
+
+
+# --- rank_map tolerates an order that is not hashable (review round 10, finding 7) ---------
+
+
+@pytest.mark.parametrize(
+    ("order", "ranks"),
+    [
+        (("high", ["x"], "low"), {"high": 0, "low": 2}),
+        (["high", {"k": 1}, "low"], {"high": 0, "low": 2}),
+        (("high", ("t", ["x"]), "low"), {"high": 0, "low": 2}),
+        (["b", "a"], {"b": 0, "a": 1}),
+    ],
+)
+def test_rank_map_tolerates_an_order_that_is_not_hashable(order, ranks):
+    from sentry import severity
+
+    assert severity.rank_map(order) == ranks

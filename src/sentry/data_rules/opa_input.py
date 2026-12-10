@@ -22,7 +22,6 @@ as severe as ``critical`` (:func:`severity_max`). Where a value is a decision's
 from __future__ import annotations
 
 import dataclasses
-import functools
 import hashlib
 import json
 from collections.abc import Callable, Iterable, Sequence
@@ -125,55 +124,50 @@ class PolicyDecision:
     policy_version: str | None
 
 
-def _resolve_rank(order: tuple[Any, ...], ranks: Callable[[tuple[Any, ...]], dict[Any, int]]) -> Callable[[Any], float]:
-    """How :func:`severity_max` ranks a value on *order*, failing closed. The order is
-    compared by value, so a list or another tuple of the same values is the same order:
-    on :data:`ENFORCEMENT_ORDER`, :func:`sentry.severity.enforcement_rank` (an unknown type
-    is restrictive); on :data:`RISK_LEVEL_ORDER`, :func:`sentry.severity.risk_level_rank`
-    (an unknown level is as severe as ``critical``); on an order of the caller's own, its
-    *ranks*, and an unranked value after every ranked one (no meaning to fail closed to).
-    ``None`` is no value, after everything, on any order."""
-    no_value = len(order) + 1
+def _enforcement_severity(value: Any) -> float:
+    """How :func:`severity_max` ranks a value on :data:`ENFORCEMENT_ORDER`:
+    :func:`sentry.severity.enforcement_rank` (an unknown type is restrictive), ``None``
+    after everything."""
+    return len(ENFORCEMENT_ORDER) + 1 if value is None else enforcement_rank(value)
+
+
+def _risk_level_severity(value: Any) -> float:
+    """How :func:`severity_max` ranks a value on :data:`RISK_LEVEL_ORDER`:
+    :func:`sentry.severity.risk_level_rank` (an unknown level is as severe as ``critical``),
+    ``None`` after everything."""
+    return len(RISK_LEVEL_ORDER) + 1 if value is None else risk_level_rank(value)
+
+
+def _severity_rank(order: tuple[Any, ...]) -> Callable[[Any], float]:
+    """How :func:`severity_max` ranks a value on *order*, failing closed: the one ranking
+    helper. The order is compared by value, so a list or another tuple of the same values is
+    the same order: on :data:`ENFORCEMENT_ORDER` and :data:`RISK_LEVEL_ORDER`, one module
+    function each (no map built per call); on an order of the caller's own, its
+    :func:`sentry.severity.rank_map` (which tolerates an element that is not hashable: it
+    ranks nothing), an unranked value, or one that is not a string, after every ranked one
+    (no meaning to fail closed to). ``None`` is no value, after everything, on any order."""
     if order == ENFORCEMENT_ORDER:
-        rank = enforcement_rank
-    elif order == RISK_LEVEL_ORDER:
-        rank = risk_level_rank
-    else:
-        known, unranked = ranks(order), len(order)
+        return _enforcement_severity
+    if order == RISK_LEVEL_ORDER:
+        return _risk_level_severity
+    known, unranked = rank_map(order), len(order)
 
-        def rank(value: Any) -> float:
-            return known.get(value, unranked) if isinstance(value, str) else unranked
+    def rank(value: Any) -> float:
+        if value is None:
+            return unranked + 1
+        return known.get(value, unranked) if isinstance(value, str) else unranked
 
-    return lambda value: no_value if value is None else rank(value)
-
-
-@functools.lru_cache(maxsize=64)
-def _severity_rank(order: tuple[str, ...]) -> Callable[[Any], float]:
-    """:func:`_resolve_rank` on :func:`sentry.severity.rank_map`, resolved once per order
-    (cached on the tuple, at most 64 orders): a roll-up calls :func:`severity_max` once per
-    record. Only a hashable order is cached."""
-    return _resolve_rank(order, rank_map)
-
-
-def _unhashable_rank(order: tuple[Any, ...]) -> Callable[[Any], float]:
-    """:func:`_resolve_rank` for an order with an element that is not hashable, uncached: its
-    strings are ranked (a value is ranked only when it is a string), every other element
-    ranks nothing."""
-    return _resolve_rank(order, lambda o: {v: i for i, v in enumerate(o) if isinstance(v, str)})
+    return rank
 
 
 def severity_max(a: Any, b: Any, *, order: Sequence[str]) -> Any:
     """The more severe of two values per *order* (most-severe-first), failing closed
-    (:func:`_resolve_rank`): an unknown enforcement type is restrictive, beating every
+    (:func:`_severity_rank`): an unknown enforcement type is restrictive, beating every
     permissive type; an unknown risk level beats every level but ``critical``; ``None``
     is no value and never wins. *order* is compared by value (a list of the same values is
-    the same order); an order with an element that is not hashable is ranked uncached, never
-    a ``TypeError``. Never raises. When both rank the same, returns *a*."""
-    key = order if type(order) is tuple else tuple(order)
-    try:
-        rank = _severity_rank(key)
-    except TypeError:  # an element of the order is not hashable: the uncached path
-        rank = _unhashable_rank(key)
+    the same order); an element of it that is not hashable ranks nothing, never a
+    ``TypeError``. Never raises. When both rank the same, returns *a*."""
+    rank = _severity_rank(order if type(order) is tuple else tuple(order))
     return a if rank(a) <= rank(b) else b
 
 
