@@ -5,15 +5,19 @@ Calls OPA once per **interaction**, not per span: the interaction's evidence fee
 *into* the request body (:func:`sentry.data_rules.opa_input.build_opa_input`) rather
 than fanning out into per-span calls.
 
-Built on ``httpx``. Retries on request failure (timeout, connection error, non-2xx) up
-to ``max_retries`` additional attempts, then raises a typed error so the caller can
+Built on ``httpx``. Retries on a transient failure (timeout, connection error, a 5xx,
+408 or 429) up to ``max_retries`` additional attempts, waiting between them (a short
+backoff, or OPA's ``Retry-After``, capped) and never past the call's deadline, then
+raises a typed error so the caller can
 distinguish "OPA is unreachable/erroring" (:class:`OpaRequestError` /
 :class:`OpaTimeoutError`) from "OPA answered but the payload is unusable"
 (:class:`OpaResponseError`).
 
 Every setting is a parameter: :func:`create_opa_client` takes the base URL, and the
 decision path, timeout and retries default to :data:`DEFAULT_DECISION_PATH`,
-:data:`DEFAULT_TIMEOUT_SECONDS` and :data:`DEFAULT_MAX_RETRIES` (dg's defaults). The
+:data:`DEFAULT_TIMEOUT_SECONDS` and :data:`DEFAULT_MAX_RETRIES` (dg's defaults), and the
+call's deadline and backoff to :data:`DEFAULT_DEADLINE_SECONDS`,
+:data:`DEFAULT_BACKOFF_SECONDS` and :data:`DEFAULT_MAX_WAIT_SECONDS`. The
 caller reads its own configuration (dg: ``RISK_OPA_BASE_URL``, ``RISK_OPA_DECISION_PATH``,
 ``RISK_OPA_TIMEOUT_SECONDS``, ``RISK_OPA_MAX_RETRIES``).
 """
@@ -22,16 +26,21 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import math
+import time
 from collections.abc import Callable
 from typing import Any
 
 import httpx
 
-from sentry.util.upstream import attempts, is_transient
+from sentry.util.upstream import attempts, is_transient, retry_after
 
 __all__ = [
+    "DEFAULT_BACKOFF_SECONDS",
+    "DEFAULT_DEADLINE_SECONDS",
     "DEFAULT_DECISION_PATH",
     "DEFAULT_MAX_RETRIES",
+    "DEFAULT_MAX_WAIT_SECONDS",
     "DEFAULT_POLICY_ID",
     "DEFAULT_TIMEOUT_SECONDS",
     "OpaClient",
@@ -52,6 +61,13 @@ DEFAULT_POLICY_ID = "data_governance"
 DEFAULT_TIMEOUT_SECONDS: float = 5
 #: Attempts after the first: 2 means at most 3 in all.
 DEFAULT_MAX_RETRIES = 2
+#: Seconds one evaluate may take in all, its attempts and the waits between them: below
+#: DAM's gate wait (6 s), so a slow OPA is an undecided answer before the gate gives up.
+DEFAULT_DEADLINE_SECONDS: float = 4
+#: The wait before the first retry; it doubles before each next one.
+DEFAULT_BACKOFF_SECONDS: float = 0.1
+#: The longest wait between two attempts, a ``Retry-After`` included.
+DEFAULT_MAX_WAIT_SECONDS: float = 1
 
 
 class OpaError(Exception):
@@ -199,12 +215,53 @@ class OpaClient:
         http_client: httpx.Client,
         decision_path: str,
         max_retries: int,
+        deadline_seconds: float = DEFAULT_DEADLINE_SECONDS,
+        backoff_seconds: float = DEFAULT_BACKOFF_SECONDS,
+        max_wait_seconds: float = DEFAULT_MAX_WAIT_SECONDS,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
     ) -> None:
+        for name, value in (
+            ("deadline_seconds", deadline_seconds),
+            ("backoff_seconds", backoff_seconds),
+            ("max_wait_seconds", max_wait_seconds),
+        ):
+            if not (isinstance(value, (int, float)) and math.isfinite(value) and value >= 0):
+                raise ValueError(f"{name} is a finite number of seconds, at least 0, not {value!r}")
+        if deadline_seconds <= 0:
+            raise ValueError(f"deadline_seconds is more than 0, not {deadline_seconds!r}")
         self._http_client = http_client
         self._decision_path = decision_path
         # Clamped once, here, as the LLM client and upstream clamp theirs: a negative is no
         # retry, never no attempt. The attempts each evaluate makes.
         self._attempts = attempts(max_retries)
+        self._deadline = float(deadline_seconds)
+        self._backoff = float(backoff_seconds)
+        self._max_wait = float(max_wait_seconds)
+        self._clock = clock
+        self._sleep = sleep
+
+    def _wait(self, retry: int, error: BaseException | None) -> float:
+        """The wait before retry *retry* (1 for the first): the error's ``Retry-After``
+        when it asks for one, else the backoff doubled each time; at most the longest wait."""
+        asked = retry_after(error)
+        wait = self._backoff * 2 ** (retry - 1) if asked is None else asked
+        return min(wait, self._max_wait)
+
+    def _timeout(self, remaining: float) -> httpx.Timeout:
+        """The client's timeout, each part at most *remaining* seconds: no attempt runs
+        past the call's deadline."""
+        configured = self._http_client.timeout
+
+        def cap(value: float | None) -> float:
+            return remaining if value is None else min(value, remaining)
+
+        return httpx.Timeout(
+            connect=cap(configured.connect),
+            read=cap(configured.read),
+            write=cap(configured.write),
+            pool=cap(configured.pool),
+        )
 
     def evaluate(
         self,
@@ -223,7 +280,14 @@ class OpaClient:
         dict it was given.
 
         Retries up to ``max_retries`` additional times (so ``max_retries=2``
-        means at most 3 attempts total, and a negative is 0: one attempt) on what
+        means at most 3 attempts total, and a negative is 0: one attempt), never
+        back-to-back: before retry *n* it waits ``backoff_seconds * 2**(n-1)`` (0.1 s,
+        0.2 s, ...), or the ``Retry-After`` a 429 or 5xx asks for
+        (:func:`sentry.util.upstream.retry_after`), at most ``max_wait_seconds``. The
+        whole call, attempts and waits, takes at most ``deadline_seconds`` (4 s by
+        default, below DAM's 6 s gate wait): each attempt's timeout is capped to the time
+        left, and a retry that would start past the deadline is not made; the last
+        failure is raised, so the caller answers undecided. Retries on what
         :func:`sentry.util.upstream.is_transient` treats as transient: a timeout or
         another transport error (connection refused or reset), a 5xx, a 408 or a 429.
         Any other status (a 400 for an input OPA refuses) fails the same on every
@@ -241,17 +305,32 @@ class OpaClient:
 
         last_timeout: httpx.TimeoutException | None = None
         last_request_error: Exception | None = None
-        tries = self._attempts
-        for _ in range(tries):
+        # What the wait before the next retry reads its Retry-After from.
+        last_failure: BaseException | None = None
+        start = self._clock()
+        tries = 0
+        at_deadline = ""
+        for retry in range(self._attempts):
+            if retry:
+                wait = self._wait(retry, last_failure)
+                if self._clock() + wait >= start + self._deadline:
+                    at_deadline = f", stopped at the {self._deadline:g} s deadline"
+                    break
+                self._sleep(wait)
+            remaining = start + self._deadline - self._clock()
+            if remaining <= 0:
+                at_deadline = f", stopped at the {self._deadline:g} s deadline"
+                break
+            tries += 1
             try:
-                response = self._http_client.post(self._decision_path, json=payload)
+                response = self._http_client.post(self._decision_path, json=payload, timeout=self._timeout(remaining))
             except httpx.TimeoutException as exc:
-                last_timeout = exc
+                last_timeout = last_failure = exc
                 continue
             except httpx.HTTPError as exc:
                 if not (isinstance(exc, httpx.TransportError) or is_transient(exc)):
                     raise OpaRequestError(f"OPA request failed: {exc}") from exc
-                last_request_error = exc
+                last_request_error = last_failure = exc
                 continue
 
             if response.status_code // 100 != 2:
@@ -259,7 +338,7 @@ class OpaClient:
                 status = httpx.HTTPStatusError(str(error), request=response.request, response=response)
                 if not is_transient(status):
                     raise error
-                last_request_error = error
+                last_request_error, last_failure = error, status
                 continue
 
             try:
@@ -269,8 +348,8 @@ class OpaClient:
             return _parse_decision(body)
 
         if last_timeout is not None:
-            raise OpaTimeoutError(f"OPA did not respond after {tries} attempt(s)") from last_timeout
-        raise OpaRequestError(f"OPA request failed after {tries} attempt(s)") from last_request_error
+            raise OpaTimeoutError(f"OPA did not respond after {tries} attempt(s){at_deadline}") from last_timeout
+        raise OpaRequestError(f"OPA request failed after {tries} attempt(s){at_deadline}") from last_request_error
 
     def put_policy(self, rego: str, *, policy_id: str = DEFAULT_POLICY_ID) -> None:
         """PUT *rego* as the policy *policy_id* (OPA's policy API), once, with no retry:
@@ -296,10 +375,16 @@ def create_opa_client(
     decision_path: str = DEFAULT_DECISION_PATH,
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
     max_retries: int = DEFAULT_MAX_RETRIES,
+    deadline_seconds: float = DEFAULT_DEADLINE_SECONDS,
 ) -> OpaClient:
     """Build an :class:`OpaClient` wired to a real ``httpx.Client`` for the OPA server
     at *base_url* (dg's is ``http://opa:8181``). Nothing is read from the environment:
     the caller passes its own settings. Tests that need control over the transport
     construct an :class:`OpaClient` directly."""
     http_client = httpx.Client(base_url=base_url, timeout=timeout_seconds)
-    return OpaClient(http_client=http_client, decision_path=decision_path, max_retries=max_retries)
+    return OpaClient(
+        http_client=http_client,
+        decision_path=decision_path,
+        max_retries=max_retries,
+        deadline_seconds=deadline_seconds,
+    )

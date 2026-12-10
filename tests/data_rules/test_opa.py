@@ -25,8 +25,11 @@ import httpx
 import pytest
 
 from sentry.data_rules.opa import (
+    DEFAULT_BACKOFF_SECONDS,
+    DEFAULT_DEADLINE_SECONDS,
     DEFAULT_DECISION_PATH,
     DEFAULT_MAX_RETRIES,
+    DEFAULT_MAX_WAIT_SECONDS,
     DEFAULT_TIMEOUT_SECONDS,
     OpaClient,
     OpaRequestError,
@@ -36,14 +39,33 @@ from sentry.data_rules.opa import (
 )
 
 
-def _client(handler, *, max_retries: int = 2) -> OpaClient:
+def _client(handler, *, max_retries: int = 2, **timing) -> OpaClient:
+    """A client on *handler*; its waits between attempts take no time unless *timing*
+    gives a clock and a sleep."""
     transport = httpx.MockTransport(handler)
     http_client = httpx.Client(base_url="http://opa-test:8181", transport=transport)
+    timing.setdefault("sleep", lambda seconds: None)
     return OpaClient(
         http_client=http_client,
         decision_path="/v1/data/data_governance/policy_decision",
         max_retries=max_retries,
+        **timing,
     )
+
+
+class _FakeClock:
+    """A clock that moves only when slept on, or when a handler says time passed."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.waits: list[float] = []
+
+    def __call__(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.waits.append(seconds)
+        self.now += seconds
 
 
 def _full_decision_body() -> dict:
@@ -380,6 +402,110 @@ def test_the_retry_budget_is_clamped_once_in_the_client(monkeypatch):
 
 def test_create_opa_client_clamps_a_negative_retry_budget():
     assert create_opa_client(base_url="http://opa:8181", max_retries=-3)._attempts == 1
+
+
+# --- waits between attempts, and the call's deadline (review round 6, finding 7) --------
+
+
+def test_retries_wait_a_backoff_that_doubles_never_back_to_back():
+    clock = _FakeClock()
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        return httpx.Response(503, text="unavailable")
+
+    client = _client(handler, max_retries=3, clock=clock, sleep=clock.sleep)
+    with pytest.raises(OpaRequestError, match="after 4 attempt"):
+        client.evaluate(interaction_id="ix1", opa_input=_opa_input())
+    assert calls["n"] == 4
+    assert clock.waits == pytest.approx([DEFAULT_BACKOFF_SECONDS * f for f in (1, 2, 4)]) == [0.1, 0.2, 0.4]
+
+
+@pytest.mark.parametrize(
+    ("retry_after", "wait"), [("0.5", 0.5), ("0", 0.0), ("30", DEFAULT_MAX_WAIT_SECONDS), ("nan", 0.1)]
+)
+@pytest.mark.parametrize("status", [429, 503])
+def test_a_retry_after_is_honoured_capped(status, retry_after, wait):
+    clock = _FakeClock()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if clock.waits:
+            return httpx.Response(200, json=_full_decision_body())
+        return httpx.Response(status, headers={"Retry-After": retry_after}, text="slow down")
+
+    client = _client(handler, max_retries=2, clock=clock, sleep=clock.sleep)
+    assert client.evaluate(interaction_id="ix1", opa_input=_opa_input()).risk_level == "high"
+    assert clock.waits == [wait]
+
+
+def test_no_retry_starts_past_the_deadline_and_the_last_failure_is_raised():
+    # Each answer takes 1.5 s: attempts at 0, 1.6 and 3.3 s; the next would wait 0.4 s
+    # from 4.8 s, past the 4 s deadline, so it is never made.
+    clock = _FakeClock()
+    timeouts: list[float] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        timeouts.append(request.extensions["timeout"]["read"])
+        clock.now += 1.5
+        return httpx.Response(503, text="unavailable")
+
+    client = _client(handler, max_retries=10, clock=clock, sleep=clock.sleep)
+    with pytest.raises(OpaRequestError, match="after 3 attempt.*4 s deadline"):
+        client.evaluate(interaction_id="ix1", opa_input=_opa_input())
+    assert clock.waits == pytest.approx([0.1, 0.2])
+    # Each attempt's timeout is the time left, at most the client's own.
+    assert timeouts == pytest.approx([4.0, 2.4, 0.7])
+
+
+def test_a_timeout_past_the_deadline_is_a_timeout_error():
+    clock = _FakeClock()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        clock.now += request.extensions["timeout"]["read"]
+        raise httpx.ReadTimeout("timed out", request=request)
+
+    client = _client(handler, max_retries=5, clock=clock, sleep=clock.sleep, deadline_seconds=2)
+    with pytest.raises(OpaTimeoutError, match="after 1 attempt.*2 s deadline"):
+        client.evaluate(interaction_id="ix1", opa_input=_opa_input())
+    assert clock.now == 2
+
+
+def test_the_deadline_caps_the_clients_own_timeout():
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.extensions["timeout"])
+        return httpx.Response(200, json=_full_decision_body())
+
+    http_client = httpx.Client(
+        base_url="http://opa-test:8181", transport=httpx.MockTransport(handler), timeout=httpx.Timeout(5, connect=1)
+    )
+    OpaClient(http_client=http_client, decision_path="/d", max_retries=0, deadline_seconds=3).evaluate(
+        interaction_id="ix1", opa_input=_opa_input()
+    )
+    assert seen[0] == pytest.approx({"connect": 1, "read": 3, "write": 3, "pool": 3}, abs=0.01)
+
+
+@pytest.mark.parametrize(
+    "timing",
+    [
+        {"deadline_seconds": 0},
+        {"deadline_seconds": -1},
+        {"deadline_seconds": float("inf")},
+        {"backoff_seconds": float("nan")},
+        {"max_wait_seconds": -0.1},
+    ],
+)
+def test_a_deadline_or_a_wait_that_is_not_a_time_is_refused(timing):
+    with pytest.raises(ValueError, match="seconds"):
+        _client(lambda request: httpx.Response(200), **timing)
+
+
+def test_the_default_deadline_is_below_dams_gate_wait():
+    assert DEFAULT_DEADLINE_SECONDS == 4 < 6
+    assert create_opa_client(base_url="http://opa:8181")._deadline == DEFAULT_DEADLINE_SECONDS
+    assert create_opa_client(base_url="http://opa:8181", deadline_seconds=2.5)._deadline == 2.5
 
 
 # --- create_opa_client factory --------------------------------------------------

@@ -585,7 +585,13 @@ opa.put_policy(rego)                                    # PUT /v1/policies/data_
 ```
 
 `evaluate` retries only what `sentry.util.upstream.is_transient` treats as transient:
-timeouts and other transport errors, a 5xx, a 408 or a 429. Any other status (a 400) raises
+timeouts and other transport errors, a 5xx, a 408 or a 429. It never retries back-to-back:
+it waits 0.1 s before the first retry, doubling each time (`backoff_seconds`), or the
+`Retry-After` OPA asks for (`sentry.util.upstream.retry_after`), each wait at most 1 s
+(`max_wait_seconds`). The whole call takes at most `deadline_seconds` (default 4 s, below
+DAM's 6 s gate wait; `create_opa_client(deadline_seconds=...)`): each attempt's timeout is
+capped to the time left, and a retry that would start past the deadline is not made, so
+the last failure is raised (`decide()`: undecided). Any other status (a 400) raises
 `OpaRequestError` at once, and an answer it cannot parse raises `OpaResponseError`, both
 without a retry. Every failure is an `OpaError`. Build an
 `OpaClient(http_client=..., decision_path=..., max_retries=...)` directly to bring your own
