@@ -427,7 +427,12 @@ rego = compile_bundle()                      # the same, memoized; compile_bundl
   fires, the policy's fallback applies, with `triggered_rules` `["0000"]`
   (`FALLBACK_RULE_ID`).
 - A written rule's lists mean **any of** their values; a shipped rule's lists are compiled
-  as dg compiles them, and the shipped rules' Rego is held to a golden file.
+  as dg compiles them, and the shipped rules' Rego is held to a golden file. An empty list
+  in a written rule's conditions (any of no values never matches, so the rule would never
+  fire) is refused: by `check_write`, with the list's path as the reason, and by the
+  compiler, with `ValueError`, even under `validate=False`. Metadata lists
+  (`rule_categories`, `rule_sources`, `rule_decision.allowed_actions`) and `unless`'s
+  lists may be empty.
 - The compiler covers any-of lists, destination types and trust, transformations (a flow
   that states none is `RAW`), roles, processing agents and `unless`. A predicate the
   runtime cannot supply raises `NotImplementedError`.

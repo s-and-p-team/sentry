@@ -265,3 +265,37 @@ def test_duplicate_rule_ids_are_found_in_one_pass():
         written.check_write(
             _write(_rule("R2"), _rule("R1"), _rule("R2"), _rule("R1"), _rule("R3")), scope_kind="organisation"
         )
+
+
+@pytest.mark.parametrize(
+    "fields,path",
+    [
+        ({"data_items": []}, "rules[0].data_items"),
+        ({"data_items": [{"list_of_entities": []}]}, "rules[0].data_items[0].list_of_entities"),
+        ({"data_items": [{"regulatory_tags": []}]}, "rules[0].data_items[0].regulatory_tags"),
+        ({"data_destinations": []}, "rules[0].data_destinations"),
+        (
+            {"data_destinations": [{"data_destination_types": []}]},
+            "rules[0].data_destinations[0].data_destination_types",
+        ),
+        (
+            {"data_destinations": [{"data_destination_categories": []}]},
+            "rules[0].data_destinations[0].data_destination_categories",
+        ),
+        ({"data_lineage": {"transformations": []}}, "rules[0].data_lineage.transformations"),
+    ],
+)
+def test_an_empty_list_in_a_written_rule_is_refused_with_its_path(fields, path):
+    # Review round 6, finding 2: an any-of list of no values compiled to
+    # count([...]) > 0, which never fires, so a block on it was an allow.
+    with pytest.raises(written.WriteRefused) as refused:
+        written.check_write(_write(_rule(**fields)), scope_kind="organisation")
+    assert any(e.startswith(f"{path}: an empty list") for e in refused.value.errors), refused.value.errors
+
+
+def test_the_empty_lists_a_written_rule_may_carry_are_still_taken():
+    # Metadata lists and an exception's lists are no condition: allowed_actions: [] is
+    # what the split writes, and an unless of empty lists is no exception.
+    rule = _rule(rule_categories=[], rule_sources=[], unless={"accessing_user_roles": []})
+    rule["rule_decision"]["allowed_actions"] = []
+    assert written.check_write(_write(rule), scope_kind="organisation").rules == [rule]

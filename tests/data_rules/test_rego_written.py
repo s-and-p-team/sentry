@@ -185,3 +185,29 @@ def test_an_exception_with_only_empty_lists_is_no_exception(unless) -> None:
 def test_an_unknown_exception_part_beside_empty_lists_is_still_refused() -> None:
     with pytest.raises(NotImplementedError, match="unless.agents"):
         _compile(_written(unless={"accessing_user_roles": [], "agents": ["a"]}))
+
+
+@pytest.mark.parametrize(
+    "fields,path",
+    [
+        ({"data_items": [{"list_of_entities": []}]}, "data_items[0].list_of_entities"),
+        ({"data_items": [{"entities": [{"category": "x", "regulatory_tags": []}]}]}, "entities[0].regulatory_tags"),
+        ({"data_items": []}, "data_items"),
+        ({"data_items": [{"entities": []}]}, "data_items[0].entities"),
+        ({"data_destinations": [{"data_destination_types": []}]}, "data_destinations[0].data_destination_types"),
+        ({"data_lineage": {"transformations": []}}, "data_lineage.transformations"),
+        ({"accessing_user": {"user_roles": []}}, "accessing_user.user_roles"),
+        ({"processing_agents": []}, "processing_agents"),
+    ],
+)
+def test_an_empty_list_in_a_written_rule_is_refused_without_the_schema_check(fields, path) -> None:
+    # Review round 6, finding 2: under validate=False the compiler refuses it too,
+    # never compiling a rule that never fires (an any-of of no values).
+    with pytest.raises(ValueError, match=r"empty list at .*" + path.replace("[", r"\[").replace("]", r"\]")):
+        _compile(_written(**fields))
+
+
+def test_a_shipped_rule_keeps_its_empty_lists() -> None:
+    # A shipped rule reads "all of": every value of no values holds, no condition.
+    rule = {"rule_id": "DG-9", "rule_decision": dict(_DECISION), "data_items": [{"list_of_entities": []}]}
+    assert "every e in [] {" in compile_policy(_policy(rule), validate=False)

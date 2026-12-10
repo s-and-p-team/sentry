@@ -368,7 +368,7 @@ def _accessing_user_clause(
                 user["user_roles"],
                 "p.user_roles",
                 "r",
-                any_of=any_of and bool(user["user_roles"]),
+                any_of=any_of,
             )
         )
     if not each:
@@ -464,6 +464,38 @@ def _unless_block(rule_id: str, unless: dict[str, Any], index: int, *, permissiv
     return "\n\n".join(blocks)
 
 
+def empty_lists(value: Any, path: str) -> list[str]:
+    """The paths of the empty lists in *value*, at any depth, each below *path*."""
+    if isinstance(value, dict):
+        return [p for key, v in value.items() for p in empty_lists(v, f"{path}.{key}")]
+    if isinstance(value, list):
+        if not value:
+            return [path]
+        return [p for i, v in enumerate(value) for p in empty_lists(v, f"{path}[{i}]")]
+    return []
+
+
+# A rule's fields whose empty lists are no condition: its metadata, and its exception
+# (an ``unless`` whose lists are all empty is no exception, :func:`_has_exception`).
+LISTS_MAY_BE_EMPTY: frozenset[str] = frozenset({*_RULE_METADATA_FIELDS, "unless"})
+
+
+def _refuse_empty_lists(rule: dict[str, Any]) -> None:
+    """``ValueError`` for an empty list in a condition of a rule written from text,
+    with or without the schema check. Its lists read "any of", and any of no values is
+    never true: the rule would never fire (an empty ``data_items`` or ``entities`` would
+    instead be no condition at all). Refused, never compiled: a restrictive rule that
+    never fires is an allow, and a permissive one that always does is one too."""
+    empty = [
+        path for field, value in rule.items() if field not in LISTS_MAY_BE_EMPTY for path in empty_lists(value, field)
+    ]
+    if empty:
+        raise ValueError(
+            f"rule {rule['rule_id']!r} carries an empty list at {', '.join(empty)}, "
+            "which a rule written from text never matches"
+        )
+
+
 def _rule_predicate_clauses(rule: dict[str, Any], index: int = 0) -> list[str]:
     """Every top-level predicate clause for one rule, per the field ->
     predicate mapping in the module docstring. A field absent from *rule*
@@ -489,6 +521,8 @@ def _rule_predicate_clauses(rule: dict[str, Any], index: int = 0) -> list[str]:
         },
     )
     any_of = "source_text" in rule
+    if any_of:
+        _refuse_empty_lists(rule)
 
     clauses: list[str] = []
 
@@ -697,7 +731,8 @@ def compile_policy(
     including nested entities. Rule names, categories, sources and decisions
     are metadata. Raises ``NotImplementedError`` for unavailable predicates
     (including schema-valid future fields) at any depth even when validation
-    is skipped, and ``ValueError`` for an unrecognized combining mode.
+    is skipped, and ``ValueError`` for an unrecognized combining mode or an
+    empty list in the conditions of a rule written from text (it would never fire).
     """
     if validate:
         _validate(policy)

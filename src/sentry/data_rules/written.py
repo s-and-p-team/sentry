@@ -33,7 +33,7 @@ import jsonschema
 
 from sentry.data_rules import catalog
 from sentry.data_rules.opa import _MAX_IDENTIFIER
-from sentry.data_rules.rego import compile_policy
+from sentry.data_rules.rego import LISTS_MAY_BE_EMPTY, compile_policy, empty_lists
 
 log = logging.getLogger(__name__)
 
@@ -216,6 +216,12 @@ def _check_rule(rule: Any, i: int, write_scope: tuple[str, str]) -> list[str]:
         kind, name = write_scope
         if kind != AGENT or agents != [{"agent_name": name}]:
             errors.append(f"{where}: processing_agents is set by an agent's scope, and names that agent only")
+    for field, value in rule.items():
+        if field not in LISTS_MAY_BE_EMPTY:
+            errors.extend(
+                f"{path}: an empty list, which a rule written from text never matches"
+                for path in empty_lists(value, f"{where}.{field}")
+            )
     decision = rule.get("rule_decision")
     if not isinstance(decision, dict) or decision.get("enforcement_type") not in ENFORCEMENT_TYPES:
         errors.append(f"{where}: rule_decision.enforcement_type is one of {', '.join(ENFORCEMENT_TYPES)}")
@@ -350,7 +356,7 @@ def compile_composed(policy: dict[str, Any]) -> str:
     except jsonschema.ValidationError as exc:
         path = "/".join(str(p) for p in exc.absolute_path)
         raise WriteRefused([f"{path or 'policy'}: {exc.message}"]) from exc
-    except NotImplementedError as exc:
+    except (NotImplementedError, ValueError) as exc:
         raise WriteRefused([str(exc)]) from exc
 
 
