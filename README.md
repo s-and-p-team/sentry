@@ -668,7 +668,9 @@ catalogue = CachedCatalogue(dests, ttl=5, internal_patterns=["*.svc.cluster.loca
   checks the write, composes and compiles the whole policy with it, runs `before_commit`
   and only then keeps it. Any error keeps nothing. `composed()` and `stored(scope_kind,
   agent_name)` read what is kept. The Postgres store holds each row it reads to the write
-  check and compiles it on its own against the rule schema (`written.read_stored`): a row
+  check and compiles it on its own against the rule schema, in the envelope of the store's
+  `rules_source`, the one the policy is composed with (`written.read_stored(...,
+  source=)`, `compiles_alone(write, source=)`): a row
   that fails either (stored before the check, or by another writer of the table) is skipped with a warning naming its scope and rule ids,
   so it is never enforced and never blocks another scope's `replace()`. It checks each row
   once per content: the result is kept in the store by the SHA-256 of the row, so a row

@@ -338,10 +338,14 @@ def read_stored(
     writer: Any,
     rules: Any,
     unclear: Any,
+    *,
+    source: catalog.Source = None,
 ) -> Write | None:
     """One stored write as a store reads it, held to :func:`check_write` (and so to
     :func:`check_scope`) as if it were written today, and compiled on its own against the
-    rule schema (:func:`compiles_alone`), fail closed: the :class:`Write`, or ``None`` for
+    rule schema (:func:`compiles_alone`, in the envelope of the catalogue at *source*, the
+    store's ``rules_source``: what :func:`compose` composes with), fail closed: the
+    :class:`Write`, or ``None`` for
     a row either refuses (stored before the check, or by another writer of the table),
     with a warning naming its scope and rule ids only. A row skipped is never enforced,
     and never blocks another scope's replace: :func:`check_write` holds a rule to the
@@ -354,7 +358,7 @@ def read_stored(
     body = {"policy": policy, "scope": scope, "writer": writer, "rules": rules, "unclear": unclear}
     try:
         stored = check_write(body, scope_kind=scope_kind, agent_name=agent_name)
-        compiles_alone(stored)
+        compiles_alone(stored, source=source)
         return stored
     except Exception:
         # WriteRefused, or anything else a malformed row raises on its way through the
@@ -369,10 +373,12 @@ def read_stored(
         return None
 
 
-def compiles_alone(write: Write) -> None:
+def compiles_alone(write: Write, *, source: catalog.Source = None) -> None:
     """:class:`WriteRefused` unless *write*'s rules, keyed as compose keys them and alone in
-    the shipped catalogue's envelope, pass the rule schema and compile."""
-    catalogue = catalog.load_rules_source(None)
+    the envelope of the catalogue at *source* (the shipped one by default; a store passes its
+    ``rules_source``, so the row is compiled in the envelope :func:`compose` uses), pass the
+    rule schema and compile."""
+    catalogue = catalog.load_rules_source(source)
     policy = {key: None if key == "rules" else copy.deepcopy(value) for key, value in catalogue.items()}
     policy["rules"] = write.keyed_rules()
     compile_composed(policy)

@@ -74,10 +74,11 @@ _UPSERT_SQL = (
 Row = tuple[Any, ...]  # scope_kind, agent_name, policy_name, policy_version, writer, rules, unclear
 
 
-def _check_row(row: Row) -> Write | None:
-    """One row held to the write check (:func:`~sentry.data_rules.written.read_stored`)."""
+def _check_row(row: Row, source: catalog.Source) -> Write | None:
+    """One row held to the write check (:func:`~sentry.data_rules.written.read_stored`), compiled
+    in the envelope of the catalogue at *source*, the store's."""
     kind, agent, name, version, writer, rules, unclear = row
-    return read_stored(kind, agent, {"name": name, "version": version}, writer, rules, unclear)
+    return read_stored(kind, agent, {"name": name, "version": version}, writer, rules, unclear, source=source)
 
 
 def _row_hash(row: Row) -> str | None:
@@ -130,7 +131,7 @@ class PostgresRuleStore:
             with self._checks_lock:
                 if key in self._checks:
                     return copy.deepcopy(self._checks[key])
-        checked = _check_row(row)
+        checked = _check_row(row, self._rules_source)
         if key is not None:
             with self._checks_lock:
                 self._checks[key] = checked

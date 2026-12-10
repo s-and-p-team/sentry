@@ -486,3 +486,50 @@ def test_the_postgres_store_checks_each_row_once_per_content_and_stored_one_scop
     fresh = PostgresRuleStore(postgres_pool).composed()
     assert changed.rego == fresh.rego and changed.policy == fresh.policy
     assert changed.stored(AGENT, "a-bot").rules[0]["source_text"] == "Phone numbers stay inside."
+
+
+# --- a row is compiled in the store's own envelope (review round 9, finding 6) --------------
+
+
+def _envelope_of_its_own(tmp_path, **changes):
+    source = catalog.load_rules_source()
+    path = tmp_path / "rules_source.json"
+    path.write_text(json.dumps({**source, **changes}))
+    return path
+
+
+def test_read_stored_compiles_a_row_in_the_envelope_it_is_given(tmp_path):
+    """compiles_alone wrapped every row in the shipped catalogue's envelope, whatever the
+    store's rules_source. A row is compiled in the one given: here one no rule compiles in."""
+    from sentry.data_rules.written import compiles_alone, read_stored
+
+    broken = _envelope_of_its_own(tmp_path, rule_combining_mode="bogus")
+    args = (ORGANISATION, "", {"name": "p", "version": "1"}, "x", [rule()], [])
+    assert read_stored(*args) is not None
+    assert read_stored(*args, source=broken) is None
+    with pytest.raises(WriteRefused, match="rule_combining_mode"):
+        compiles_alone(read_stored(*args), source=broken)
+
+
+@pytest.mark.postgres
+def test_the_postgres_store_checks_a_row_in_its_own_rules_source(postgres_pool, tmp_path, monkeypatch):
+    from sentry.data_rules import written
+    from sentry.store.postgres import PostgresRuleStore
+
+    own = _envelope_of_its_own(tmp_path, policy_id="a-catalogue-of-its-own")
+    PostgresRuleStore(postgres_pool, rules_source=own).replace(write(rule()), scope_kind=ORGANISATION)
+
+    envelopes: list[str] = []
+    real = written.compile_composed
+
+    def spy(policy):
+        envelopes.append(policy["policy_id"])
+        return real(policy)
+
+    monkeypatch.setattr(written, "compile_composed", spy)
+    store = PostgresRuleStore(postgres_pool, rules_source=own)
+    assert store.stored(ORGANISATION) is not None
+    composed = store.composed()
+    assert composed.policy["policy_id"] == "a-catalogue-of-its-own"
+    # The row's own compile (stored, then composed reads it from the cache) and compose's.
+    assert envelopes == ["a-catalogue-of-its-own", "a-catalogue-of-its-own"]
