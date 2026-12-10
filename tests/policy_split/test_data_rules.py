@@ -396,3 +396,45 @@ def test_the_rule_validator_is_built_once_per_vocabulary():
     assert errors_of({**rule, "event_type": "leak"}, mine)
     assert dg_rules._rule_validator(mine)[0] is validator
     assert dg_rules._rule_validator(dataclasses.replace(VOCABULARY))[0] is not validator  # one per vocabulary
+
+
+# --- a rule refused for its quote takes its sentence with it (review of the aiac and dg PRs, B4) --
+
+MIXED = "Personal data and restricted data must not be sent to an untrusted external destination."
+
+
+def _mixed(text: str, **data) -> DataRule:
+    return DataRule(
+        text=text,
+        destination_categories=["external"],
+        destination_trust_level="UNTRUSTED_EXTERNAL",
+        outcome="block",
+        **data,
+    )
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "restricted data must not be sent to an untrusted external destination.",  # a part of it
+        "Restricted data must not be sent to an untrusted external place.",  # not verbatim at all
+    ],
+)
+def test_a_sentence_one_of_whose_rules_is_refused_for_its_quote_keeps_none_of_them(bad):
+    """The sentence's two rules: one quotes it whole, one does not, even when asked once more.
+    Neither is kept, and the sentence is reported once."""
+    policy = f"{MIXED} {EMAILS}"
+    whole = _mixed(MIXED, regulatory_tags=["PII"])
+    part = _mixed(bad, classification_levels=["RESTRICTED"])
+    with fake_llm(whole, part, emails(), quotes=[bad]):
+        found = split(policy, *FACTS)
+    assert [r["source_text"] for r in found.data_rules] == [EMAILS], "the other sentence is kept"
+    (reported,) = found.unclear
+    assert reported.text == MIXED and reported.reason.startswith("not quoted verbatim")
+
+
+def test_a_refused_rule_whose_sentence_cannot_be_told_is_reported_on_its_own():
+    with fake_llm(emails(), _mixed("Nothing alike here", regulatory_tags=["PII"]), quotes=["Nothing alike here"]):
+        found = split(EMAILS, *FACTS)
+    assert [r["source_text"] for r in found.data_rules] == [EMAILS]
+    assert [(u.text, u.reason.split(":")[0]) for u in found.unclear] == [("Nothing alike here", "not quoted verbatim")]

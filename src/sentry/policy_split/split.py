@@ -225,17 +225,43 @@ def quoted(found: Split, policy: str, *, settings: LLMSettings | None = None) ->
     return out
 
 
-def _quote_sentence(rule: DataRule, policy: str, settings: LLMSettings) -> str | None:
-    """A data rule's sentence, whole and verbatim; asked for once more when it is not."""
+def _quote_sentence(rule: DataRule, policy: str, settings: LLMSettings) -> tuple[str | None, list[str]]:
+    """A data rule's sentence, whole and verbatim; asked for once more when it is not. And the
+    texts the model gave for it (its own, then the retry's), to tell which sentence a rule
+    refused here came from (:func:`_attributed`)."""
     sentence = _full_sentence(rule.text, policy)
-    if sentence is None:
-        retry = _split_call(
-            build_requote_messages(policy, rule.model_dump(exclude={"text"}), rule.text, data_rule=True),
-            Quote,
-            settings=settings,
-        )
-        sentence = _full_sentence(retry.text, policy)
-    return sentence
+    if sentence is not None:
+        return sentence, [rule.text]
+    retry = _split_call(
+        build_requote_messages(policy, rule.model_dump(exclude={"text"}), rule.text, data_rule=True),
+        Quote,
+        settings=settings,
+    )
+    return _full_sentence(retry.text, policy), [rule.text, retry.text]
+
+
+_WORD = re.compile(r"\w+")
+
+
+def _attributed(texts: list[str], sentences: Collection[str], policy: str) -> list[str]:
+    """The sentences, of those quoted whole, that a refused data rule's texts come from: the ones
+    a verbatim text lies in or overlaps (a part of the sentence quoted); for a text that is not
+    verbatim, the ones it shares the most words with. Several, when it is a tie: each is dropped
+    rather than one kept by a guess. None, when no text shares a word with any."""
+    spans = {s: list(_verbatim_spans(s, policy)) for s in sentences}
+    found = [
+        s
+        for s, occurrences in spans.items()
+        for text in texts
+        for start, end in _verbatim_spans(text, policy)
+        if any(start < e and b < end for b, e in occurrences)
+    ]
+    if found:
+        return list(dict.fromkeys(found))
+    words = {w.lower() for text in texts for w in _WORD.findall(text)}
+    shared = {s: len(words & {w.lower() for w in _WORD.findall(s)}) for s in sentences}
+    most = max(shared.values(), default=0)
+    return [s for s, n in shared.items() if n == most] if most else []
 
 
 def _rules_of(drafts: list[DataRule], facts: tuple, policy_version: str) -> tuple[list[dict], list[str]]:
@@ -257,24 +283,44 @@ def written(
     """The split's data rules as dg's rule format, and the sentences reported instead.
 
     Each rule's sentence is quoted whole and verbatim (asked for once more when not; then refused).
-    The rules of one sentence are checked together (``errors_of``); when any fails, the model is
+    A refused rule takes the other rules of its sentence with it (the sentence its text lies in,
+    overlaps, or shares the most words with): that sentence is reported once, and none of its
+    rules is kept. A refused rule whose sentence cannot be told is reported on its own. The rules
+    of one sentence are checked together (``errors_of``); when any fails, the model is
     asked once more for that sentence's rules, given the errors; when they still fail, or the model
     answers that the sentence cannot be written, the sentence is reported with the reason and none
     of its rules is kept. ``settings``: the LLM's for the retries; none given, the ``LLM_*``
     environment's."""
     settings = _resolved(settings)
     by_sentence: dict[str, list[DataRule]] = {}
+    unquoted: list[tuple[DataRule, list[str]]] = []
     reported: list[Unclear] = []
     for draft in drafts:
-        sentence = _quote_sentence(draft, policy, settings)
+        sentence, texts = _quote_sentence(draft, policy, settings)
         if sentence is None:
+            unquoted.append((draft, texts))
+            continue
+        by_sentence.setdefault(sentence, []).append(draft.model_copy(update={"text": sentence}))
+
+    # A rule refused for its quote takes its sentence's other rules with it: never half a sentence.
+    dropped: dict[str, None] = {}
+    for draft, texts in unquoted:
+        sentences = _attributed(texts, by_sentence, policy)
+        if not sentences:
             reported.append(
                 Unclear(
                     text=draft.text, reason=f"{NOT_VERBATIM}: the rule's sentence is not copied whole from the policy"
                 )
             )
-            continue
-        by_sentence.setdefault(sentence, []).append(draft.model_copy(update={"text": sentence}))
+        dropped.update(dict.fromkeys(sentences))
+    for sentence in dropped:
+        del by_sentence[sentence]
+        reported.append(
+            Unclear(
+                text=sentence,
+                reason=f"{NOT_VERBATIM}: one of the sentence's rules does not copy it whole from the policy",
+            )
+        )
 
     rules: list[dict] = []
     for sentence, group in by_sentence.items():

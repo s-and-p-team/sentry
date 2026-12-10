@@ -293,7 +293,9 @@ mine = split(agent_text, own_operations, {"support-bot": agents["support-bot"]},
 ```
 
 - **Verbatim.** A role rule's text must be a verbatim clause of the policy, and a data
-  rule's a whole sentence. One that is not is asked for once more, then refused.
+  rule's a whole sentence. One that is not is asked for once more, then refused. A data rule
+  refused so takes the other rules of its sentence with it: the sentence is reported once in
+  `unclear`, and none of its rules is kept.
 - **A grant names what it allows.** An empty `operations` or `agents` means "every". A grant
   with both empty would open every operation through every agent, so `checked` refuses it
   (unmatched, `grant names no operation or agent: ...`). A restrict with both empty is kept:
