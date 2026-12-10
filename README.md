@@ -629,8 +629,11 @@ flow["flows"]["request"]   # data_items, data_sources, data_destinations, event_
   `accessing_user`, several are `accessing_users` with `accessing_user` their principal, and
   an empty list is nobody. dg's single-person flows are unchanged.
 - `sentry.data_rules.labels`: labels carried between hops (`Inherited`, `InheritedEdge`,
-  `tiers`), an optional input of `build_opa_input`. `sentry.label_lineage` holds the pure
-  nouns they rest on. Deriving the edges stays in dg: it reads dg's lineage tables.
+  `tiers`), an optional input of `build_opa_input`. Each inherited entity carries its
+  `category` from the entity table (`labels.category_of`, by its entity type), as a
+  detected one does, so a rule naming a category fires on an inherited label too (it never
+  did: dg's builder leaves the category out, the one way sentry's input differs from dg's
+  frozen one). `sentry.label_lineage` holds the pure nouns they rest on. Deriving the edges stays in dg: it reads dg's lineage tables.
 - `sentry.data_rules.trace.aggregate_trace_risk(records, ...)`: the trace roll-up. Its
   `triggered_rule_ids` are every record's fired rules. The fallback `0000` is among them
   when no rule fired in the trace (`["0000"]`, as for one interaction), and, once any rule

@@ -28,6 +28,7 @@ import pytest
 
 from sentry.classification import Verdict
 from sentry.data_rules import destinations, labels, opa_input
+from sentry.data_rules.labels import category_of
 from tests.data_rules._schemas import opa_input_validator as _opa_input_validator
 
 CLEAN = Verdict(
@@ -168,6 +169,7 @@ def test_on_adds_one_document_level_item_to_the_flow_the_labels_reached() -> Non
     assert item["list_of_entities"] == ["SSN", "DOB"]
     assert item["entities"][0] == {
         "entity_type": "SSN",
+        "category": "person.govID",
         "regulatory_tags": ["PII"],
         "classification_level": "RESTRICTED",
         "text": "123-45-6789",
@@ -283,6 +285,7 @@ def test_cross_on_adds_the_crossed_item_and_the_flow_states_how_surely() -> None
         "entities": [
             {
                 "entity_type": "SSN",
+                "category": "person.govID",
                 "regulatory_tags": ["PII"],
                 "classification_level": "RESTRICTED",
                 "text": "123-45-6789",
@@ -291,6 +294,7 @@ def test_cross_on_adds_the_crossed_item_and_the_flow_states_how_surely() -> None
             },
             {
                 "entity_type": "MRN",
+                "category": category_of("MRN"),
                 "regulatory_tags": ["PII"],
                 "classification_level": "RESTRICTED",
                 "text": "MRN-4471",
@@ -435,3 +439,66 @@ def test_with_the_cross_switch_tier_1_leaves_out_every_crossed_edge() -> None:
     zero, one, two = labels.tiers(full)
     assert zero is None and two is full
     assert one.by_leg == {"request": [INSIDE], "response": []} and one.cross
+
+
+# --- review round 11, finding 9: an inherited entity carries its category ------------------
+
+
+def test_an_inherited_entity_carries_its_category_as_a_detected_one_does() -> None:
+    phone = _edge(entity_type="PHONE", regulatory_tags=("PII",), matched_text="+1 555 0100", matched_start=0)
+    item = labels.data_item([phone, _edge(entity_type="NOT_IN_THE_TABLE")])
+    assert [e["category"] for e in item["entities"]] == ["person.contact", ""]
+    assert category_of("PHONE") == "person.contact" and category_of("SSN") == "person.govID"
+
+
+def _category_rule_policy():
+    from sentry.data_rules import written
+
+    body = {
+        "policy": {"name": "Security policy", "version": "v1"},
+        "scope": {"kind": "organisation"},
+        "writer": "test",
+        "rules": [
+            {
+                "rule_id": "R1",
+                "source_text": "Contact details never leave for a partner.",
+                "data_items": [{"entities": [{"category": "person.contact"}]}],
+                "rule_decision": {"enforcement_type": "block"},
+            }
+        ],
+        "unclear": [],
+    }
+    return written.compose_policy(written.check_write(body, scope_kind="organisation"), [])
+
+
+def _inherited_phone_input():
+    phone = _edge(
+        entity_type="PHONE", regulatory_tags=("PII",), sensitivity_level="CONFIDENTIAL", matched_text="+1 555 0100"
+    )
+    evidence = _evidence(labels.Inherited(mode="on", by_leg={"request": [phone]}))
+    return json.loads(_artefacts(evidence)[0])
+
+
+def test_the_flow_hands_opa_an_inherited_phone_numbers_category() -> None:
+    built = _inherited_phone_input()
+    (_, inherited) = built["flows"]["request"]["data_items"]
+    assert {"entity_type": "PHONE", "category": "person.contact"}.items() <= inherited["entities"][0].items()
+    assert "org/R1" in _category_rule_policy().rego
+
+
+@pytest.mark.opa
+def test_a_category_rule_fires_on_an_inherited_phone_number(opa_url) -> None:
+    """A FAIL-OPEN closed: an inherited entity had no category, so a written rule naming
+    one (``entities: [{category: person.contact}]``) never fired on an inherited label."""
+    from tests.data_rules._opa import Opa
+
+    client = Opa(opa_url)
+    try:
+        assert client.put_policy(_category_rule_policy().rego).status_code == 200
+        decision = client.decide(_inherited_phone_input())
+        assert decision.triggered_rules == ["org/R1"] and decision.enforcement_type == "block"
+        clean = json.loads(_artefacts(_evidence(None))[0])
+        assert client.decide(clean).triggered_rules == ["0000"]
+    finally:
+        client.delete_policy()
+        client.close()

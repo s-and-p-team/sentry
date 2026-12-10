@@ -18,10 +18,26 @@ switches and the edges (dg reads them from its database); nothing here does.
 from __future__ import annotations
 
 import dataclasses
+import functools
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from sentry import vocabulary
 from sentry.label_lineage.summary import highest
+
+
+@functools.cache
+def _categories() -> dict[str, str]:
+    """Each entity type (the entity table's ``TAG``, what a finding's ``entity_type`` is) to
+    its category, from the vocabulary's one parse of the table (a tag listed twice: its last
+    row, as :func:`sentry.classification.config.load_entity_metadata` reads it). Read only."""
+    return {record["tag"]: record["category"] for record in vocabulary.entity_records()}
+
+
+def category_of(entity_type: str) -> str:
+    """The category of *entity_type* in the entity table, as a detected finding carries it
+    (``""`` for a type the table does not name, as the classifier gives one)."""
+    return _categories().get(entity_type, "")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -127,6 +143,9 @@ def data_item(edges: Sequence[InheritedEdge]) -> dict[str, Any] | None:
     matched span an ``entities[]`` entry. One item per flow, not per unit, so a
     rule keyed on a level sees the grain it was written against (a DOB's own
     INTERNAL must not fire an internal-level rule the document never did).
+    Each entity carries its ``category`` from the entity table (:func:`category_of`),
+    as a detected one does, so a rule naming a category (``entities: [{category:
+    person.contact}]``) fires on an inherited phone number as on a detected one.
     ``None`` when nothing is forwarded."""
     if not edges:
         return None
@@ -134,6 +153,7 @@ def data_item(edges: Sequence[InheritedEdge]) -> dict[str, Any] | None:
     for e in edges:
         entity: dict[str, Any] = {
             "entity_type": e.entity_type,
+            "category": category_of(e.entity_type),
             "regulatory_tags": list(e.regulatory_tags),
             "classification_level": e.sensitivity_level,
         }
