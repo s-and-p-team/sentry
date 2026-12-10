@@ -398,7 +398,7 @@ from sentry.util.secrets import secret_from_env
 
 roles = KeycloakRealmRoles("https://keycloak.example", "my-realm", "sentry-reader",
                            secret_from_env("KEYCLOAK_CLIENT_SECRET"))
-roles.role_names()     # sorted, Keycloak's built-ins left out
+roles.role_names()     # sorted, Keycloak's built-ins left out (default-roles-<realm, lowercased>, ...)
 ```
 
 The adapter uses `client_credentials`: its client's service account needs `view-realm` of
