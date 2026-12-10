@@ -544,18 +544,33 @@ def check_stored(
         )
         return StoredRead(None, ids)
 
+    # Each rule's write check, made once (the Write of it alone, or what the check raised):
+    # the fallback below holds the same rules to the same check, and reuses it.
+    checked: dict[int, Write | Exception] = {}
+
+    def check(index: int, rule: Any) -> Write:
+        if index not in checked:
+            try:
+                checked[index] = check_write({**body, "rules": [rule]}, scope_kind=scope_kind, agent_name=agent_name)
+            except Exception as exc:  # noqa: BLE001 - raised again, as the check raised it
+                checked[index] = exc
+        result = checked[index]
+        if isinstance(result, Exception):
+            raise result
+        return result
+
     def each(alone: Any) -> tuple[list[dict[str, Any]], list[Any], bool]:
         """The rules kept, the ids skipped, and whether every skip is settled, with each
         rule held to the write check and then to *alone*."""
         kept: list[dict[str, Any]] = []
         skipped: list[Any] = []
         settled = True
-        for rule in rules:
+        for index, rule in enumerate(rules):
             rule_id = rule.get("rule_id") if isinstance(rule, dict) else None
             try:
                 if any(k["rule_id"] == rule_id for k in kept):
                     raise WriteRefused([f"rule_id given twice: {rule_id}"])
-                one = check_write({**body, "rules": [rule]}, scope_kind=scope_kind, agent_name=agent_name)
+                one = check(index, rule)
                 alone(one)
             except Exception as exc:  # noqa: BLE001
                 skipped.append(rule_id)

@@ -687,3 +687,35 @@ def test_rules_that_compile_alone_but_not_together_keep_none(monkeypatch):
     assert read.write is None and read.skipped == ("A", "B") and read.settled
     agent = written.check_stored(written.AGENT, "bot", {"name": "p", "version": "1"}, "w", rules, [])
     assert agent.write.rules == [] and agent.skipped == ("A", "B")
+
+
+# --- the fallback reuses each rule's write check (review round 13, finding 9) -----------------
+
+
+def test_the_compile_fallback_reuses_each_rules_write_check(monkeypatch):
+    """check_stored's compile fallback ran check_write again for every rule. Each rule is
+    checked once; the fallback reuses the first pass's checked rules, and the read is the
+    same: the rule that does not compile skipped, the one the check refuses skipped, a rule
+    id given twice kept the first time."""
+    rules = [
+        _rule("GOOD"),
+        _rule("NOPE"),
+        _rule("ALLOW", rule_decision={"enforcement_type": "allow"}),  # the write check refuses it
+        _rule("GOOD", text="Never post phone numbers."),  # given twice
+        _rule("LATER", text="Never post phone numbers."),
+    ]
+    _counted_compiles(monkeypatch, refuse={"org/NOPE"})
+    real = written.check_write
+    checked: list[list] = []
+
+    def spy(body, **kw):
+        checked.append([r.get("rule_id") for r in body["rules"]] if isinstance(body.get("rules"), list) else None)
+        return real(body, **kw)
+
+    monkeypatch.setattr(written, "check_write", spy)
+    read = written.check_stored(*_STORED, rules, [])
+    assert [r["rule_id"] for r in read.write.rules] == ["GOOD", "LATER"]
+    assert read.write.rules[0]["source_text"] == rules[0]["source_text"]
+    assert read.skipped == ("NOPE", "ALLOW", "GOOD") and read.settled
+    per_rule = [ids for ids in checked if ids is not None and len(ids) == 1]
+    assert sorted(map(tuple, per_rule)) == sorted([("GOOD",), ("NOPE",), ("ALLOW",), ("LATER",)])
