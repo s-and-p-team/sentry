@@ -173,3 +173,24 @@ def test_rank_map_tolerates_an_order_that_is_not_hashable(order, ranks):
     from sentry import severity
 
     assert severity.rank_map(order) == ranks
+
+
+# --- review round 11, finding 10: UNKNOWN_RISK_LEVEL's comment states only the fail-closed rank
+
+
+def test_the_unknown_risk_levels_comment_describes_only_its_fail_closed_rank():
+    import inspect
+
+    from sentry import severity
+
+    lines = inspect.getsource(severity).splitlines()
+    at = next(i for i, line in enumerate(lines) if line.startswith("UNKNOWN_RISK_LEVEL ="))
+    start = at
+    while lines[start - 1].startswith("#:"):
+        start -= 1
+    comment = " ".join(line[2:].strip() for line in lines[start:at])
+    # It said the level ranks "least severe, below none", the opposite of what it does.
+    assert "least severe" not in comment and "below ``none``" not in comment
+    assert "UNKNOWN_RISK_LEVEL_RANK" in comment and "critical" in comment
+    assert severity.risk_level_rank(severity.UNKNOWN_RISK_LEVEL) == severity.UNKNOWN_RISK_LEVEL_RANK
+    assert severity.risk_level_rank(severity.UNKNOWN_RISK_LEVEL) < severity.risk_level_rank("high")

@@ -77,8 +77,9 @@ UNKNOWN_RISK_LEVEL_RANK: float = 0.5
 
 #: The literal risk level a decision may state for a level it does not know.
 #: :data:`RISK_LEVEL_ORDER` lists it last (the schema's name, and the catalogue's sort), but a
-#: decision ranks it fail closed, :data:`UNKNOWN_RISK_LEVEL_RANK`, as it ranks an unrecognised
-#: level: least severe, below ``none``, an unknown level let a ``none`` win.
+#: decision ranks it fail closed, as it ranks an unrecognised level:
+#: :data:`UNKNOWN_RISK_LEVEL_RANK`, as severe as ``critical`` (after it only on a tie), so
+#: no known level beats it.
 UNKNOWN_RISK_LEVEL = "unknown"
 
 #: Each risk level's rank as a decision ranks it (lower is more severe): :data:`RISK_LEVEL_RANK`
