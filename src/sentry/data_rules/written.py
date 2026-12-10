@@ -419,9 +419,13 @@ def check_stored(
       (stored before the check, or by another writer of the table) is skipped, the others
       are kept and enforced (a rule id given twice is kept the first time). The skip is
       logged at error, naming the scope and the rule ids only. A write whose every rule
-      fails gives its scope no rules (a :class:`Write` with none), logged at error too;
+      fails is, for the organisation, ``None``: absent, so the shipped catalogue applies,
+      as before the organisation wrote (fail closed: no rules at all would enforce less);
+      for an agent, a :class:`Write` with no rules (the organisation's still apply). Both
+      are logged at error;
     - a write that fails without its rules (its policy, writer, scope or unclear sentences,
-      or rules that are not a list) is ``None``, logged at error.
+      or rules that are not a list) is ``None``, absent (for the organisation, the shipped
+      catalogue applies), logged at error.
 
     A rule skipped is never enforced, and never blocks another scope's replace:
     :func:`check_write` holds a rule to the subset of fields from text, not to the whole
@@ -490,10 +494,21 @@ def check_stored(
             _ids(skipped),
             _ids(r["rule_id"] for r in kept),
         )
+    elif scope_kind == ORGANISATION:
+        # Fail closed: an organisation write with no rule left counts as absent, so the
+        # shipped catalogue applies, as before the organisation wrote. No rules at all would
+        # enforce less than that.
+        log.error(
+            "written rules: stored write of scope %r agent %r: every rule (rule ids %s) fails the write check; "
+            "ignored, the shipped catalogue applies",
+            *where,
+            _ids(skipped),
+        )
+        return StoredRead(None, tuple(skipped))
     else:
         log.error(
             "written rules: stored write of scope %r agent %r: every rule (rule ids %s) fails the write check; "
-            "the scope has no rules",
+            "the agent has no rules of its own",
             *where,
             _ids(skipped),
         )

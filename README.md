@@ -688,9 +688,10 @@ catalogue = CachedCatalogue(dests, ttl=5, internal_patterns=["*.svc.cluster.loca
   kept whole. Otherwise each rule is checked and compiled alone: a rule that fails (stored
   before the check, or by another writer of the table) is skipped, the row's other rules
   are kept and enforced, and the skip is logged at error naming the scope and rule ids
-  only. A row whose every rule fails gives its scope no rules (for the organisation, not
-  the shipped catalogue's either), logged at error; a row that fails without its rules
-  (its policy, writer or unclear sentences) is skipped whole, logged at error. A rule
+  only. A row whose every rule fails, or that fails without its rules (its policy,
+  writer or unclear sentences), fails closed: the organisation's counts as absent, so the
+  shipped catalogue applies as before the organisation wrote; an agent's gives that agent
+  no rules of its own (the organisation's still apply). Each is logged at error. A rule
   skipped is never enforced and never blocks another scope's `replace()`. It checks each row
   once per content and envelope: a row that passed is kept in the store by the SHA-256 of
   the row and of its `rules_source`'s envelope, so a row unchanged since it was read, in an
@@ -1173,7 +1174,8 @@ slice issues it names hold the detail.
   rule of a `written_rules` row that `check_write` refuses, or that does not compile on its
   own (an `unless` or a list entry of the wrong type, which the schema refuses), stays in
   the table, unenforced, until its scope is written again; the row's other rules are
-  enforced. Each rule is compiled alone when read, so a bad one never refuses another
+  enforced. An organisation row with no rule left counts as absent: the shipped catalogue
+  applies. Each rule is compiled alone when read, so a bad one never refuses another
   scope's write. Every read of such a row logs the skip at error.
 - **A failed COMMIT's or publish's re-publish is best effort.** It takes the advisory lock again, reads
   what is stored then (a writer that committed in between included) and publishes that;

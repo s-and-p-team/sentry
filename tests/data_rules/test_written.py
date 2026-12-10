@@ -565,14 +565,31 @@ def test_a_mixed_stored_write_skips_only_its_failing_rules(caplog):
     assert written.read_stored(*_STORED, rules, []) == read.write
 
 
-def test_a_stored_write_whose_every_rule_fails_gives_its_scope_no_rules(caplog):
+def test_an_organisation_write_whose_every_rule_fails_counts_as_absent(caplog):
+    """Review round 10, correction: an organisation write with every rule failing became a write
+    with no rules, so the shipped catalogue stopped applying too, less strict than before. It
+    counts as absent: the shipped catalogue applies, logged at error."""
     allow = _rule("ALLOW", rule_decision={"enforcement_type": "allow"})
     with caplog.at_level("WARNING", logger="sentry.data_rules.written"):
         read = written.check_stored(*_STORED, [allow], [])
-    assert read.write is not None and read.write.rules == [] and read.skipped == ("ALLOW",)
-    assert written.compose(read.write, [])["rules"] == []
+    assert read.write is None and read.skipped == ("ALLOW",) and not read.complete
+    assert written.compose(read.write, [])["rules"] == catalog.load_rules_source()["rules"]
     (record,) = caplog.records
-    assert record.levelname == "ERROR" and "every rule" in record.getMessage() and "'ALLOW'" in record.getMessage()
+    message = record.getMessage()
+    assert record.levelname == "ERROR" and "every rule" in message and "'ALLOW'" in message
+    assert "shipped catalogue applies" in message
+
+
+def test_an_agent_write_whose_every_rule_fails_gives_the_agent_no_rules(caplog):
+    allow = _rule("ALLOW", rule_decision={"enforcement_type": "allow"})
+    with caplog.at_level("WARNING", logger="sentry.data_rules.written"):
+        read = written.check_stored(written.AGENT, "bot", {"name": "p", "version": "1"}, "w", [allow], [])
+    assert read.write is not None and read.write.agent_name == "bot" and read.write.rules == []
+    assert read.skipped == ("ALLOW",)
+    org = written.check_write(_write(_rule()), scope_kind="organisation")
+    assert [r["rule_id"] for r in written.compose(org, [read.write])["rules"]] == ["org/R1"]
+    (record,) = caplog.records
+    assert record.levelname == "ERROR" and "'bot'" in record.getMessage()
 
 
 def test_a_stored_write_that_fails_without_its_rules_is_ignored(caplog):
