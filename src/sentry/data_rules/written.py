@@ -340,6 +340,7 @@ def read_stored(
     unclear: Any,
     *,
     source: catalog.Source = None,
+    catalogue: dict[str, Any] | None = None,
 ) -> Write | None:
     """One stored write as a store reads it, held to :func:`check_write` (and so to
     :func:`check_scope`) as if it were written today, and compiled on its own against the
@@ -350,7 +351,16 @@ def read_stored(
     with a warning naming its scope and rule ids only. A row skipped is never enforced,
     and never blocks another scope's replace: :func:`check_write` holds a rule to the
     subset of fields from text, not to the whole schema (an ``unless`` or a list entry of
-    the wrong type passes it), and such a row would fail the whole policy's compile."""
+    the wrong type passes it), and such a row would fail the whole policy's compile.
+
+    *catalogue* is the catalogue already loaded from *source*, when the caller has it (a
+    store that keys its cache on the envelope checks against the very one it keyed on).
+    The catalogue is read before the row is checked, outside the refusal: a catalogue that
+    cannot be read now (:class:`~sentry.data_rules.catalog.CatalogUnavailable`, an
+    ``OSError``, a file caught mid-rewrite) is raised, never taken as the row's refusal, so
+    a transient failure fails the read loudly rather than dropping the row's rules."""
+    if catalogue is None:
+        catalogue = catalog.load_rules_source(source)
     if scope_kind == ORGANISATION:
         scope: Any = {"kind": ORGANISATION}
     else:
@@ -358,7 +368,7 @@ def read_stored(
     body = {"policy": policy, "scope": scope, "writer": writer, "rules": rules, "unclear": unclear}
     try:
         stored = check_write(body, scope_kind=scope_kind, agent_name=agent_name)
-        compiles_alone(stored, source=source)
+        _compile_alone(stored, catalogue)
         return stored
     except Exception:
         # WriteRefused, or anything else a malformed row raises on its way through the
@@ -378,7 +388,11 @@ def compiles_alone(write: Write, *, source: catalog.Source = None) -> None:
     the envelope of the catalogue at *source* (the shipped one by default; a store passes its
     ``rules_source``, so the row is compiled in the envelope :func:`compose` uses), pass the
     rule schema and compile."""
-    catalogue = catalog.load_rules_source(source)
+    _compile_alone(write, catalog.load_rules_source(source))
+
+
+def _compile_alone(write: Write, catalogue: dict[str, Any]) -> None:
+    """:func:`compiles_alone` in the envelope of *catalogue*, already loaded."""
     policy = {key: None if key == "rules" else copy.deepcopy(value) for key, value in catalogue.items()}
     policy["rules"] = write.keyed_rules()
     compile_composed(policy)

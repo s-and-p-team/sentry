@@ -17,8 +17,12 @@ first error is raised. After a clear refusal (OPA answered 4xx) nothing is put b
 
 Each stored row is held to the write check when read
 (:func:`~sentry.data_rules.written.read_stored`: the write check, and a compile of the row
-on its own), once per row content: the store keeps each row's result by the SHA-256 of the
-row, so a row unchanged since the last read is not checked again. ``stored()`` reads, and
+on its own), once per row content and envelope: the store keeps each row's write, when it
+passed, by the SHA-256 of the row and of the envelope of its ``rules_source`` (the one the
+row is compiled in), so a row unchanged since the last read, in an unchanged envelope, is
+not checked again. A refusal is never kept: the row is checked again on the next read. A
+``rules_source`` that cannot be read (:class:`~sentry.data_rules.catalog.CatalogUnavailable`,
+say) fails the read: it is raised, never taken as a row's refusal. ``stored()`` reads, and
 checks, the one scope it returns.
 """
 
@@ -74,11 +78,21 @@ _UPSERT_SQL = (
 Row = tuple[Any, ...]  # scope_kind, agent_name, policy_name, policy_version, writer, rules, unclear
 
 
-def _check_row(row: Row, source: catalog.Source) -> Write | None:
+def _check_row(row: Row, source: catalog.Source, catalogue: dict[str, Any]) -> Write | None:
     """One row held to the write check (:func:`~sentry.data_rules.written.read_stored`), compiled
-    in the envelope of the catalogue at *source*, the store's."""
+    in the envelope of *catalogue*, the one loaded from *source*, the store's."""
     kind, agent, name, version, writer, rules, unclear = row
-    return read_stored(kind, agent, {"name": name, "version": version}, writer, rules, unclear, source=source)
+    return read_stored(
+        kind, agent, {"name": name, "version": version}, writer, rules, unclear, source=source, catalogue=catalogue
+    )
+
+
+def _envelope_hash(catalogue: dict[str, Any]) -> str:
+    """The SHA-256 of *catalogue*'s envelope (every field but its rules, compact JSON, keys
+    sorted): what a row is compiled in alone."""
+    envelope = {key: value for key, value in catalogue.items() if key != "rules"}
+    text = json.dumps(envelope, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=repr)
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def _row_hash(row: Row) -> str | None:
@@ -115,33 +129,56 @@ class PostgresRuleStore:
     def __init__(self, pool: psycopg_pool.ConnectionPool, *, rules_source: catalog.Source = None) -> None:
         self._pool = pool
         self._rules_source = rules_source
-        # Each row's write check (read_stored's result, a refusal included) by the row's
-        # content hash; pruned to the rows stored at each full read.
-        self._checks: dict[str, Write | None] = {}
+        # Each row's write, when it passed the write check (a refusal is never kept), by the
+        # hash of its envelope and of the row's content; pruned to the rows stored at each
+        # full read.
+        self._checks: dict[str, Write] = {}
         self._checks_lock = threading.Lock()
+        # The catalogue last loaded from rules_source and its envelope's hash.
+        self._envelope: tuple[dict[str, Any], str] | None = None
 
-    def _check(self, row: Row, seen: set[str] | None = None) -> Write | None:
-        """:func:`_check_row` of *row*, once per row content: a row unchanged since it was
-        checked is not checked again. A copy is returned, so no caller changes the one kept.
-        The row's hash is added to *seen*."""
-        key = _row_hash(row)
-        if key is not None and seen is not None:
-            seen.add(key)
-        if key is not None:
-            with self._checks_lock:
-                if key in self._checks:
-                    return copy.deepcopy(self._checks[key])
-        checked = _check_row(row, self._rules_source)
-        if key is not None:
-            with self._checks_lock:
-                self._checks[key] = checked
-        return copy.deepcopy(checked)
+    def _catalogue(self) -> tuple[dict[str, Any], str]:
+        """The catalogue at ``rules_source`` and its envelope's hash, hashed again only when
+        the catalogue loaded is another one. A catalogue that cannot be read now
+        (:class:`~sentry.data_rules.catalog.CatalogUnavailable`, an ``OSError``, a file
+        caught mid-rewrite) is raised: the read fails, never a row is refused for it."""
+        catalogue = catalog.load_rules_source(self._rules_source)
+        known = self._envelope
+        if known is None or known[0] is not catalogue:
+            known = self._envelope = (catalogue, _envelope_hash(catalogue))
+        return known
+
+    def _checker(self, seen: set[str] | None = None) -> Callable[[Row], Write | None]:
+        """:func:`_check_row` of each row, once per row content and envelope: a row unchanged
+        since it passed, in the same envelope, is not checked again; a refused row is
+        checked on every read. A copy is returned, so no caller changes the one kept. Each
+        row's key is added to *seen*."""
+        catalogue, envelope = self._catalogue()
+
+        def check(row: Row) -> Write | None:
+            content = _row_hash(row)
+            key = None if content is None else f"{envelope}:{content}"
+            if key is not None:
+                if seen is not None:
+                    seen.add(key)
+                with self._checks_lock:
+                    kept = self._checks.get(key)
+                if kept is not None:
+                    return copy.deepcopy(kept)
+            checked = _check_row(row, self._rules_source, catalogue)
+            if key is not None and checked is not None:
+                with self._checks_lock:
+                    self._checks[key] = checked
+            return copy.deepcopy(checked)
+
+        return check
 
     def _load(self, conn: psycopg.Connection[Any]) -> tuple[Write | None, list[Write]]:
-        """Every stored write, each held to the write check when read (:meth:`_check`)."""
+        """Every stored write, each held to the write check when read (:meth:`_checker`)."""
         seen: set[str] = set()
-        writes = _writes(conn.execute(_SELECT_SQL).fetchall(), lambda row: self._check(row, seen))
-        with self._checks_lock:  # only the rows stored now are kept
+        check = self._checker(seen)
+        writes = _writes(conn.execute(_SELECT_SQL).fetchall(), check)
+        with self._checks_lock:  # only the rows stored now, in this envelope, are kept
             self._checks = {key: w for key, w in self._checks.items() if key in seen}
         return writes
 
@@ -164,7 +201,7 @@ class PostgresRuleStore:
             return None  # no agent is named so
         with self._pool.connection() as conn, conn.transaction():
             rows = conn.execute(sql, params).fetchall()
-        return stored_write(*_writes(rows, self._check), scope_kind, agent_name)
+        return stored_write(*_writes(rows, self._checker()), scope_kind, agent_name)
 
     def replace(
         self,

@@ -533,3 +533,74 @@ def test_the_postgres_store_checks_a_row_in_its_own_rules_source(postgres_pool, 
     assert composed.policy["policy_id"] == "a-catalogue-of-its-own"
     # The row's own compile (stored, then composed reads it from the cache) and compose's.
     assert envelopes == ["a-catalogue-of-its-own", "a-catalogue-of-its-own"]
+
+
+# --- a refusal is never kept, the key holds the envelope (review round 10, finding 1) -------
+
+
+def test_read_stored_raises_when_its_catalogue_cannot_be_read(tmp_path):
+    """read_stored took a catalogue it could not read (CatalogUnavailable: transient) as the
+    row's refusal, and the store kept that refusal: the row's rules were dropped for every
+    later read. A catalogue that cannot be read is raised, never a refusal."""
+    from sentry.data_rules.written import read_stored
+
+    with pytest.raises(catalog.CatalogUnavailable):
+        read_stored(ORGANISATION, "", {"name": "p", "version": "1"}, "x", [rule()], [], source=tmp_path / "gone.json")
+
+
+@pytest.mark.postgres
+def test_a_catalogue_missing_for_a_while_drops_no_rules(postgres_pool, tmp_path):
+    from sentry.store.postgres import PostgresRuleStore
+
+    own = _envelope_of_its_own(tmp_path, policy_id="own")
+    store = PostgresRuleStore(postgres_pool, rules_source=own)
+    store.replace(write(rule()), scope_kind=ORGANISATION)
+    text = own.read_text()
+
+    fresh = PostgresRuleStore(postgres_pool, rules_source=own)
+    own.unlink()
+    catalog.reload()
+    with pytest.raises(catalog.CatalogUnavailable):
+        fresh.composed()
+    with pytest.raises(catalog.CatalogUnavailable):
+        fresh.stored(ORGANISATION)
+
+    own.write_text(text)
+    catalog.reload()
+    composed = fresh.composed()
+    assert composed.organisation is not None and [r["rule_id"] for r in composed.organisation.rules] == ["R1"]
+    assert fresh.stored(ORGANISATION) is not None
+
+
+@pytest.mark.postgres
+def test_a_row_is_checked_again_when_the_envelope_changes(postgres_pool, tmp_path, monkeypatch):
+    from sentry.store.postgres import PostgresRuleStore
+    from sentry.store.postgres import rules as rules_module
+
+    own = _envelope_of_its_own(tmp_path, policy_id="first")
+    store = PostgresRuleStore(postgres_pool, rules_source=own)
+    store.replace(write(rule()), scope_kind=ORGANISATION)
+
+    checked: list[str] = []
+    real = rules_module.read_stored
+
+    def spy(*args, **kwargs):
+        checked.append(kwargs["catalogue"]["policy_id"])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(rules_module, "read_stored", spy)
+    store.composed()
+    store.composed()
+    assert checked == ["first"]  # unchanged row, unchanged envelope: checked once
+
+    own.write_text(json.dumps({**json.loads(own.read_text()), "policy_id": "second, and longer"}))
+    catalog.reload()
+    assert store.composed().policy["policy_id"] == "second, and longer"
+    assert checked == ["first", "second, and longer"]
+
+    # In an envelope no rule compiles in, the row is refused, and the refusal is not kept.
+    own.write_text(json.dumps({**json.loads(own.read_text()), "rule_combining_mode": "bogus"}))
+    catalog.reload()
+    assert store.stored(ORGANISATION) is None
+    assert store.stored(ORGANISATION) is None
+    assert checked[2:] == ["second, and longer", "second, and longer"]

@@ -674,9 +674,13 @@ catalogue = CachedCatalogue(dests, ttl=5, internal_patterns=["*.svc.cluster.loca
   source=)`, `compiles_alone(write, source=)`): a row
   that fails either (stored before the check, or by another writer of the table) is skipped with a warning naming its scope and rule ids,
   so it is never enforced and never blocks another scope's `replace()`. It checks each row
-  once per content: the result is kept in the store by the SHA-256 of the row, so a row
-  unchanged since it was read is not checked again (a refused row is warned of once), and
-  `stored()` reads and checks only the scope it returns.
+  once per content and envelope: a row that passed is kept in the store by the SHA-256 of
+  the row and of its `rules_source`'s envelope, so a row unchanged since it was read, in an
+  unchanged envelope, is not checked again; a refusal is never kept, so a refused row is
+  checked (and logged) on every read. A `rules_source` that cannot be read
+  (`CatalogUnavailable`, say) fails the read: `composed()` and `stored()` raise it, never
+  a policy that is missing the row's rules. `stored()` reads and checks only the scope it
+  returns.
 - **Store, then publish.** `write_and_publish` passes OPA's `PUT` as `before_commit`: if the
   `PUT` fails, `PublishFailed` is raised and nothing is stored. When OPA refused the policy
   (a 4xx, `PublishFailed.refused`; `OpaPolicyRefused` from the client) it serves what it
