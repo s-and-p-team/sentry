@@ -20,7 +20,7 @@ pytestmark = pytest.mark.opa
 
 def decided(probe, policy, opa_client):
     facts = _probes.call(probe)
-    common = {**facts, "policy": policy, "catalogue": _probes.CATALOGUE, "opa": opa_client}
+    common = {**facts, "catalogue": _probes.CATALOGUE, "opa": opa_client}
     if _probes.is_labelled_document(probe):
         return decide_classified(_probes.verdict_of(probe), **common)
     arguments, detector = _probes.arguments_and_detector(probe)
@@ -80,7 +80,6 @@ def _decide_38(opa, people, *, roles=None):
         host="api.github.com",
         agent=_probes.NO_AGENT,
         people=people,
-        policy=policy,
         catalogue=_probes.CATALOGUE,
         detector=detector,
         opa=opa.client,
@@ -145,7 +144,6 @@ def test_with_no_policy_in_opa_the_call_is_undecided(opa):
         host="api.github.com",
         agent=_probes.NO_AGENT,
         people=[],
-        policy=_probes.composed(scenario),
         catalogue=_probes.CATALOGUE,
         detector=detector,
         opa=opa.client,
@@ -171,7 +169,6 @@ def test_an_ssn_to_an_empty_or_unparseable_host_is_blocked(opa, host):
         host=host,
         agent=_probes.NO_AGENT,
         people=[],
-        policy=policy,
         catalogue=_probes.CATALOGUE,
         detector=_probes.Findings([(at, at + len("123-45-6789"), "SSN")]),
         opa=opa.client,

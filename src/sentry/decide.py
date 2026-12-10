@@ -53,7 +53,8 @@ import dataclasses
 import hashlib
 import logging
 import uuid
-from typing import Any, Protocol
+import warnings
+from typing import Any, Final, Protocol
 
 from sentry import carries as _carries
 from sentry.audit import AuditSender, serialise_arguments, utf8
@@ -92,6 +93,25 @@ UNDECIDED = "undecided"
 #: 512-token windows for the model; a prefix classified and allowed would let the rest go
 #: unread.
 MAX_CLASSIFIABLE_TEXT = 1 << 20
+
+#: The *policy* parameter's default: not given. :func:`decide` and :func:`decide_classified`
+#: no longer read a policy (the fired rules' sentences are OPA's answer's alone); one given,
+#: ``None`` included, is warned of (:data:`POLICY_DEPRECATED`).
+_NOT_GIVEN: Final[Any] = object()
+
+#: The :class:`DeprecationWarning` a *policy* given to :func:`decide` or
+#: :func:`decide_classified` raises. The parameter will be removed in a later release; a
+#: caller drops the argument, and nothing else changes (it is not read).
+POLICY_DEPRECATED = (
+    "decide(policy=...) is deprecated and not read: the fired rules' sentences are OPA's answer's "
+    "alone; drop the argument, it will be removed in a later release"
+)
+
+
+def _warn_policy(policy: Any) -> None:
+    if policy is not _NOT_GIVEN:
+        warnings.warn(POLICY_DEPRECATED, DeprecationWarning, stacklevel=3)
+
 
 # The anchor facts of an outbound MCP tool call, as the sidecar's request span states them.
 _URL_SCHEME = "https"
@@ -419,7 +439,7 @@ def decide_classified(
     people: People | None,
     catalogue: destinations.Catalogue | _CatalogueSource,
     opa: OpaClient,
-    policy: ComposedPolicy | None = None,
+    policy: ComposedPolicy | None = _NOT_GIVEN,
     interaction_id: str | None = None,
     audit: AuditSender | None = None,
     tool: str | None = None,
@@ -430,7 +450,9 @@ def decide_classified(
     """:func:`decide` for arguments already classified: *verdict* is their
     :class:`~sentry.classification.Verdict`. *arguments* are only for the audit span;
     *arguments_text* is ``sentry.audit.arguments_json(arguments)`` when the caller holds
-    it (:func:`decide` does), so the span does not serialise them again."""
+    it (:func:`decide` does), so the span does not serialise them again. *policy* is
+    deprecated and not read, as :func:`decide`'s."""
+    _warn_policy(policy)
     return _classified(
         verdict,
         host=_peer_host(host),
@@ -493,7 +515,7 @@ def decide(
     catalogue: destinations.Catalogue | _CatalogueSource,
     detector: Detector | None,
     opa: OpaClient,
-    policy: ComposedPolicy | None = None,
+    policy: ComposedPolicy | None = _NOT_GIVEN,
     interaction_id: str | None = None,
     audit: AuditSender | None = None,
     tool: str | None = None,
@@ -512,9 +534,10 @@ def decide(
       or a ``{"username", "roles"}`` mapping; empty or ``None`` for nobody. Every person
       is in the flow: an exception for roles of a restrictive rule is met when each holds
       one of them, of a permissive rule when any one does.
-    - *policy*: the :class:`~sentry.data_rules.written.ComposedPolicy` whose Rego *opa*
-      serves. Not read: the fired rules' sentences are OPA's answer's alone. Optional, and
-      taken so that a caller that passes it is unchanged.
+    - *policy*: **deprecated**, not read: the fired rules' sentences are OPA's answer's
+      alone. Still taken, so a caller that passes it (the DAM extension) keeps working, but
+      passing it (``None`` included) emits a :class:`DeprecationWarning`
+      (:data:`POLICY_DEPRECATED`); it will be removed in a later release. Drop the argument.
     - *detector*: finds the arguments' findings (``None``: the no-op detector); the
       verdict's ``model_version`` is the detector's (:func:`~sentry.classification.detector_model_version`).
     - *interaction_id*: the id OPA is asked under; one is generated when none is given.
@@ -525,6 +548,7 @@ def decide(
       refused, :data:`UNDECIDED` ("the arguments are too large to classify"), never
       classified in part, and the audit span is still sent.
     """
+    _warn_policy(policy)
     interaction_id = interaction_id or uuid.uuid4().hex
     host = _peer_host(host)  # once: the flow and the audit span name the same host[:port]
     call: dict[str, Any] = {"agent": agent, "host": host, "tool": tool, "arguments": arguments}

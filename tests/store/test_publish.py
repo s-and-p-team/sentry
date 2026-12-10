@@ -259,16 +259,17 @@ def test_a_replicas_sentences_are_the_policy_opa_serves(rule_store, opa):
     )
     text = "The SSN is 123-45-6789."
     at = text.index("123")
-    decision = decide(
-        text,
-        host="api.github.com",
-        agent="support-bot",
-        people=[],
-        policy=held_by_a,
-        catalogue=destinations.default_catalogue(),
-        detector=Findings([(at, at + len("123-45-6789"), "SSN")]),
-        opa=opa.client,
-    )
+    with pytest.warns(DeprecationWarning):  # the stale policy is passed, and not read
+        decision = decide(
+            text,
+            host="api.github.com",
+            agent="support-bot",
+            people=[],
+            policy=held_by_a,
+            catalogue=destinations.default_catalogue(),
+            detector=Findings([(at, at + len("123-45-6789"), "SSN")]),
+            opa=opa.client,
+        )
     assert decision.outcome == BLOCK and decision.triggered_rules == ("org/R1",)
     assert decision.sentences == (theirs,)
     assert held_by_a.sentences(["org/R1"]) == ["Email addresses must never be posted to GitHub."]

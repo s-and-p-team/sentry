@@ -104,7 +104,6 @@ def test_a_decision_reads_its_people_once(monkeypatch):
     from tests.decide import _probes
     from tests.decide._fake_opa import FakeOpa
     from tests.decide.test_audit import _sender
-    from tests.decide.test_decide import POLICY
 
     seen = []
     real = Person.of.__func__
@@ -120,7 +119,6 @@ def test_a_decision_reads_its_people_once(monkeypatch):
         host="api.github.com",
         agent="qa-signoff",
         people=given,
-        policy=POLICY,
         catalogue=_probes.CATALOGUE,
         opa=FakeOpa().client,
         audit=_sender(),

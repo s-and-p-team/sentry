@@ -17,7 +17,7 @@ from sentry.audit import AuditSender
 from sentry.decide import ALLOW, BLOCK, UNDECIDED, decide
 from tests.decide import _otlp, _probes
 from tests.decide._fake_opa import FakeOpa
-from tests.decide.test_decide import EMAIL, EMAIL_FINDING, POLICY, _decide
+from tests.decide.test_decide import EMAIL, EMAIL_FINDING, _decide
 
 BLOCKS = {"risk_level": "high", "enforcement_type": "block", "triggered_rules": ["org/R1"]}
 BOB = [{"username": "bob", "roles": ["tester", "default-roles-platform"]}]
@@ -263,7 +263,6 @@ def test_arguments_that_are_not_json_are_on_the_span_as_the_decision_hashed_them
         host="api.github.com",
         agent="qa-signoff",
         people=[],
-        policy=POLICY,
         catalogue=_probes.CATALOGUE,
         detector=EMAIL_FINDING,
         opa=FakeOpa(BLOCKS).client,

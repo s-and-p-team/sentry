@@ -756,7 +756,7 @@ decision = decide(
     host="api.githubcopilot.com",                # host[:port] or a URL, resolved in the catalogue
     agent="support-bot",                         # the processing agent, as the rules name it
     people=[{"username": "bob", "roles": ["tester"]}],   # or Person(...); [] or None: nobody
-    policy=policy,                               # optional, not read (callers that pass it are unchanged)
+    # policy=...: deprecated, not read; passing it warns (DeprecationWarning). Drop it.
     catalogue=cached_catalogue,                  # a Catalogue, or anything with get() -> Catalogue
     detector=model_detector,                     # a Detector; None: the no-op detector
     opa=create_opa_client(base_url="http://opa:8181"),
@@ -817,6 +817,17 @@ The `Decision`:
 - **Only the request leg.** The call has not been made, so there is no response to decide.
 - `decide_classified(verdict, ...)` is steps 2 to 5 for a caller that classified the
   arguments itself. `request_input(...)` builds step 2's OPA input alone.
+- **`policy=` is deprecated.** `decide()` and `decide_classified()` still take a `policy`
+  (the DAM extension passes one) but never read it: the sentences are OPA's answer's alone.
+  Passing it, `None` included, emits a `DeprecationWarning` (`POLICY_DEPRECATED`), at the
+  caller's line. It will be removed in a later release; a caller drops the argument, and
+  nothing else changes.
+- **A refusal may carry no sentence, never a stale one.** During a rolling upgrade, or
+  while a replica's OPA still serves a policy compiled before `rule_explanations`, OPA's
+  answer may state no sentence for a fired rule. `decide()` then gives the block with no
+  sentence (the caller's to word, as a shipped rule's is) rather than read a local copy
+  of the policy, which another replica's write may have made stale. This is deliberate
+  (review round 9), not a gap to close.
 
 #### People
 
@@ -1136,6 +1147,10 @@ slice issues it names hold the detail.
   them hold; the decision itself reads each person.
 - **Shipped rules have no sentences.** A block from the shipped catalogue (before an
   organisation write) has empty `sentences`; what to tell the person is the caller's choice.
+  So has a block from a policy OPA serves without `rule_explanations` (a rolling upgrade):
+  a refusal with no sentence is chosen over one with a stale sentence.
+- **`decide(policy=)` is deprecated.** It is not read, and passing it warns; it will be
+  removed in a later release.
 - **A rule from text uses a subset of dg's format:** at most one data item and one
   destination, one classification level per rule, `processing_agents` only from an agent's
   scope. A sentence that needs more is reported as unclear.

@@ -15,7 +15,6 @@ from tests.decide import _probes
 from tests.decide._fake_opa import FakeOpa
 
 PROBES = [(s, n, p) for s in _probes.SCENARIOS for n, p in _probes.probes(s)]
-POLICY = _probes.composed(_probes.SCENARIOS[0])
 
 
 def test_every_probe_but_the_two_masked_ones_is_run():
@@ -40,7 +39,7 @@ def _comparable(flow: dict, agent: str) -> dict:
 def test_decide_asks_opa_about_the_probes_own_input(scenario, n, probe):
     fake = FakeOpa()
     facts = _probes.call(probe)
-    common = {**facts, "policy": POLICY, "catalogue": _probes.CATALOGUE, "opa": fake.client}
+    common = {**facts, "catalogue": _probes.CATALOGUE, "opa": fake.client}
     if _probes.is_labelled_document(probe):
         decide_classified(_probes.verdict_of(probe), **common)
     else:

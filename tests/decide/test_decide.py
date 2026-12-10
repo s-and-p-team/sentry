@@ -79,7 +79,6 @@ def _decide(fake: FakeOpa, arguments=EMAIL, **overrides) -> Decision:
         "host": "api.github.com",
         "agent": "qa-signoff",
         "people": [],
-        "policy": POLICY,
         "catalogue": _probes.CATALOGUE,
         "detector": EMAIL_FINDING,
         "opa": fake.client,
@@ -431,8 +430,9 @@ def test_decide_reads_no_local_policy():
         "rule_explanations": {"org/R1": SENTENCE},
         "policy_version": VERSION,
     }
-    decisions = [_decide(FakeOpa(answer), policy=p, interaction_id="call-1") for p in (POLICY, None, Unreadable())]
-    assert decisions[0] == decisions[1] == decisions[2]
+    with pytest.warns(DeprecationWarning, match="decide\\(policy=...\\) is deprecated"):
+        decisions = [_decide(FakeOpa(answer), policy=p, interaction_id="call-1") for p in (POLICY, None, Unreadable())]
+    assert decisions[0] == decisions[1] == decisions[2] == _decide(FakeOpa(answer), interaction_id="call-1")
     assert decisions[0].sentences == (SENTENCE,)
 
 
@@ -547,7 +547,7 @@ def test_people_of_the_wrong_shape_are_undecided_and_opa_is_not_asked(people):
     assert fake.inputs == []
     assert decision.audit is not None and audit.flush(5) and len(post.exports) == 1  # refused, and audited
     classified = decide_classified(
-        _verdict(), host="api.github.com", agent="qa-signoff", people=people, policy=POLICY,
+        _verdict(), host="api.github.com", agent="qa-signoff", people=people,
         catalogue=_probes.CATALOGUE, opa=fake.client,
     )  # fmt: skip
     assert classified.outcome == UNDECIDED and classified.reason == "the people could not be read (TypeError)"
@@ -601,7 +601,7 @@ def test_a_finding_value_json_cannot_encode_is_undecided():
 
     finding = {"entity_type": "EMAIL", "start": Decimal(0), "end": Decimal(5), "text": "a@b.c", "category": "person"}
     decision = decide_classified(
-        _verdict([finding]), host="api.github.com", agent="qa-signoff", people=[], policy=POLICY,
+        _verdict([finding]), host="api.github.com", agent="qa-signoff", people=[],
         catalogue=_probes.CATALOGUE, opa=FakeOpa().client,
     )  # fmt: skip
     assert decision.outcome == UNDECIDED and decision.reason == "no decision from OPA (TypeError)"
@@ -808,3 +808,33 @@ def test_no_decision_from_opa_states_the_errors_type_never_opas_answer(answer, c
     assert decision.outcome == UNDECIDED
     assert decision.reason in ("no decision from OPA (OpaRequestError)", "no decision from OPA (OpaResponseError)")
     assert not any(_ECHO in r.getMessage() for r in caplog.records)
+
+
+# --- the unused policy parameter is deprecated (review round 10, finding 8) -----------------
+
+
+@pytest.mark.parametrize("policy", [POLICY, None], ids=["a-policy", "none"])
+def test_passing_policy_to_decide_or_decide_classified_is_deprecated(policy):
+    """decide() and decide_classified() took a policy they never read. It is still taken (the
+    DAM extension passes it), but passing it, None included, warns that it will be removed."""
+    import warnings
+
+    from sentry.decide import POLICY_DEPRECATED, decide_classified
+
+    answer = {"risk_level": "high", "enforcement_type": "block", "triggered_rules": ["org/R1"]}
+    with pytest.warns(DeprecationWarning) as warned:
+        passed = _decide(FakeOpa(answer), policy=policy, interaction_id="call-1")
+        classified = decide_classified(
+            _verdict(), host="api.github.com", agent="qa-signoff", people=[], policy=policy,
+            catalogue=_probes.CATALOGUE, opa=FakeOpa(answer).client, interaction_id="call-1",
+        )  # fmt: skip
+    assert [str(w.message) for w in warned] == [POLICY_DEPRECATED, POLICY_DEPRECATED]
+    assert all(w.filename == __file__ for w in warned)  # the caller's line, not sentry's
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+        assert _decide(FakeOpa(answer), interaction_id="call-1") == passed
+        assert classified == decide_classified(
+            _verdict(), host="api.github.com", agent="qa-signoff", people=[],
+            catalogue=_probes.CATALOGUE, opa=FakeOpa(answer).client, interaction_id="call-1",
+        )  # fmt: skip

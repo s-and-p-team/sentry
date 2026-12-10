@@ -16,7 +16,6 @@ import pytest
 
 from tests.decide._fake_opa import FakeOpa
 from tests.decide._probes import CATALOGUE
-from tests.decide.test_decide import POLICY
 
 MODEL_DIR = os.environ.get("CLASSIFICATION_MODEL_DIR", "")
 # Looked up, not imported: the offline lane collects this module without loading torch.
@@ -55,7 +54,6 @@ def test_the_model_finds_the_email_address_and_decide_asks_opa_about_it(detector
         host="api.github.com",
         agent="qa-signoff",
         people=[],
-        policy=POLICY,
         catalogue=CATALOGUE,
         detector=detector,
         opa=fake.client,
@@ -81,7 +79,6 @@ def test_a_clean_comment_has_no_finding(detector):
         host="api.github.com",
         agent="qa-signoff",
         people=[],
-        policy=POLICY,
         catalogue=CATALOGUE,
         detector=detector,
         opa=fake.client,
