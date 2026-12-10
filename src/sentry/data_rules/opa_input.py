@@ -24,7 +24,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Final
 
@@ -35,7 +35,6 @@ from sentry.severity import (
     ENFORCEMENT_ORDER,
     ENFORCEMENT_RANK,
     RISK_LEVEL_ORDER,
-    RISK_LEVEL_RANK,
     UNKNOWN_ENFORCEMENT_RANK,
     rank_map,
 )
@@ -128,31 +127,38 @@ class PolicyDecision:
 UNKNOWN_RISK_LEVEL_RANK: Final[float] = 0.5
 
 
-def _severity_rank(value: Any, order: tuple[str, ...], ranks: dict[str, int]) -> float:
-    """*value*'s rank on *order* for :func:`severity_max`, failing closed. ``None`` is no
-    value: after everything. Otherwise a value the order does not rank is, on
-    :data:`ENFORCEMENT_ORDER`, restrictive (:data:`UNKNOWN_ENFORCEMENT_RANK`); on
-    :data:`RISK_LEVEL_ORDER`, as severe as ``critical`` (:data:`UNKNOWN_RISK_LEVEL_RANK`);
-    on an order of the caller's own, after every ranked value (no meaning to fail closed to)."""
-    if value is None:
-        return len(order) + 1
-    rank = ranks.get(value) if isinstance(value, str) else None
-    if rank is not None:
-        return rank
-    if ranks is ENFORCEMENT_RANK:
+def _unknown_rank(order: tuple[str, ...]) -> float:
+    """The rank :func:`severity_max` gives a value *order* does not rank, failing closed. The
+    order is compared by value, so a list or another tuple of the same values is the same
+    order: on :data:`ENFORCEMENT_ORDER`, restrictive (:data:`UNKNOWN_ENFORCEMENT_RANK`); on
+    :data:`RISK_LEVEL_ORDER`, as severe as ``critical`` (:data:`UNKNOWN_RISK_LEVEL_RANK`); on
+    an order of the caller's own, after every ranked value (no meaning to fail closed to)."""
+    if order == ENFORCEMENT_ORDER:
         return UNKNOWN_ENFORCEMENT_RANK
-    if ranks is RISK_LEVEL_RANK:
+    if order == RISK_LEVEL_ORDER:
         return UNKNOWN_RISK_LEVEL_RANK
     return len(order)
 
 
-def severity_max(a: Any, b: Any, *, order: tuple[str, ...]) -> Any:
+def _severity_rank(value: Any, order: tuple[str, ...], ranks: dict[str, int], unknown: float) -> float:
+    """*value*'s rank on *order* for :func:`severity_max`: ``None`` is no value, after
+    everything; a value *order* does not rank is *unknown* (:func:`_unknown_rank`)."""
+    if value is None:
+        return len(order) + 1
+    rank = ranks.get(value) if isinstance(value, str) else None
+    return unknown if rank is None else rank
+
+
+def severity_max(a: Any, b: Any, *, order: Sequence[str]) -> Any:
     """The more severe of two values per *order* (most-severe-first), failing closed
-    (:func:`_severity_rank`): an unknown enforcement type is restrictive, beating every
+    (:func:`_unknown_rank`): an unknown enforcement type is restrictive, beating every
     permissive type; an unknown risk level beats every level but ``critical``; ``None``
-    is no value and never wins. Never raises. When both rank the same, returns *a*."""
+    is no value and never wins. *order* is compared by value (a list of the same values is
+    the same order). Never raises. When both rank the same, returns *a*."""
+    order = tuple(order)
     ranks = rank_map(order)  # built once per order, never per call
-    return a if _severity_rank(a, order, ranks) <= _severity_rank(b, order, ranks) else b
+    unknown = _unknown_rank(order)
+    return a if _severity_rank(a, order, ranks, unknown) <= _severity_rank(b, order, ranks, unknown) else b
 
 
 def _enforcement_rank(enforcement_type: str | None) -> float:

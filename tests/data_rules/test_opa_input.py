@@ -108,6 +108,18 @@ def test_severity_max_an_unknown_enforcement_type_is_restrictive():
         assert opa_input.severity_max("teleport", restrictive, order=order) == restrictive, restrictive
 
 
+@pytest.mark.parametrize("as_given", [list, tuple], ids=["a-list", "an-equal-tuple"])
+def test_severity_max_fails_closed_on_an_order_given_by_value(as_given):
+    # Review round 6, finding 8: only the built-in tuple itself failed closed; the same
+    # order as a list ranked an unknown value last, so allow beat an unknown type.
+    enforcement, risk = as_given(opa_input.ENFORCEMENT_ORDER), as_given(opa_input.RISK_LEVEL_ORDER)
+    assert opa_input.severity_max("allow", "teleport", order=enforcement) == "teleport"
+    assert opa_input.severity_max("teleport", "block", order=enforcement) == "block"
+    assert opa_input.severity_max("low", "novel", order=risk) == "novel"
+    assert opa_input.severity_max("critical", "novel", order=risk) == "critical"
+    assert opa_input.severity_max("b", "zzz", order=as_given(("a", "b"))) == "b"
+
+
 def test_severity_max_none_is_no_value_and_never_wins():
     """None is the absence of a value (a roll-up's start): every value beats it."""
     for order, value in ((opa_input.RISK_LEVEL_ORDER, "none"), (opa_input.ENFORCEMENT_ORDER, "allow")):
