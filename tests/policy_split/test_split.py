@@ -415,3 +415,29 @@ def test_an_empty_policy_reads_no_settings():
     with patch("sentry.policy_split.split.load_llm_settings") as env:
         assert split(" ", OPS, AGENTS, ROLES) == Split()
     env.assert_not_called()
+
+
+def test_split_runs_checked_so_a_rule_naming_what_does_not_exist_is_unmatched():
+    """Review round 8, finding 7: split() never ran checked(), so role rules naming an unknown
+    operation, agent or role were returned as valid, against the package's docstring."""
+    text = "Only testers close an issue. Only admins delete. Bots never merge. QA is for testers."
+    answer = Draft(
+        role_rules=[
+            RoleRule(
+                text="Only testers close an issue.",
+                kind="restrict",
+                operations=["GitHub.issue_write.close"],
+                roles=["tester"],
+            ),
+            RoleRule(
+                text="Only admins delete.", kind="restrict", operations=["GitHub.delete_repository"], roles=["admin"]
+            ),
+            RoleRule(text="Bots never merge.", kind="restrict", operations=["GitHub.merge"], roles=["tester"]),
+            RoleRule(text="QA is for testers.", kind="restrict", agents=["qa-bot"], roles=["tester"]),
+        ]
+    )
+    with patch(_SEAM, return_value=answer):
+        out = split(text, *FACTS)
+    assert [r.text for r in out.role_rules] == ["Only testers close an issue."]
+    assert out.unmatched == ["Only admins delete.", "Bots never merge.", "QA is for testers."]
+    assert checked(out, OPS, AGENTS, ROLES) == out, "checked again changes nothing"

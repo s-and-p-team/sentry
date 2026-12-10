@@ -276,12 +276,12 @@ agents = {"support-bot": "Answers customers on GitHub"}
 roles = ["tester", "developer"]
 
 found = split(policy_text, operations, agents, roles, policy_version="2026-12-01", settings=settings)
-found = checked(found, operations, agents, roles)
+found = checked(found, operations, agents, roles)   # split runs it already; idempotent
 
 found.role_rules   # [RoleRule(text, kind="grant" | "restrict", operations, agents, roles)]
 found.data_rules   # [dict]: dg's rule format, each checked against the schema
 found.unclear      # [Unclear(text, reason)]
-found.unmatched    # role rules refused for their quote, their kind or their names
+found.unmatched    # role rules refused for their quote, their kind or their names (checked)
 
 # One agent's policy: that agent alone, and its scope.
 mine = split(agent_text, own_operations, {"support-bot": agents["support-bot"]}, roles,
