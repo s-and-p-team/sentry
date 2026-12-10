@@ -306,8 +306,17 @@ def test_a_transient_status_is_retried(status):
     assert calls["n"] == 3
 
 
-@pytest.mark.parametrize("error", [httpx.ConnectError("refused"), httpx.RemoteProtocolError("reset")])
-def test_a_transport_error_is_retried(error):
+@pytest.mark.parametrize(
+    "error",
+    [
+        httpx.ConnectError("refused"),
+        httpx.ReadError("reset"),
+        httpx.WriteError("broken pipe"),
+        httpx.RemoteProtocolError("reset"),
+    ],
+    ids=lambda e: type(e).__name__,
+)
+def test_a_transient_transport_error_is_retried(error):
     calls = {"n": 0}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -318,6 +327,47 @@ def test_a_transport_error_is_retried(error):
     with pytest.raises(OpaRequestError, match="after 3 attempt"):
         client.evaluate(interaction_id="ix1", opa_input=_opa_input())
     assert calls["n"] == 3
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        httpx.UnsupportedProtocol("Request URL is missing an 'http://' or 'https://' protocol."),
+        httpx.LocalProtocolError("illegal header"),
+        httpx.ProxyError("proxy refused"),
+        httpx.CloseError("close failed"),
+    ],
+    ids=lambda e: type(e).__name__,
+)
+def test_a_permanent_transport_error_is_raised_after_one_attempt(error):
+    """Review round 8, finding 5: every httpx.TransportError was retried, so a base URL with no
+    scheme (UnsupportedProtocol) failed every attempt, with backoff, and was reported as
+    "failed after 3 attempt(s)", hiding the configuration error. Only a timeout and a
+    connect, read, write or remote-protocol error are retried; any other is raised at once,
+    naming its type."""
+    calls = {"n": 0}
+    waits: list[float] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        raise error
+
+    client = _client(handler, max_retries=2, sleep=waits.append)
+    with pytest.raises(OpaRequestError, match=type(error).__name__) as raised:
+        client.evaluate(interaction_id="ix1", opa_input=_opa_input())
+    assert calls["n"] == 1 and waits == []
+    assert "attempt" not in str(raised.value)
+    assert raised.value.__cause__ is error
+
+
+def test_a_base_url_with_no_scheme_is_one_attempt():
+    """UnsupportedProtocol through a real httpx.Client: no transport is reached."""
+    from sentry.data_rules.opa import create_opa_client
+
+    client = create_opa_client(base_url="opa:8181", max_retries=2)
+    with pytest.raises(OpaRequestError, match="UnsupportedProtocol") as raised:
+        client.evaluate(interaction_id="ix1", opa_input=_opa_input())
+    assert isinstance(raised.value.__cause__, httpx.UnsupportedProtocol)
 
 
 def test_timeout_raises_opa_timeout_error_after_exhausting_retries():

@@ -616,8 +616,11 @@ answer.policy_version                                   # "Security policy@v3+ag
 opa.put_policy(rego)                                    # PUT /v1/policies/data_governance, no retry
 ```
 
-`evaluate` retries only what `sentry.util.upstream.is_transient` treats as transient:
-timeouts and other transport errors, a 5xx, a 408 or a 429. It never retries back-to-back:
+`evaluate` retries only a transient failure: a timeout (connect, read, write or pool), a
+connection or I/O error (`ConnectError`, `ReadError`, `WriteError`, `RemoteProtocolError`),
+and what `sentry.util.upstream.is_transient` treats as a transient status (a 5xx, a 408 or a
+429). Any other httpx error (`UnsupportedProtocol` for a base URL with no scheme,
+`LocalProtocolError`, `ProxyError`, ...) is raised after one attempt. It never retries back-to-back:
 it waits 0.1 s before the first retry, doubling each time (`backoff_seconds`), or the
 `Retry-After` OPA asks for (`sentry.util.upstream.retry_after`), each wait at most 1 s
 (`max_wait_seconds`). The whole call takes at most `deadline_seconds` (default 4 s, below

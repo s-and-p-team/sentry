@@ -71,6 +71,18 @@ DEFAULT_BACKOFF_SECONDS: float = 0.1
 DEFAULT_MAX_WAIT_SECONDS: float = 1
 
 
+#: The httpx errors :meth:`OpaClient.evaluate` retries, beside a timeout: a connection that
+#: could not be made or broke while reading or writing, or a peer that broke the protocol
+#: (a dropped keep-alive). Every other transport error (``UnsupportedProtocol``,
+#: ``LocalProtocolError``, ``ProxyError``, ...) fails the same on every attempt.
+_TRANSIENT_TRANSPORT_ERRORS: tuple[type[httpx.HTTPError], ...] = (
+    httpx.ConnectError,
+    httpx.ReadError,
+    httpx.WriteError,
+    httpx.RemoteProtocolError,
+)
+
+
 class OpaError(Exception):
     """Base class for every error this client raises.
 
@@ -328,12 +340,16 @@ class OpaClient:
         whole call, attempts and waits, takes at most ``deadline_seconds`` (4 s by
         default, below DAM's 6 s gate wait): each attempt's timeout is capped to the time
         left, and a retry that would start past the deadline is not made; the last
-        failure is raised, so the caller answers undecided. Retries on what
-        :func:`sentry.util.upstream.is_transient` treats as transient: a timeout or
-        another transport error (connection refused or reset), a 5xx, a 408 or a 429.
-        Any other status (a 400 for an input OPA refuses) fails the same on every
-        attempt, so it raises :class:`OpaRequestError` at once, as does an httpx error
-        that is not a transport one. A response-parsing failure (malformed JSON, missing
+        failure is raised, so the caller answers undecided. Retries a transient failure
+        only: a timeout (``httpx.TimeoutException``: connect, read, write or pool), a
+        connection or I/O error (:data:`_TRANSIENT_TRANSPORT_ERRORS`: ``ConnectError``,
+        ``ReadError``, ``WriteError``, ``RemoteProtocolError``), and the statuses
+        :func:`sentry.util.upstream.is_transient` treats as transient (a 5xx, a 408 or a
+        429). Any other status (a 400 for an input OPA refuses) fails the same on every
+        attempt, so it raises :class:`OpaRequestError` at once, as does any other httpx
+        error: a permanent transport one (``UnsupportedProtocol`` for a base URL with no
+        scheme, ``LocalProtocolError``, ``ProxyError``, ...) or one that is not a
+        transport error. A response-parsing failure (malformed JSON, missing
         required field) is NOT retried either — retrying an unparseable response
         from a reachable, responding OPA would not help.
         """
@@ -369,7 +385,7 @@ class OpaClient:
                 last_timeout = last_failure = exc
                 continue
             except httpx.HTTPError as exc:
-                if not (isinstance(exc, httpx.TransportError) or is_transient(exc)):
+                if not isinstance(exc, _TRANSIENT_TRANSPORT_ERRORS):
                     raise OpaRequestError(
                         f"OPA request failed ({type(exc).__name__})", detail=_brief(str(exc))
                     ) from exc
