@@ -119,12 +119,11 @@ flowchart TB
     sentences --> decision["Decision: allow / block / undecided,<br/>sentences, labels, carries"]
     decide -. optional, async .-> audit["audit span to dg's receiver"]
   end
-  write -. ComposedPolicy held in memory .-> decide
 ```
 
 At save time a write reaches OPA in the same step it is stored, or not at all. At call time
-`decide()` reads no store: it holds the `ComposedPolicy` the last write (or
-`publish_stored`) returned.
+`decide()` reads no store and no local copy of the policy: the decision, and the fired
+rules' sentences, are OPA's answer from the policy it serves.
 
 A short run of both, with an in-memory store, a local OPA (`opa run --server`) and a stand-in
 detector:
@@ -154,7 +153,7 @@ body = {
     }],
     "unclear": [],
 }
-policy = write_and_publish(rules, body, scope_kind="organisation", opa=OPA)
+write_and_publish(rules, body, scope_kind="organisation", opa=OPA)   # stored, and served by OPA
 
 # Call time.
 class EmailDetector:                              # any object with detect(text) -> [(start, end, tag)]
@@ -166,7 +165,6 @@ decision = decide(
     host="api.github.com",
     agent="support-bot",
     people=[{"username": "bob", "roles": ["developer"]}],
-    policy=policy,
     catalogue=CachedCatalogue(MemoryDestinationStore()),
     detector=EmailDetector(),
     opa=create_opa_client(base_url=OPA),
@@ -686,7 +684,7 @@ catalogue = CachedCatalogue(dests, ttl=5, internal_patterns=["*.svc.cluster.loca
   what it raises (`sentry.store.interfaces.clear_refusal`). If OPA took the policy but the
   COMMIT then fails, what is stored is published again the same way, and the commit's
   error is raised. It returns the
-  `ComposedPolicy` now served, which the decision path holds. `publish_stored` publishes
+  `ComposedPolicy` now served (`decide()` does not need it: it reads OPA's answer). `publish_stored` publishes
   what is stored (at start, or after OPA restarts: OPA keeps policies in memory only). `opa`
   is an `OpaClient` or a base URL. How often to publish, and whether to retry, is the
   caller's.
@@ -732,7 +730,7 @@ decision = decide(
     host="api.githubcopilot.com",                # host[:port] or a URL, resolved in the catalogue
     agent="support-bot",                         # the processing agent, as the rules name it
     people=[{"username": "bob", "roles": ["tester"]}],   # or Person(...); [] or None: nobody
-    policy=policy,                               # the ComposedPolicy that OPA serves
+    policy=policy,                               # optional, not read (callers that pass it are unchanged)
     catalogue=cached_catalogue,                  # a Catalogue, or anything with get() -> Catalogue
     detector=model_detector,                     # a Detector; None: the no-op detector
     opa=create_opa_client(base_url="http://opa:8181"),
@@ -752,12 +750,11 @@ It runs five steps:
    and every person: one is the flow's `accessing_user`, several are its `accessing_users`
    (`sentry.people.persons`);
 3. ask OPA for the compiled policy's decision;
-4. map the fired rules to their sentences from OPA's answer (`rule_explanations`, from the
-   policy OPA serves, so another replica's write never makes them stale); a fired rule the
-   answer states none for (a policy compiled before it did) is looked up in *policy*
-   (`ComposedPolicy.sentences`) only when the answer's `policy_version` is *policy*'s
-   composed version; from any other policy it has no sentence, and a block with none is
-   the caller's to word, as a shipped rule's is;
+4. map the fired rules to their sentences from OPA's answer alone (`rule_explanations`,
+   from the policy OPA serves, so another replica's write never makes them stale); a fired
+   rule the answer states none for has no sentence (no local copy of the policy is read: a
+   `policy_version` names the policy's `name@version`, not its rules), and a block with none
+   is the caller's to word, as a shipped rule's is;
 5. apply the caller's rule (`caller_verdict`).
 
 The `Decision`:

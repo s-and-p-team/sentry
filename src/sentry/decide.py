@@ -16,13 +16,11 @@ seen on the wire:
    holds one of them for a restrictive rule, and when any person does for a permissive
    one. Only the request leg is evidenced: the call has not been made.
 3. **Ask OPA** (:meth:`sentry.data_rules.opa.OpaClient.evaluate`) for the decision of
-   the compiled *policy*, which the caller has published to that OPA
-   (:mod:`sentry.store.publish`).
-4. **Map the fired rules to their sentences** from OPA's answer
+   the compiled policy the caller has published to that OPA (:mod:`sentry.store.publish`).
+4. **Map the fired rules to their sentences** from OPA's answer alone
    (``rule_explanations``: the policy OPA serves states each written rule's sentence), so
-   another replica's write, which renumbers the rule ids, never makes them stale; a fired
-   rule the answer gives none for (a policy compiled before it was emitted) is looked up in
-   *policy* (:meth:`ComposedPolicy.sentences`). A shipped rule has none.
+   another replica's write, which renumbers the rule ids, never makes them stale. A fired
+   rule the answer gives none for has none, as a shipped rule has none.
 5. **Return** a :class:`Decision`: the outcome, OPA's enforcement type and risk level,
    the fired rules, their sentences, the data's labels, what the data carries in plain
    words (:mod:`sentry.carries`), and the caller's verdict
@@ -315,7 +313,6 @@ def _decided(
     host: str,
     agent: str,
     people: Persons,
-    policy: ComposedPolicy,
     catalogue: destinations.Catalogue | _CatalogueSource,
     opa: OpaClient,
     interaction_id: str,
@@ -348,34 +345,23 @@ def _decided(
         # which may quote the call's data.
         return _failed(interaction_id, "no decision from OPA", exc, labels)
     try:
-        return _answered(answer, policy=policy, labels=labels, interaction_id=interaction_id)
+        return _answered(answer, labels=labels, interaction_id=interaction_id)
     except Exception as exc:  # noqa: BLE001 - a decision that cannot be said is no reason to allow
         return _failed(interaction_id, "OPA's decision could not be mapped to its sentences", exc, labels)
 
 
-def _sentences(answer: Any, policy: ComposedPolicy) -> tuple[str, ...]:
+def _sentences(answer: Any) -> tuple[str, ...]:
     """The sentences of *answer*'s fired rules, in their order, each once: OPA's own
-    (``rule_explanations``), from the policy it serves. For a fired rule it gives none, the
-    one *policy* holds (:meth:`ComposedPolicy.sentences`: none for a shipped rule), but only
-    when OPA serves *policy* itself (``answer.policy_version`` is *policy*'s composed
-    version); otherwise that rule has no sentence. Read from another policy, they were stale
-    once another replica's write renumbered the rule ids. A block with no sentence is the
-    caller's to word, as a shipped rule's is."""
+    (``rule_explanations``), from the policy it serves, never a local copy, which is stale
+    once another replica's write renumbers the rule ids. A fired rule it gives none for has
+    none, and a block with no sentence is the caller's to word, as a shipped rule's is."""
     said = answer.rule_explanations
-
-    def sentence(key: str) -> str | None:
-        if key in said:
-            return said[key]
-        if answer.policy_version is None or answer.policy_version != policy.policy.get("version"):
-            return None
-        return next(iter(policy.sentences([key])), None)
-
-    return tuple(dict.fromkeys(text for text in map(sentence, answer.triggered_rules) if text))
+    return tuple(dict.fromkeys(text for key in answer.triggered_rules if (text := said.get(key))))
 
 
-def _answered(answer: Any, *, policy: ComposedPolicy, labels: tuple[str, ...], interaction_id: str) -> Decision:
+def _answered(answer: Any, *, labels: tuple[str, ...], interaction_id: str) -> Decision:
     """OPA's *answer* as a :class:`Decision`: its fired rules' sentences, and the caller's verdict."""
-    sentences = _sentences(answer, policy)
+    sentences = _sentences(answer)
     said = caller_verdict(answer.enforcement_type, list(sentences))
     if said["verdict"] == "undecided":
         log.warning("decide: %s", said["reason"])
@@ -421,9 +407,9 @@ def decide_classified(
     host: str,
     agent: str,
     people: People | None,
-    policy: ComposedPolicy,
     catalogue: destinations.Catalogue | _CatalogueSource,
     opa: OpaClient,
+    policy: ComposedPolicy | None = None,
     interaction_id: str | None = None,
     audit: AuditSender | None = None,
     tool: str | None = None,
@@ -440,7 +426,6 @@ def decide_classified(
         host=_peer_host(host),
         agent=agent,
         people=people,
-        policy=policy,
         catalogue=catalogue,
         opa=opa,
         interaction_id=interaction_id,
@@ -458,7 +443,6 @@ def _classified(
     host: str,
     agent: str,
     people: People | None,
-    policy: ComposedPolicy,
     catalogue: destinations.Catalogue | _CatalogueSource,
     opa: OpaClient,
     interaction_id: str | None,
@@ -480,7 +464,6 @@ def _classified(
             host=host,
             agent=agent,
             people=everyone,
-            policy=policy,
             catalogue=catalogue,
             opa=opa,
             interaction_id=interaction_id,
@@ -497,10 +480,10 @@ def decide(
     host: str,
     agent: str,
     people: People | None,
-    policy: ComposedPolicy,
     catalogue: destinations.Catalogue | _CatalogueSource,
     detector: Detector | None,
     opa: OpaClient,
+    policy: ComposedPolicy | None = None,
     interaction_id: str | None = None,
     audit: AuditSender | None = None,
     tool: str | None = None,
@@ -519,7 +502,8 @@ def decide(
       is in the flow: an exception for roles of a restrictive rule is met when each holds
       one of them, of a permissive rule when any one does.
     - *policy*: the :class:`~sentry.data_rules.written.ComposedPolicy` whose Rego *opa*
-      serves.
+      serves. Not read: the fired rules' sentences are OPA's answer's alone. Optional, and
+      taken so that a caller that passes it is unchanged.
     - *detector*: finds the arguments' findings (``None``: the no-op detector); the
       verdict's ``model_version`` is the detector's (:func:`~sentry.classification.detector_model_version`).
     - *interaction_id*: the id OPA is asked under; one is generated when none is given.
@@ -574,7 +558,6 @@ def decide(
         host=host,
         agent=agent,
         people=everyone,
-        policy=policy,
         catalogue=catalogue,
         opa=opa,
         interaction_id=interaction_id,
