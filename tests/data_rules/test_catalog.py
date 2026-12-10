@@ -697,3 +697,18 @@ def test_an_unhashable_catalogue_value_is_unranked_and_matches_no_filter(tmp_pat
         assert ids(sort_by="event_type", descending=descending) == ["LOW", "CRIT", ["L"], {"D": 1}]
     assert ids(sort_by="risk_level") == ["CRIT", "LOW", ["L"], {"D": 1}]
     assert ids(sort_by="rule_id", descending=True) == ["LOW", "CRIT", ["L"], {"D": 1}]
+
+
+# --- review round 13, finding 2: category_counts skips an unhashable category ------------------
+
+
+def test_category_counts_skips_an_unhashable_category(tmp_path):
+    """category_counts raised TypeError on a list or a dict among a rule's categories (a set
+    of them was built). It is skipped, as list_rules matches no filter on it."""
+    rules = [
+        {"rule_id": "A", "rule_categories": [["t"], "u", {"x": 1}, "u"]},
+        {"rule_id": "B", "rule_categories": ["t"]},
+    ]
+    path = tmp_path / "rules_source.json"
+    path.write_text(json.dumps({"policy_id": "p", "version": "1", "rules": rules}))
+    assert catalog.category_counts(source=path) == {"t": 1, "u": 1}

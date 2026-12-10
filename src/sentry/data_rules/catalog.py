@@ -249,9 +249,10 @@ def get_rule(rule_id: str, *, source: Source = None) -> dict[str, Any] | None:
 
 def category_counts(*, source: Source = None) -> dict[str, int]:
     """The number of rules per category (a category listed twice on one rule counts
-    once), sorted by category name."""
+    once), sorted by category name. A category that is not hashable (a list or a dict in
+    the catalogue) is not counted, as :func:`list_rules` matches no filter on it."""
     counts: dict[str, int] = {}
     for rule in list_rules(source=source):
-        for category in set(rule["categories"]):
+        for category in {c for c in rule["categories"] if _hashable(c)}:
             counts[category] = counts.get(category, 0) + 1
     return dict(sorted(counts.items()))
