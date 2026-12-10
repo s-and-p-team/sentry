@@ -16,14 +16,16 @@ committed in between included; best effort: a failure of that call is logged), a
 first error is raised. After a clear refusal (OPA answered 4xx) nothing is put back.
 
 Each stored row is held to the write check when read
-(:func:`~sentry.data_rules.written.read_stored`: the write check, and a compile of the row
-on its own), once per row content and envelope: the store keeps each row's write, when it
-passed, by the SHA-256 of the row and of the envelope of its ``rules_source`` (the one the
-row is compiled in), so a row unchanged since the last read, in an unchanged envelope, is
-not checked again. A refusal is never kept: the row is checked again on the next read. A
-``rules_source`` that cannot be read (:class:`~sentry.data_rules.catalog.CatalogUnavailable`,
-say) fails the read: it is raised, never taken as a row's refusal. ``stored()`` reads, and
-checks, the one scope it returns.
+(:func:`~sentry.data_rules.written.check_stored`: the write check, and a compile of the row
+on its own; a rule that fails is skipped, the others kept), once per row content and
+envelope: the store keeps each row's write, when it passed whole, by the SHA-256 of the row
+and of the envelope of its ``rules_source`` (the one the row is compiled in), so a row
+unchanged since the last read, in an unchanged envelope, is not checked again. A refusal,
+or a write with a rule skipped, is never kept: the row is checked again on the next read.
+A ``rules_source`` that cannot be read
+(:class:`~sentry.data_rules.catalog.CatalogUnavailable`, say) fails the read: it is
+raised, never taken as a row's refusal. ``stored()`` reads, and checks, the one scope it
+returns.
 """
 
 from __future__ import annotations
@@ -43,10 +45,11 @@ from sentry.data_rules import catalog
 from sentry.data_rules.written import (
     ORGANISATION,
     ComposedPolicy,
+    StoredRead,
     Write,
+    check_stored,
     check_write,
     compose_policy,
-    read_stored,
     replace_scope,
     stored_write,
 )
@@ -78,11 +81,11 @@ _UPSERT_SQL = (
 Row = tuple[Any, ...]  # scope_kind, agent_name, policy_name, policy_version, writer, rules, unclear
 
 
-def _check_row(row: Row, source: catalog.Source, catalogue: dict[str, Any]) -> Write | None:
-    """One row held to the write check (:func:`~sentry.data_rules.written.read_stored`), compiled
+def _check_row(row: Row, source: catalog.Source, catalogue: dict[str, Any]) -> StoredRead:
+    """One row held to the write check (:func:`~sentry.data_rules.written.check_stored`), compiled
     in the envelope of *catalogue*, the one loaded from *source*, the store's."""
     kind, agent, name, version, writer, rules, unclear = row
-    return read_stored(
+    return check_stored(
         kind, agent, {"name": name, "version": version}, writer, rules, unclear, source=source, catalogue=catalogue
     )
 
@@ -107,7 +110,7 @@ def _row_hash(row: Row) -> str | None:
 
 def _writes(rows: Iterable[Row], check: Callable[[Row], Write | None]) -> tuple[Write | None, list[Write]]:
     """The writes of *rows*, each through *check*: a row that fails the write check is
-    skipped with a warning, never enforced."""
+    skipped (logged at error), never enforced."""
     org, agents = None, []
     for row in rows:
         w = check(row)
@@ -129,7 +132,8 @@ class PostgresRuleStore:
     def __init__(self, pool: psycopg_pool.ConnectionPool, *, rules_source: catalog.Source = None) -> None:
         self._pool = pool
         self._rules_source = rules_source
-        # Each row's write, when it passed the write check (a refusal is never kept), by the
+        # Each row's write, when it passed the write check whole (a refusal, or a write with
+        # a rule skipped, is never kept), by the
         # hash of its envelope and of the row's content; pruned to the rows stored at each
         # full read.
         self._checks: dict[str, Write] = {}
@@ -166,10 +170,10 @@ class PostgresRuleStore:
                 if kept is not None:
                     return copy.deepcopy(kept)
             checked = _check_row(row, self._rules_source, catalogue)
-            if key is not None and checked is not None:
+            if key is not None and checked.complete:
                 with self._checks_lock:
-                    self._checks[key] = checked
-            return copy.deepcopy(checked)
+                    self._checks[key] = checked.write
+            return copy.deepcopy(checked.write)
 
         return check
 

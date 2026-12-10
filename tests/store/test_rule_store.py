@@ -254,8 +254,9 @@ def _insert_row(pool, kind, agent, rules):
 def test_a_stored_row_that_fails_the_write_check_is_skipped_when_read(postgres_pool, caplog):
     """An organisation row asking for allow (a rule from text never may) and an agent row
     whose enforcement type does not compile, inserted directly as an earlier writer of the
-    table could have: neither is enforced, each is skipped with a warning naming its scope
-    and rule ids only, and another scope's replace still composes and keeps."""
+    table could have: neither rule is enforced, each is skipped, logged at error naming its
+    scope and rule ids only (each scope, its every rule failing, has no rules: round 10,
+    finding 2), and another scope's replace still composes and keeps."""
     from sentry.store.postgres import PostgresRuleStore
 
     allow = rule("OLD-ALLOW", rule_decision={"enforcement_type": "allow"})
@@ -264,18 +265,20 @@ def test_a_stored_row_that_fails_the_write_check_is_skipped_when_read(postgres_p
     _insert_row(postgres_pool, AGENT, "old-bot", [teleport])
     store = PostgresRuleStore(postgres_pool)
 
-    with caplog.at_level("WARNING", logger="sentry.data_rules.written"):
+    with caplog.at_level("ERROR", logger="sentry.data_rules.written"):
         composed = store.composed()
-    assert composed.organisation is None and composed.agents == ()
+    assert composed.organisation.rules == [] and [a.rules for a in composed.agents] == [[]]
+    assert composed.policy["rules"] == []
     assert "OLD-ALLOW" not in composed.rego and "OLD-TELEPORT" not in composed.rego
-    assert store.stored(ORGANISATION) is None and store.stored(AGENT, "old-bot") is None
+    assert store.stored(ORGANISATION).rules == [] and store.stored(AGENT, "old-bot").rules == []
     messages = [r.getMessage() for r in caplog.records if r.name == "sentry.data_rules.written"]
+    assert {r.levelname for r in caplog.records if r.name == "sentry.data_rules.written"} == {"ERROR"}
     assert any("'organisation'" in m and "'OLD-ALLOW'" in m for m in messages)
     assert any("'agent'" in m and "'old-bot'" in m and "'OLD-TELEPORT'" in m for m in messages)
     assert not any("Email addresses" in m or "old-writer" in m for m in messages)
 
     kept = store.replace(write(rule(), scope=agent_scope("bot")), scope_kind=AGENT, agent_name="bot")
-    assert [a.agent_name for a in kept.agents] == ["bot"]
+    assert [a.agent_name for a in kept.agents] == ["bot", "old-bot"]
     assert store.stored(AGENT, "bot") is not None
 
 
@@ -321,8 +324,9 @@ _ROW_B = {  # a data_items entry that is not an object
 def test_a_stored_row_that_fails_the_schema_is_skipped_and_blocks_no_scope(postgres_pool, caplog, bad):
     """Review round 8, finding 1: check_write held the row, the whole policy's compile then
     refused it, and composed() and every scope's replace raised WriteRefused. Each write is
-    compiled on its own when read: the bad one is skipped with a warning (scope and rule ids
-    only), the shipped rules apply, and another scope still writes."""
+    compiled on its own when read: the bad rule is skipped, logged at error (scope and rule
+    ids only), the organisation has no rules (round 10, finding 2: its only rule failed),
+    and another scope still writes."""
     from sentry.store.postgres import PostgresRuleStore
 
     with postgres_pool.connection() as conn, conn.transaction():
@@ -333,11 +337,11 @@ def test_a_stored_row_that_fails_the_schema_is_skipped_and_blocks_no_scope(postg
         )
     store = PostgresRuleStore(postgres_pool)
 
-    with caplog.at_level("WARNING", logger="sentry.data_rules.written"):
+    with caplog.at_level("ERROR", logger="sentry.data_rules.written"):
         composed = store.composed()
-    assert composed.organisation is None
-    assert composed.policy["rules"] == catalog.load_rules_source()["rules"]
-    assert store.stored(ORGANISATION) is None
+    assert composed.organisation.rules == []
+    assert composed.policy["rules"] == []
+    assert store.stored(ORGANISATION).rules == []
     messages = [r.getMessage() for r in caplog.records if r.name == "sentry.data_rules.written"]
     assert any("'organisation'" in m and "'R1'" in m for m in messages)
     assert not any("Block SSN" in m or "admin" in m or "'x'" in m for m in messages)
@@ -351,7 +355,7 @@ def test_a_stored_row_that_fails_the_schema_is_skipped_and_blocks_no_scope(postg
 def test_read_stored_compiles_each_write_on_its_own(bad):
     from sentry.data_rules.written import read_stored
 
-    assert read_stored(ORGANISATION, "", {"name": "p", "version": "1"}, "x", [bad], []) is None
+    assert read_stored(ORGANISATION, "", {"name": "p", "version": "1"}, "x", [bad], []).rules == []
     good = read_stored(ORGANISATION, "", {"name": "p", "version": "1"}, "x", [rule()], [])
     assert good is not None and good.rules[0]["rule_id"] == "R1"
 
@@ -449,13 +453,13 @@ def test_the_postgres_store_checks_each_row_once_per_content_and_stored_one_scop
         writer.replace(write(rule(), scope=agent_scope(name)), scope_kind=AGENT, agent_name=name)
 
     checked: list[tuple[str, str]] = []
-    real = rules_module.read_stored
+    real = rules_module.check_stored
 
     def spy(kind, agent, *rest, **kwargs):
         checked.append((kind, agent))
         return real(kind, agent, *rest, **kwargs)
 
-    monkeypatch.setattr(rules_module, "read_stored", spy)
+    monkeypatch.setattr(rules_module, "check_stored", spy)
 
     one = PostgresRuleStore(postgres_pool)
     assert one.stored(AGENT, "b-bot").agent_name == "b-bot"
@@ -482,7 +486,7 @@ def test_the_postgres_store_checks_each_row_once_per_content_and_stored_one_scop
     del checked[:]
     changed = store.composed()
     assert checked == [(AGENT, "a-bot")]
-    monkeypatch.setattr(rules_module, "read_stored", real)
+    monkeypatch.setattr(rules_module, "check_stored", real)
     fresh = PostgresRuleStore(postgres_pool).composed()
     assert changed.rego == fresh.rego and changed.policy == fresh.policy
     assert changed.stored(AGENT, "a-bot").rules[0]["source_text"] == "Phone numbers stay inside."
@@ -506,7 +510,7 @@ def test_read_stored_compiles_a_row_in_the_envelope_it_is_given(tmp_path):
     broken = _envelope_of_its_own(tmp_path, rule_combining_mode="bogus")
     args = (ORGANISATION, "", {"name": "p", "version": "1"}, "x", [rule()], [])
     assert read_stored(*args) is not None
-    assert read_stored(*args, source=broken) is None
+    assert read_stored(*args, source=broken).rules == []
     with pytest.raises(WriteRefused, match="rule_combining_mode"):
         compiles_alone(read_stored(*args), source=broken)
 
@@ -582,13 +586,13 @@ def test_a_row_is_checked_again_when_the_envelope_changes(postgres_pool, tmp_pat
     store.replace(write(rule()), scope_kind=ORGANISATION)
 
     checked: list[str] = []
-    real = rules_module.read_stored
+    real = rules_module.check_stored
 
     def spy(*args, **kwargs):
         checked.append(kwargs["catalogue"]["policy_id"])
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(rules_module, "read_stored", spy)
+    monkeypatch.setattr(rules_module, "check_stored", spy)
     store.composed()
     store.composed()
     assert checked == ["first"]  # unchanged row, unchanged envelope: checked once
@@ -601,6 +605,46 @@ def test_a_row_is_checked_again_when_the_envelope_changes(postgres_pool, tmp_pat
     # In an envelope no rule compiles in, the row is refused, and the refusal is not kept.
     own.write_text(json.dumps({**json.loads(own.read_text()), "rule_combining_mode": "bogus"}))
     catalog.reload()
-    assert store.stored(ORGANISATION) is None
-    assert store.stored(ORGANISATION) is None
+    assert store.stored(ORGANISATION).rules == []
+    assert store.stored(ORGANISATION).rules == []
     assert checked[2:] == ["second, and longer", "second, and longer"]
+
+
+# --- a stored write keeps its valid rules (review round 10, finding 2) ----------------------
+
+_DESTINATION_ONLY = {k: v for k, v in rule("OLD-DEST").items() if k != "data_items"}
+
+
+@pytest.mark.postgres
+def test_the_postgres_store_keeps_a_mixed_rows_valid_rules_and_checks_it_on_every_read(postgres_pool, monkeypatch):
+    from sentry.store.postgres import PostgresRuleStore
+    from sentry.store.postgres import rules as rules_module
+
+    allow = rule("OLD-ALLOW", rule_decision={"enforcement_type": "allow"})
+    _insert_row(postgres_pool, ORGANISATION, "", [rule("R1"), allow, _DESTINATION_ONLY])
+    store = PostgresRuleStore(postgres_pool)
+
+    checked: list[str] = []
+    real = rules_module.check_stored
+
+    def spy(kind, *rest, **kwargs):
+        checked.append(kind)
+        return real(kind, *rest, **kwargs)
+
+    monkeypatch.setattr(rules_module, "check_stored", spy)
+    composed = store.composed()
+    assert [r["rule_id"] for r in composed.organisation.rules] == ["R1", "OLD-DEST"]
+    assert "org/R1" in composed.rego and "org/OLD-DEST" in composed.rego and "OLD-ALLOW" not in composed.rego
+    assert [r["rule_id"] for r in store.stored(ORGANISATION).rules] == ["R1", "OLD-DEST"]
+    assert checked == [ORGANISATION, ORGANISATION]  # a rule skipped: the row is not kept
+
+
+@pytest.mark.opa
+def test_an_old_destination_only_rule_is_enforced(opa):
+    from sentry.data_rules.written import compose_policy, read_stored
+    from tests.store._writes import flow
+
+    stored = read_stored(ORGANISATION, "", {"name": "Old policy", "version": "v0"}, "old", [_DESTINATION_ONLY], [])
+    assert opa.put_policy(compose_policy(stored, []).rego).status_code == 200
+    decision = opa.decide(flow(entity="PHONE_NUMBER"))
+    assert decision.enforcement_type == "block" and decision.triggered_rules == ["org/OLD-DEST"]

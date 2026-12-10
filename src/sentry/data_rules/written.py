@@ -53,10 +53,14 @@ __all__ = [
     "Write",
     "WriteRefused",
     "NAMES_THE_DATA",
+    "NAMES_A_CONDITION",
     "check_scope",
     "check_write",
+    "has_a_condition",
     "names_the_data",
     "read_stored",
+    "check_stored",
+    "StoredRead",
     "compiles_alone",
     "compose",
     "composed_version",
@@ -181,19 +185,44 @@ def _nonempty_str(value: Any) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
 
-#: Why a written rule that does not name its data is refused (:func:`names_the_data`).
+#: Why the split refuses a rule that does not name its data (:func:`names_the_data`).
 NAMES_THE_DATA = "a data rule names the data, in one entry"
+
+#: Why :func:`check_write` refuses a rule with no condition (:func:`has_a_condition`).
+NAMES_A_CONDITION = "a data rule names at least one condition: a data item, a destination, an event type or a lineage"
 
 
 def names_the_data(rule: Any) -> bool:
     """Whether *rule* names the data it covers: its ``data_items`` is one entry, a non-empty
-    object. The one rule :func:`check_write` and the split
-    (:func:`sentry.policy_split.errors_of`) hold a written rule to, refused with
-    :data:`NAMES_THE_DATA`. A rule that names no data, and so perhaps no condition at all
-    (no data, destination, event type or lineage), compiled to ``if { true }``: it fired on
-    every call."""
+    object. The split's own rule (:func:`sentry.policy_split.errors_of`, refused with
+    :data:`NAMES_THE_DATA`), stricter than the write path's (:func:`has_a_condition`): the
+    split writes a rule for each kind of data a sentence names, so a rule of its own that
+    names none is a sentence it misread. A write from another writer, or one stored before
+    the split held to it (a destination-only rule, say), is held to :func:`has_a_condition`
+    only."""
     items = rule.get("data_items") if isinstance(rule, dict) else None
     return isinstance(items, list) and len(items) == 1 and isinstance(items[0], dict) and bool(items[0])
+
+
+def _a_nonempty_entry(value: Any) -> bool:
+    return isinstance(value, list) and any(isinstance(entry, dict) and bool(entry) for entry in value)
+
+
+def has_a_condition(rule: Any) -> bool:
+    """Whether *rule* names at least one condition: a non-empty ``data_items`` entry, a
+    non-empty ``data_destinations`` entry, an ``event_type`` or a ``data_lineage``. What
+    :func:`check_write` holds a written rule to, refused with :data:`NAMES_A_CONDITION`: a
+    rule with none compiled to ``if { true }`` and fired on every call. The split holds its
+    own rules to the stricter :func:`names_the_data`."""
+    if not isinstance(rule, dict):
+        return False
+    lineage = rule.get("data_lineage")
+    return (
+        _a_nonempty_entry(rule.get("data_items"))
+        or _a_nonempty_entry(rule.get("data_destinations"))
+        or rule.get("event_type") not in (None, "")
+        or (isinstance(lineage, dict) and bool(lineage))
+    )
 
 
 def _check_rule(rule: Any, i: int, write_scope: tuple[str, str]) -> list[str]:
@@ -208,21 +237,26 @@ def _check_rule(rule: Any, i: int, write_scope: tuple[str, str]) -> list[str]:
         errors.append(f"{where}: rule_id is 1 to {MAX_RULE_ID} letters, digits, '.', '_' or '-'")
     if not _nonempty_str(rule.get("source_text")):
         errors.append(f"{where}: source_text, the sentence verbatim, is required")
-    if not names_the_data(rule):
-        errors.append(f"{where}.data_items: {NAMES_THE_DATA}")
+    if not has_a_condition(rule):
+        errors.append(f"{where}: {NAMES_A_CONDITION}")
+    items = rule.get("data_items", [])
+    if not isinstance(items, list) or len(items) > 1:
+        errors.append(f"{where}: data_items has at most one entry")
     else:
-        item = rule["data_items"][0]
-        extra = set(item) - ITEM_FIELDS
-        if extra:
-            errors.append(f"{where}.data_items[0]: does not use {', '.join(sorted(extra))}")
-        entities = item.get("entities")
-        if entities is not None and (
-            not isinstance(entities, list)
-            or len(entities) != 1
-            or not isinstance(entities[0], dict)
-            or set(entities[0]) != {"category"}
-        ):
-            errors.append(f"{where}.data_items[0].entities: one entry naming only a category")
+        for item in items:
+            if not isinstance(item, dict):
+                continue  # the rule schema refuses it, when the write is compiled
+            extra = set(item) - ITEM_FIELDS
+            if extra:
+                errors.append(f"{where}.data_items[0]: does not use {', '.join(sorted(extra))}")
+            entities = item.get("entities")
+            if entities is not None and (
+                not isinstance(entities, list)
+                or len(entities) != 1
+                or not isinstance(entities[0], dict)
+                or set(entities[0]) != {"category"}
+            ):
+                errors.append(f"{where}.data_items[0].entities: one entry naming only a category")
     dests = rule.get("data_destinations", [])
     if not isinstance(dests, list) or len(dests) > 1:
         errors.append(f"{where}: data_destinations has at most one entry")
@@ -331,6 +365,21 @@ def check_write(body: Any, *, scope_kind: str, agent_name: str = "") -> Write:
     return Write(scope_kind, agent_name, dict(policy), body["writer"], _with_risk_level(rules), list(unclear))
 
 
+@dataclasses.dataclass(frozen=True)
+class StoredRead:
+    """What :func:`check_stored` made of one stored write: the :class:`Write` it enforces
+    (``None`` when the write itself is refused), and the ids of the rules it skipped."""
+
+    write: Write | None
+    skipped: tuple[Any, ...] = ()
+
+    @property
+    def complete(self) -> bool:
+        """Whether the whole write passed: a write, and no rule skipped. Only such a read is
+        one a store may keep (a refusal is checked again on every read)."""
+        return self.write is not None and not self.skipped
+
+
 def read_stored(
     scope_kind: Any,
     agent_name: Any,
@@ -342,16 +391,42 @@ def read_stored(
     source: catalog.Source = None,
     catalogue: dict[str, Any] | None = None,
 ) -> Write | None:
+    """The :class:`Write` :func:`check_stored` keeps of one stored write: its valid rules,
+    or ``None`` when the write itself is refused."""
+    return check_stored(
+        scope_kind, agent_name, policy, writer, rules, unclear, source=source, catalogue=catalogue
+    ).write
+
+
+def check_stored(
+    scope_kind: Any,
+    agent_name: Any,
+    policy: Any,
+    writer: Any,
+    rules: Any,
+    unclear: Any,
+    *,
+    source: catalog.Source = None,
+    catalogue: dict[str, Any] | None = None,
+) -> StoredRead:
     """One stored write as a store reads it, held to :func:`check_write` (and so to
     :func:`check_scope`) as if it were written today, and compiled on its own against the
     rule schema (:func:`compiles_alone`, in the envelope of the catalogue at *source*, the
-    store's ``rules_source``: what :func:`compose` composes with), fail closed: the
-    :class:`Write`, or ``None`` for
-    a row either refuses (stored before the check, or by another writer of the table),
-    with a warning naming its scope and rule ids only. A row skipped is never enforced,
-    and never blocks another scope's replace: :func:`check_write` holds a rule to the
-    subset of fields from text, not to the whole schema (an ``unless`` or a list entry of
-    the wrong type passes it), and such a row would fail the whole policy's compile.
+    store's ``rules_source``: what :func:`compose` composes with), fail closed on each rule:
+
+    - a write that passes whole is kept whole;
+    - else each rule is checked and compiled alone, in the write: a rule that fails
+      (stored before the check, or by another writer of the table) is skipped, the others
+      are kept and enforced (a rule id given twice is kept the first time). The skip is
+      logged at error, naming the scope and the rule ids only. A write whose every rule
+      fails gives its scope no rules (a :class:`Write` with none), logged at error too;
+    - a write that fails without its rules (its policy, writer, scope or unclear sentences,
+      or rules that are not a list) is ``None``, logged at error.
+
+    A rule skipped is never enforced, and never blocks another scope's replace:
+    :func:`check_write` holds a rule to the subset of fields from text, not to the whole
+    schema (an ``unless`` or a list entry of the wrong type passes it), and such a rule
+    would fail the whole policy's compile.
 
     *catalogue* is the catalogue already loaded from *source*, when the caller has it (a
     store that keys its cache on the envelope checks against the very one it keyed on).
@@ -366,21 +441,68 @@ def read_stored(
     else:
         scope = {"kind": scope_kind, "processing_agents": [agent_name]}
     body = {"policy": policy, "scope": scope, "writer": writer, "rules": rules, "unclear": unclear}
+    # Anything a malformed row raises on its way through the check or the compiler, not
+    # only WriteRefused, refuses that row or rule: fail closed on it, never on every scope.
     try:
-        stored = check_write(body, scope_kind=scope_kind, agent_name=agent_name)
-        _compile_alone(stored, catalogue)
-        return stored
-    except Exception:
-        # WriteRefused, or anything else a malformed row raises on its way through the
-        # compiler: fail closed on the row, never on every scope.
-        ids = [r.get("rule_id") for r in rules if isinstance(r, dict)] if isinstance(rules, list) else []
-        log.warning(
+        whole = check_write(body, scope_kind=scope_kind, agent_name=agent_name)
+        _compile_alone(whole, catalogue)
+        return StoredRead(whole)
+    except Exception:  # noqa: BLE001 - some rule, or the write itself, is refused: see which
+        pass
+    ids = tuple(r.get("rule_id") for r in rules if isinstance(r, dict)) if isinstance(rules, list) else ()
+    where = (_clip(scope_kind), _clip(agent_name))
+    try:
+        if not isinstance(rules, list):
+            raise WriteRefused(["rules is a list"])
+        bare = check_write({**body, "rules": []}, scope_kind=scope_kind, agent_name=agent_name)
+    except Exception:  # noqa: BLE001
+        log.error(
             "written rules: stored write of scope %r agent %r (rule ids %s) fails the write check; ignored",
-            _clip(scope_kind),
-            _clip(agent_name),
-            ", ".join(repr(_clip(i)) for i in ids) or "none",
+            *where,
+            _ids(ids),
         )
-        return None
+        return StoredRead(None, ids)
+    kept: list[dict[str, Any]] = []
+    skipped: list[Any] = []
+    for rule in rules:
+        rule_id = rule.get("rule_id") if isinstance(rule, dict) else None
+        try:
+            if any(k["rule_id"] == rule_id for k in kept):
+                raise WriteRefused([f"rule_id given twice: {rule_id}"])
+            one = check_write({**body, "rules": [rule]}, scope_kind=scope_kind, agent_name=agent_name)
+            _compile_alone(one, catalogue)
+        except Exception:  # noqa: BLE001
+            skipped.append(rule_id)
+            continue
+        kept.append(one.rules[0])
+    write = dataclasses.replace(bare, rules=kept)
+    if kept:
+        try:
+            _compile_alone(write, catalogue)
+        except Exception:  # noqa: BLE001 - each compiled alone, not together: none is kept
+            skipped, kept = list(ids), []
+            write = bare
+    if kept:
+        log.error(
+            "written rules: stored write of scope %r agent %r: rule ids %s fail the write check; "
+            "skipped, rule ids %s kept",
+            *where,
+            _ids(skipped),
+            _ids(r["rule_id"] for r in kept),
+        )
+    else:
+        log.error(
+            "written rules: stored write of scope %r agent %r: every rule (rule ids %s) fails the write check; "
+            "the scope has no rules",
+            *where,
+            _ids(skipped),
+        )
+    return StoredRead(write, tuple(skipped))
+
+
+def _ids(ids: Iterable[Any]) -> str:
+    """Rule ids for a log line, each clipped (:func:`_clip`), or ``none``."""
+    return ", ".join(repr(_clip(i)) for i in ids) or "none"
 
 
 def compiles_alone(write: Write, *, source: catalog.Source = None) -> None:

@@ -455,52 +455,132 @@ def test_the_sentences_are_read_without_copying_a_rule(monkeypatch):
     }
 
 
-# --- a written rule names its data (review round 9, finding 1) ------------------------------
+# --- a written rule names a condition (review round 9, finding 1; round 10, finding 2) -------
+
+
+@pytest.mark.parametrize(
+    ("fields", "reason"),
+    [
+        ({}, "rules[0]: " + written.NAMES_A_CONDITION),  # compiled to `if { true }`: blocked every call
+        ({"data_items": [{}]}, "rules[0]: " + written.NAMES_A_CONDITION),
+        ({"data_items": ["PII"]}, "rules[0]: " + written.NAMES_A_CONDITION),
+        ({"data_items": "PII"}, "rules[0]: data_items has at most one entry"),
+        (
+            {"data_items": [{"regulatory_tags": ["PII"]}, {"list_of_entities": ["SSN"]}]},
+            "rules[0]: data_items has at most one entry",
+        ),
+        ({"data_destinations": [{}]}, "rules[0]: " + written.NAMES_A_CONDITION),
+        ({"event_type": ""}, "rules[0]: " + written.NAMES_A_CONDITION),
+        ({"data_lineage": {}}, "rules[0]: " + written.NAMES_A_CONDITION),
+    ],
+    ids=[
+        "no-condition",
+        "empty-item",
+        "item-not-an-object",
+        "not-a-list",
+        "two-items",
+        "empty-destination",
+        "empty-event-type",
+        "empty-lineage",
+    ],
+)
+def test_a_written_rule_with_no_condition_is_refused(fields, reason):
+    rule = {k: v for k, v in _rule().items() if k not in ("data_items", "data_destinations")}
+    rule.update(fields)
+    with pytest.raises(written.WriteRefused) as refused:
+        written.check_write(_write(rule), scope_kind="organisation")
+    assert reason in refused.value.errors
 
 
 @pytest.mark.parametrize(
     "fields",
     [
-        {},  # no condition at all: it compiled to `if { true }` and blocked every call
         {"data_destinations": [{"data_destination_types": ["github"]}]},
         {"event_type": "external_sharing"},
         {"data_lineage": {"transformations": ["RAW"]}},
-        {"data_items": [{}]},
-        {"data_items": ["PII"]},
-        {"data_items": "PII"},
-        {"data_items": [{"regulatory_tags": ["PII"]}, {"list_of_entities": ["SSN"]}]},
+        {"data_items": [{"list_of_entities": ["EMAIL"]}]},
     ],
-    ids=[
-        "no-condition",
-        "destination-only",
-        "event-type-only",
-        "lineage-only",
-        "empty-item",
-        "item-not-an-object",
-        "not-a-list",
-        "two-items",
-    ],
+    ids=["destination-only", "event-type-only", "lineage-only", "data-only"],
 )
-def test_a_written_rule_that_names_no_data_is_refused(fields):
+def test_a_written_rule_with_one_condition_is_taken(fields):
+    """Round 9 refused every rule that named no data item, and read_stored then dropped a
+    stored write with a destination-only rule whole: a fail-open. The write path asks for
+    one condition, of any kind."""
     rule = {k: v for k, v in _rule().items() if k not in ("data_items", "data_destinations")}
     rule.update(fields)
-    with pytest.raises(written.WriteRefused) as refused:
-        written.check_write(_write(rule), scope_kind="organisation")
-    assert f"rules[0].data_items: {written.NAMES_THE_DATA}" in refused.value.errors
+    taken = written.check_write(_write(rule), scope_kind="organisation")
+    written.compile_composed(written.compose(taken, []))
+    assert taken.rules[0]["rule_id"] == "R1"
 
 
-def test_the_write_check_and_the_split_read_one_rule_for_the_data(monkeypatch):
-    """check_write took a rule the split refuses (no data named); both read names_the_data."""
+def test_the_split_keeps_its_stricter_rule_for_the_data():
+    """The split's errors_of still asks a rule of its own to name its data (names_the_data);
+    check_write asks for a condition only."""
     from sentry.policy_split import dg_rules
     from sentry.policy_split.dg_vocabulary import shipped_vocabulary
 
-    asked = []
-    monkeypatch.setattr(written, "names_the_data", lambda rule: asked.append(rule["rule_id"]) or False)
-    with pytest.raises(written.WriteRefused, match="names the data"):
-        written.check_write(_write(_rule()), scope_kind="organisation")
-    errors = dg_rules.errors_of(_rule("R2"), shipped_vocabulary())
-    assert f"data_items: {written.NAMES_THE_DATA}" in errors
-    assert asked == ["R1", "R2"]
+    destination_only = {k: v for k, v in _rule().items() if k != "data_items"}
+    written.check_write(_write(destination_only), scope_kind="organisation")
+    assert f"data_items: {written.NAMES_THE_DATA}" in dg_rules.errors_of(destination_only, shipped_vocabulary())
+    assert f"data_items: {written.NAMES_THE_DATA}" not in dg_rules.errors_of(_rule(), shipped_vocabulary())
+
+
+_STORED = (written.ORGANISATION, "", {"name": "Old policy", "version": "v0"}, "old-writer")
+
+
+def test_an_old_destination_only_rule_is_kept_when_read(caplog):
+    destination_only = {k: v for k, v in _rule("OLD-DEST").items() if k != "data_items"}
+    with caplog.at_level("WARNING", logger="sentry.data_rules.written"):
+        read = written.check_stored(*_STORED, [destination_only], [])
+    assert read.complete and [r["rule_id"] for r in read.write.rules] == ["OLD-DEST"]
+    assert "org/OLD-DEST" in written.compose_policy(read.write, []).rego
+    assert caplog.records == []
+
+
+def test_a_mixed_stored_write_skips_only_its_failing_rules(caplog):
+    """read_stored dropped the whole write when one rule failed: the valid ones were not
+    enforced. The failing rules are skipped, the valid ones kept, the skip logged at error
+    (scope and rule ids only)."""
+    good = _rule("GOOD")
+    destination_only = {k: v for k, v in _rule("DEST").items() if k != "data_items"}
+    allow = _rule("ALLOW", rule_decision={"enforcement_type": "allow"})  # a rule from text never allows
+    no_condition = {k: v for k, v in _rule("BARE").items() if k not in ("data_items", "data_destinations")}
+    bad_unless = _rule("UNLESS", unless={"accessing_user_roles": "admin"})  # the schema refuses it
+    twice = _rule("GOOD", text="Never post phone numbers.")
+    rules = [good, allow, destination_only, no_condition, bad_unless, twice]
+    with caplog.at_level("WARNING", logger="sentry.data_rules.written"):
+        read = written.check_stored(*_STORED, rules, [])
+    assert not read.complete
+    assert [r["rule_id"] for r in read.write.rules] == ["GOOD", "DEST"]
+    assert read.write.rules[0]["source_text"] == good["source_text"]
+    assert read.skipped == ("ALLOW", "BARE", "UNLESS", "GOOD")
+    rego = written.compose_policy(read.write, []).rego
+    assert "org/GOOD" in rego and "org/DEST" in rego and "org/ALLOW" not in rego
+
+    (record,) = caplog.records
+    assert record.levelname == "ERROR" and "skipped" in record.getMessage()
+    message = record.getMessage()
+    assert "'organisation'" in message and "'ALLOW'" in message and "'BARE'" in message and "'GOOD'" in message
+    assert "Email" not in message and "old-writer" not in message and "admin" not in message
+    assert written.read_stored(*_STORED, rules, []) == read.write
+
+
+def test_a_stored_write_whose_every_rule_fails_gives_its_scope_no_rules(caplog):
+    allow = _rule("ALLOW", rule_decision={"enforcement_type": "allow"})
+    with caplog.at_level("WARNING", logger="sentry.data_rules.written"):
+        read = written.check_stored(*_STORED, [allow], [])
+    assert read.write is not None and read.write.rules == [] and read.skipped == ("ALLOW",)
+    assert written.compose(read.write, [])["rules"] == []
+    (record,) = caplog.records
+    assert record.levelname == "ERROR" and "every rule" in record.getMessage() and "'ALLOW'" in record.getMessage()
+
+
+def test_a_stored_write_that_fails_without_its_rules_is_ignored(caplog):
+    with caplog.at_level("WARNING", logger="sentry.data_rules.written"):
+        read = written.check_stored(written.ORGANISATION, "", {"name": ""}, "old-writer", [_rule()], [])
+    assert read.write is None and not read.complete
+    (record,) = caplog.records
+    assert record.levelname == "ERROR" and "'R1'" in record.getMessage() and "ignored" in record.getMessage()
 
 
 def test_compose_grows_one_list_of_rules_never_one_per_agent(monkeypatch):

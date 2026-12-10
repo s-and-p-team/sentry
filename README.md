@@ -291,7 +291,10 @@ mine = split(agent_text, own_operations, {"support-bot": agents["support-bot"]},
 - **Checked.** Each sentence's data rules are checked together against dg's schema, the
   subset of fields a rule from text may use, the outcomes, the scope, the agents and the
   roles (`errors_of`). A failing sentence is asked for once more with the errors; still
-  failing, it is reported in `unclear`, never kept in part.
+  failing, it is reported in `unclear`, never kept in part. A rule of the split's names
+  the data it covers, in one `data_items` entry (`written.names_the_data`): stricter than
+  the write path, which asks only for a condition (below), since the split writes one rule
+  per kind of data a sentence names.
 - **dg's vocabulary in-process.** The schema, the entity table and the shipped catalogue
   default to the ones sentry ships (`shipped_vocabulary()`, built once per process and shared:
   it is frozen; `shipped_catalogue()`); the split makes no HTTP call to dg. A caller that wants a running dg's passes
@@ -473,10 +476,11 @@ policy.sentences(["agent/support-bot/R1", "0000"])
 ```
 
 - `check_write` checks a write against the subset of dg's rule format a rule from text may
-  use: one `data_items` entry, a non-empty object (`names_the_data`: a rule names the data
-  it covers, the split's rule too, so a rule with no condition, which compiled to
-  `if { true }` and fired on every call, is refused), at most one `data_destinations`
-  entry, `data_lineage` naming
+  use: at least one condition (`has_a_condition`: a non-empty `data_items` entry, a
+  non-empty `data_destinations` entry, an `event_type` or a `data_lineage`; a rule with
+  none, which compiled to `if { true }` and fired on every call, is refused with
+  `NAMES_A_CONDITION`; the split holds its own rules to the stricter `names_the_data`), at
+  most one `data_items` and one `data_destinations` entry, `data_lineage` naming
   `transformations` only, `processing_agents` only from an agent's scope, an outcome in
   `ENFORCEMENT_TYPES`, unique rule ids, and a scope that is `organisation` (no agent name)
   or `agent` (with one; `check_scope`, what the Postgres table's CHECKs hold a row to, so
@@ -670,10 +674,15 @@ catalogue = CachedCatalogue(dests, ttl=5, internal_patterns=["*.svc.cluster.loca
   and only then keeps it. Any error keeps nothing. `composed()` and `stored(scope_kind,
   agent_name)` read what is kept. The Postgres store holds each row it reads to the write
   check and compiles it on its own against the rule schema, in the envelope of the store's
-  `rules_source`, the one the policy is composed with (`written.read_stored(...,
-  source=)`, `compiles_alone(write, source=)`): a row
-  that fails either (stored before the check, or by another writer of the table) is skipped with a warning naming its scope and rule ids,
-  so it is never enforced and never blocks another scope's `replace()`. It checks each row
+  `rules_source`, the one the policy is composed with (`written.check_stored(...,
+  source=)`, `read_stored`, `compiles_alone(write, source=)`). A row that passes whole is
+  kept whole. Otherwise each rule is checked and compiled alone: a rule that fails (stored
+  before the check, or by another writer of the table) is skipped, the row's other rules
+  are kept and enforced, and the skip is logged at error naming the scope and rule ids
+  only. A row whose every rule fails gives its scope no rules (for the organisation, not
+  the shipped catalogue's either), logged at error; a row that fails without its rules
+  (its policy, writer or unclear sentences) is skipped whole, logged at error. A rule
+  skipped is never enforced and never blocks another scope's `replace()`. It checks each row
   once per content and envelope: a row that passed is kept in the store by the SHA-256 of
   the row and of its `rules_source`'s envelope, so a row unchanged since it was read, in an
   unchanged envelope, is not checked again; a refusal is never kept, so a refused row is
@@ -1136,10 +1145,11 @@ slice issues it names hold the detail.
   naming its source and pattern. The rows themselves stay in the table until their writer
   rewrites them; no migration changes them.
 - **Written rules stored before the write check are skipped when read, not deleted.** A
-  `written_rules` row that `check_write` refuses, or that does not compile on its own (an
-  `unless` or a list entry of the wrong type, which the schema refuses), stays in the
-  table, unenforced, until its scope is written again. Each row is compiled alone when read,
-  so a bad row never refuses another scope's write.
+  rule of a `written_rules` row that `check_write` refuses, or that does not compile on its
+  own (an `unless` or a list entry of the wrong type, which the schema refuses), stays in
+  the table, unenforced, until its scope is written again; the row's other rules are
+  enforced. Each rule is compiled alone when read, so a bad one never refuses another
+  scope's write. Every read of such a row logs the skip at error.
 - **A failed COMMIT's or publish's re-publish is best effort.** It takes the advisory lock again, reads
   what is stored then (a writer that committed in between included) and publishes that;
   if OPA cannot be reached, OPA may serve a policy that is not the stored one until
