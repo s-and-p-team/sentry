@@ -403,7 +403,9 @@ class OpaClient:
             try:
                 body = response.json()
             except (json.JSONDecodeError, ValueError, RecursionError) as exc:
-                raise OpaResponseError(f"OPA response was not valid JSON: {exc}") from exc
+                raise OpaResponseError(
+                    f"OPA response was not valid JSON ({type(exc).__name__})", detail=_brief(str(exc))
+                ) from exc
             return _parse_decision(body)
 
         if last_timeout is not None:

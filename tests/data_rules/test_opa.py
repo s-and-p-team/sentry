@@ -691,3 +691,19 @@ def test_a_policy_puts_failure_never_quotes_opas_answer(status):
     with pytest.raises(OpaRequestError) as raised:
         client.put_policy("package x")
     assert _ECHO not in str(raised.value) and _ECHO in raised.value.detail
+
+
+@pytest.mark.parametrize(
+    ("body", "error"),
+    [(b"not json", "JSONDecodeError"), (b'{"result": "\xff"}', "UnicodeDecodeError")],
+    ids=["not-json", "not-utf-8"],
+)
+def test_an_answer_that_is_not_json_names_the_error_type_only(body, error):
+    """Review round 9, finding 4: the message interpolated the decode error, which the other
+    paths keep in .detail. It names the error's type; what the decoder said is its detail."""
+    client = _client(lambda request: httpx.Response(200, content=body))
+    with pytest.raises(OpaResponseError) as raised:
+        client.evaluate(interaction_id="ix1", opa_input=_opa_input())
+    assert str(raised.value) == f"OPA response was not valid JSON ({error})"
+    assert type(raised.value.__cause__).__name__ == error
+    assert raised.value.detail == repr(str(raised.value.__cause__))
