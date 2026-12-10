@@ -286,6 +286,7 @@ found.role_rules   # [RoleRule(text, kind="grant" | "restrict", operations, agen
 found.data_rules   # [dict]: dg's rule format, each checked against the schema
 found.unclear      # [Unclear(text, reason)]
 found.unmatched    # role rules refused for their quote, their kind, their names, or a grant naming nothing (checked)
+found.already_allowed  # [str]: sentences that only permit what is allowed anyway, verbatim (no rule)
 
 # One agent's policy: that agent alone, and its scope.
 mine = split(agent_text, own_operations, {"support-bot": agents["support-bot"]}, roles,
@@ -296,6 +297,13 @@ mine = split(agent_text, own_operations, {"support-bot": agents["support-bot"]},
   rule's a whole sentence. One that is not is asked for once more, then refused. A data rule
   refused so takes the other rules of its sentence with it: the sentence is reported once in
   `unclear`, and none of its rules is kept.
+- **Every sentence is placed.** A statement of the policy (a sentence, or a line; a heading,
+  a list marker or a blank line is none) that no kept role rule, data rule, `unclear`,
+  `unmatched` or `already_allowed` entry covers is reported in `unclear` as `not split`. So
+  is one covered only in part, when a word other than a connective ("and", "but") is left
+  over: a compound sentence whose second clause the model dropped is reported whole. The
+  report adds to the split, never removes a rule. An `already_allowed` entry that is not
+  verbatim is left out, and covers nothing.
 - **A grant names what it allows.** An empty `operations` or `agents` means "every". A grant
   with both empty would open every operation through every agent, so `checked` refuses it
   (unmatched, `grant names no operation or agent: ...`). A restrict with both empty is kept:

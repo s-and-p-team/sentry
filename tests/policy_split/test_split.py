@@ -126,6 +126,7 @@ def test_the_component_exports_its_models_and_calls():
         "GRANT_NAMES_NOTHING",
         "KIND_UNCLEAR",
         "NOT_A_DG_RULE",
+        "NOT_SPLIT",
         "NOT_VERBATIM",
         "ORGANISATION",
         "OUTCOMES",
@@ -220,13 +221,13 @@ def test_a_clause_differing_only_in_whitespace_is_quoted_as_the_policy_writes_it
 def test_a_clause_that_is_not_verbatim_is_asked_for_again_and_the_verbatim_retry_is_kept():
     paraphrase = CLOSE.model_copy(update={"text": "Issues may be closed only by testers"})
     with fake_llm(paraphrase, QA, quotes=["Only testers close an issue"]) as seam:
-        found = split(STORY, *FACTS)
+        found = split(COMPOUND, *FACTS)
     assert found.role_rules == [CLOSE, QA] and found.unmatched == [] and found.unclear == []
     # One retry, for that rule alone, handed the policy and the text that was not verbatim.
     (retry,) = retries(seam)
     system, human = retry
     assert system.content == REQUOTE_INSTRUCTIONS
-    assert STORY in human.content and "Issues may be closed only by testers" in human.content
+    assert COMPOUND in human.content and "Issues may be closed only by testers" in human.content
     assert "GitHub.issue_write.close" in human.content and "qa-signoff" not in human.content
 
 
@@ -236,10 +237,13 @@ def test_a_retry_that_is_still_not_verbatim_refuses_the_rule_and_reports_it():
         text="No PII leaves.", regulatory_tags=["PII"], destination_categories=["external"], outcome="block"
     )
     with fake_llm(paraphrase, QA, data, quotes=["Testers alone close issues", "PII never leaves"]) as seam:
-        found = split(STORY, *FACTS)
+        found = split(COMPOUND, *FACTS)
     assert found.role_rules == [QA] and found.data_rules == []
     assert found.unmatched == ["not quoted verbatim: Issues may be closed only by testers"]
-    assert [(u.text, u.reason.split(":")[0]) for u in found.unclear] == [("No PII leaves.", "not quoted verbatim")]
+    assert [(u.text, u.reason.split(":")[0]) for u in found.unclear] == [
+        ("No PII leaves.", "not quoted verbatim"),
+        (COMPOUND, "not split"),  # its first clause is in no rule: the refused quote is not verbatim
+    ]
     assert refused("x") == "not quoted verbatim: x"
     # Once more per rule, never a second retry.
     assert len(retries(seam)) == 2

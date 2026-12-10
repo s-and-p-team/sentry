@@ -12,7 +12,8 @@ agent's), split into the rules Sentry enforces on an agent's tool calls.
   checked against dg's schema and the values of dg's enums and entity list (``dg_rules``).
 - **Unclear**: sentences the split reports, with a reason, rather than enforce: a sentence no rule
   field expresses, a conflict (the stricter sentence is kept), an instruction inside the policy.
-  A sentence that only permits what is allowed anyway makes nothing and is not reported.
+  A sentence that only permits what is allowed anyway makes nothing and is listed in
+  ``already_allowed``. A sentence the split placed nowhere is reported too (``NOT_SPLIT``).
 - **Unmatched**: role rules refused for their quote, their kind or their names, and grants that
   name no operation and no agent (``blanket``: a grant names what it allows).
 
@@ -53,6 +54,7 @@ from .split import (
     GRANT_NAMES_NOTHING,
     KIND_UNCLEAR,
     NOT_A_DG_RULE,
+    NOT_SPLIT,
     NOT_VERBATIM,
     blanket,
     checked,
@@ -68,6 +70,7 @@ __all__ = [
     "GRANT_NAMES_NOTHING",
     "KIND_UNCLEAR",
     "NOT_A_DG_RULE",
+    "NOT_SPLIT",
     "NOT_VERBATIM",
     "ORGANISATION",
     "OUTCOMES",
