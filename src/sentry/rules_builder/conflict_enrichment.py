@@ -15,15 +15,22 @@ once against the candidate ``policy_text``. On ANY quote-validation failure the 
 with ``quotes_verified=False`` and the explanation falls back to the structural synthesized
 description (identify-never-reconcile design decision: surface, never drop — reversing
 the earlier settled design Q15/Q16, which had decided the on-``/apply`` report would be quote-less / no-LLM).
+So too when a pair's explain call fails (an :class:`~sentry.llm.LLMError`: unreachable, refused
+credentials, an unparseable answer): that pair keeps its structural report, unverified, and the
+others are still explained.
 """
 
-from sentry.llm import LLMSettings, load_llm_settings
+import logging
+
+from sentry.llm import LLMError, LLMSettings, load_llm_settings
 from sentry.models import PolicyRule
 
 from .diagnostic import ExplainResult, quotes_verified
 from .diagnostic_models import Conflict, ConflictReport
 from .graph import _role_focal, _scope_focal, _structured_call
 from .prompts import build_explain_messages
+
+log = logging.getLogger(__name__)
 
 
 def _explain_pair(policy_text: str, role, scope, hint: str, *, settings: LLMSettings | None = None) -> ExplainResult:
@@ -57,15 +64,25 @@ def enrich_report(
     (:func:`~sentry.rules_builder.diagnostic.quotes_verified`); otherwise the conflict is kept
     with ``quotes_verified=False`` and the explanation falls back to the structural synthesized
     description. ``status`` is unchanged (the conflict set is neither grown nor shrunk —
-    enrichment never reconciles). ``settings`` are the LLM settings of every explain call; with
-    none given, they are read once from ``LLM_*``."""
+    enrichment never reconciles). A pair whose explain call fails with an
+    :class:`~sentry.llm.LLMError` keeps its structural report with ``quotes_verified=False``, and
+    the next pair is explained: one failure never drops the report. ``settings`` are the LLM
+    settings of every explain call; with none given, they are read once from ``LLM_*``."""
     if settings is None and report.conflicts:
         settings = load_llm_settings()
     typed = {(r.role.id, r.scope.id): (r.role, r.scope) for r in rules}
     enriched: list[Conflict] = []
     for c in report.conflicts:
         role, scope = typed[(c.role.id, c.scope.id)]
-        result = _explain_pair(policy_text, role, scope, c.explanation, settings=settings)
+        try:
+            result = _explain_pair(policy_text, role, scope, c.explanation, settings=settings)
+        except LLMError as exc:
+            # The sanitized error's type only: the pair is kept as the detector found it.
+            log.warning(
+                "conflict enrichment: the pair %s / %s was not explained (%s)", role.id, scope.id, type(exc).__name__
+            )
+            enriched.append(c.model_copy(update={"quotes_verified": False}))
+            continue
         granting = list(result.granting_quotes)
         prohibiting = list(result.prohibiting_quotes)
         verified = quotes_verified(granting, prohibiting, policy_text)

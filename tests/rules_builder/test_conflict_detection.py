@@ -266,3 +266,49 @@ def test_quotes_verified_needs_both_sides():
     assert not quotes_verified([], [_DENY], _POLICY)
     assert not quotes_verified([], [], _POLICY)
     assert not quotes_verified([_GRANT, ""], [_DENY], _POLICY)
+
+
+# --- one pair's failed explain call drops nothing (review round 9, finding 2) ---------------
+
+
+def test_a_pair_whose_explain_call_fails_keeps_its_structural_report_and_the_rest_are_explained(caplog):
+    """One _explain_pair failure escaped enrich_report and the whole report was lost. The
+    failing pair keeps its structural report, unverified, and the next pair is explained."""
+    from unittest.mock import patch
+
+    from sentry.models import PolicyRule, Role, RuleEffect, Scope
+    from sentry.rules_builder.conflict_detection import detect_conflicts
+    from sentry.rules_builder.conflict_enrichment import enrich_report
+    from sentry.rules_builder.diagnostic import ExplainResult
+    from sentry.rules_builder.diagnostic_models import ConflictKind
+    from sentry.rules_builder.graph import LLMAccessError
+
+    role = Role(id="r-dev", name="developer", composite=False, childRoles=[])
+    scopes = [Scope(id=f"s-{n}", name=n) for n in ("issues", "pulls", "wiki")]
+    rules = [PolicyRule(role=role, scope=s, effect=e) for s in scopes for e in (RuleEffect.ALLOW, RuleEffect.DENY)]
+    report = detect_conflicts(rules)
+    assert len(report.conflicts) == 3
+    explained = ExplainResult(
+        kind=ConflictKind.DIRECT, granting_quotes=[_GRANT], prohibiting_quotes=[_DENY], explanation="the model's"
+    )
+    asked = []
+
+    def explain(policy_text, role, scope, hint, *, settings=None):
+        asked.append(scope.id)
+        if len(asked) == 2:
+            raise LLMAccessError("the LLM endpoint could not be reached")
+        return explained
+
+    with (
+        patch("sentry.rules_builder.conflict_enrichment._explain_pair", side_effect=explain),
+        caplog.at_level("WARNING", logger="sentry.rules_builder.conflict_enrichment"),
+    ):
+        enriched = enrich_report(report, rules, _POLICY, settings=object())
+
+    assert asked == [c.scope.id for c in report.conflicts]
+    first, second, third = enriched.conflicts
+    assert first.quotes_verified is True and first.explanation == "the model's"
+    assert third.quotes_verified is True and third.explanation == "the model's"
+    assert second == report.conflicts[1].model_copy(update={"quotes_verified": False})
+    assert enriched.status == report.status
+    assert "LLMAccessError" in caplog.text
