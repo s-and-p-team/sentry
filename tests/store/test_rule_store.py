@@ -830,3 +830,45 @@ def test_check_stored_says_whether_its_skips_are_settled(monkeypatch):
     monkeypatch.setattr(written, "_compile_alone", flaky)
     transient = written.check_stored(*args, [rule("R1"), rule("R2")], [])
     assert transient.skipped == ("R2",) and not transient.settled and not transient.keepable
+
+
+# --- review round 11, finding 7: the memory store copies only what stored() hands out ------
+
+
+def test_the_memory_store_copies_only_the_write_stored_returns(monkeypatch):
+    """_load deep-copied every write on every read, composed() included, and replace()
+    copied what it had just copied again. composed() hands out the writes kept (to read,
+    never to change); stored() a copy; replace() copies nothing it already owns."""
+    from sentry.store import memory
+
+    store = MemoryRuleStore()
+    body = write(rule(), unclear=[{"text": "Be careful.", "reason": "no outcome"}])
+    store.replace(body, scope_kind=ORGANISATION)
+    store.replace(write(rule(), scope=agent_scope("bot")), scope_kind=AGENT, agent_name="bot")
+
+    copies: list[object] = []
+    real_copy = memory.copy
+
+    def counted(value, *args):
+        copies.append(value)
+        return real_copy.deepcopy(value, *args)
+
+    monkeypatch.setattr(memory, "copy", types.SimpleNamespace(deepcopy=counted))
+    first, again = store.composed(), store.composed()
+    assert copies == [] and again.organisation is first.organisation and again.agents[0] is first.agents[0]
+
+    store.replace(write(rule("R2"), scope=agent_scope("bot2")), scope_kind=AGENT, agent_name="bot2")
+    assert copies == []
+
+    handed = store.stored(AGENT, "bot")
+    assert len(copies) == 1 and handed == first.agents[0] and handed is not first.agents[0]
+    handed.rules[0]["source_text"] = "changed by a caller"
+    assert store.composed().agents[0].rules[0]["source_text"] == rule()["source_text"]
+
+    # What the caller wrote stays the caller's: changing the body changes nothing kept.
+    body["unclear"][0]["text"] = "changed after the write"
+    body["policy"]["version"] = "changed"
+    body["rules"][0]["source_text"] = "changed after the write"
+    kept = store.composed().organisation
+    assert kept.unclear == [{"text": "Be careful.", "reason": "no outcome"}] and kept.policy["version"] == "v1"
+    assert kept.rules[0]["source_text"] == rule()["source_text"]

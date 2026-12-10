@@ -7,6 +7,8 @@ The offline half answers for OPA with ``httpx.MockTransport``; the ``opa`` half
 
 from __future__ import annotations
 
+import types
+
 import httpx
 import pytest
 
@@ -431,29 +433,29 @@ def test_after_a_failed_commit_opa_serves_the_stored_policy(postgres_pool, opa):
     assert opa.decide(flow(entity="SSN")).triggered_rules == [FALLBACK_RULE_ID]
 
 
-def test_the_memory_store_keeps_nothing_it_cannot_copy_and_publishes_nothing(monkeypatch):
-    """The memory store's keep is an assignment: whatever can fail (the copies it keeps)
-    happens before before_commit, so OPA never takes a policy the store did not keep."""
+def test_the_memory_store_keeps_what_it_publishes_with_no_copy_that_could_fail(monkeypatch):
+    """The memory store's keep is an assignment: nothing that can fail happens after
+    before_commit, so OPA never takes a policy the store did not keep. Since round 11
+    (finding 7) the keep copies nothing at all: the write check's Write is the store's own,
+    so a deepcopy that fails (here, every one) cannot stop a write OPA took."""
     from sentry.store import MemoryRuleStore, memory
 
     store = MemoryRuleStore()
     write_and_publish(store, write(rule()), scope_kind=ORGANISATION, opa=_mock_opa(200, []))
-    real = memory.copy.deepcopy
     seen: list[httpx.Request] = []
 
     def deepcopy(value, *args, **kwargs):
-        # The store's load copies are its own (one Write or a list); the keep's copy
-        # of the new organisation's write is the one that fails.
-        if getattr(value, "policy", {}).get("version") == "v2":
-            raise MemoryError("no room")
-        return real(value, *args, **kwargs)
+        raise MemoryError("no room")
 
-    monkeypatch.setattr(memory.copy, "deepcopy", deepcopy)
-    with pytest.raises(MemoryError):
-        write_and_publish(store, write(rule("R2"), version="v2"), scope_kind=ORGANISATION, opa=_mock_opa(200, seen))
+    # The store module's own copies only (compose's, in written, are not the keep's).
+    monkeypatch.setattr(memory, "copy", types.SimpleNamespace(deepcopy=deepcopy))
+    published = write_and_publish(
+        store, write(rule("R2"), version="v2"), scope_kind=ORGANISATION, opa=_mock_opa(200, seen)
+    )
+    assert len(seen) == 1
+    assert store.composed().rego == published.rego
     monkeypatch.undo()
-    assert seen == []
-    assert store.stored(ORGANISATION).policy["version"] == "v1"
+    assert store.stored(ORGANISATION).policy["version"] == "v2"
 
 
 def test_a_publish_failure_never_quotes_opas_answer_its_detail_does(rule_store):

@@ -398,7 +398,16 @@ def check_write(body: Any, *, scope_kind: str, agent_name: str = "") -> Write:
         errors.append(f"rule_id given twice: {', '.join(dupes)}")
     if errors:
         raise WriteRefused(errors)
-    return Write(scope_kind, agent_name, dict(policy), body["writer"], _with_risk_level(rules), list(unclear))
+    # The Write owns all it holds: the rules are copied (_with_risk_level), the policy and
+    # each unclear sentence are new dicts of strings, so a store keeps it with no copy.
+    return Write(
+        scope_kind,
+        agent_name,
+        dict(policy),
+        body["writer"],
+        _with_risk_level(rules),
+        [dict(u) for u in unclear],
+    )
 
 
 @dataclasses.dataclass(frozen=True)
