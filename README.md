@@ -489,7 +489,12 @@ policy.sentences(["agent/support-bot/R1", "0000"])
   both stores refuse the same writes). A rule's `rule_decision.risk_level` is one of the
   schema's levels (`critical` to `unknown`); one it does not state (missing, null or `""`)
   is kept as `high` (`DEFAULT_RISK_LEVEL`, the split's template's; a non-block was `medium`
-  before), and any other is refused. It raises `WriteRefused` with every reason.
+  before), and any other is refused. A string anywhere in the write (the policy's name and
+  version, the writer, a rule's `source_text` or any other field or key, an unclear
+  sentence's text or reason) that holds NUL (U+0000) or a lone surrogate is refused
+  (`UNSTORABLE`, with its path): Postgres stores neither in TEXT or JSONB, so both stores
+  refuse such a write with `WriteRefused`, never a database error. It raises `WriteRefused`
+  with every reason.
 - `compose` puts together the organisation's rules (the shipped catalogue's while none is
   written) and every agent's, keyed `org/<rule_id>` and `agent/<agent>/<rule_id>`. Each
   written rule's `rule_decision.explanation` is its sentence. `check_write` caps a rule id at

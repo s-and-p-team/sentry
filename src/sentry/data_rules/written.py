@@ -54,6 +54,8 @@ __all__ = [
     "WriteRefused",
     "NAMES_THE_DATA",
     "NAMES_A_CONDITION",
+    "UNSTORABLE",
+    "unstorable",
     "check_scope",
     "check_write",
     "has_a_condition",
@@ -300,6 +302,36 @@ def _with_risk_level(rules: list[Any]) -> list[Any]:
     return out
 
 
+#: Why :func:`check_write` refuses a string that holds NUL (U+0000) or a lone surrogate
+#: (U+D800 to U+DFFF): Postgres stores neither, in a TEXT column (the policy's name and
+#: version, the writer) nor in a JSONB one (the rules and the unclear sentences), and
+#: UTF-8 has no form for a surrogate. Refused by the check, so both stores refuse the same
+#: writes with a :class:`WriteRefused`, never a database error.
+UNSTORABLE = "holds a character the store cannot keep (NUL, U+0000, or a lone surrogate, U+D800 to U+DFFF)"
+
+_UNSTORABLE = re.compile("[\x00\ud800-\udfff]")
+
+
+def unstorable(value: Any, path: str) -> list[str]:
+    """The paths below *path* of every string in *value* (a key or a value, at any depth)
+    that holds a character the store cannot keep (:data:`UNSTORABLE`)."""
+    if isinstance(value, str):
+        return [path] if _UNSTORABLE.search(value) else []
+    if isinstance(value, dict):
+        out = []
+        for key, child in value.items():
+            if isinstance(key, str) and _UNSTORABLE.search(key):
+                out.append(f"{path} (a key)")
+            # The path names the key with the characters it cannot keep as "?", so the
+            # reason itself is always storable and printable.
+            segment = _UNSTORABLE.sub("?", str(key))[:64]
+            out.extend(unstorable(child, f"{path}.{segment}"))
+        return out
+    if isinstance(value, list):
+        return [p for i, child in enumerate(value) for p in unstorable(child, f"{path}[{i}]")]
+    return []
+
+
 def check_scope(scope_kind: Any, agent_name: Any = "") -> None:
     """:class:`WriteRefused` unless *scope_kind* is :data:`ORGANISATION` with no agent name,
     or :data:`AGENT` with one: what the Postgres table's CHECKs hold a stored write to
@@ -318,7 +350,9 @@ def check_write(body: Any, *, scope_kind: str, agent_name: str = "") -> Write:
     :class:`WriteRefused` with every reason. Does not compile. The scope is
     :func:`check_scope`'s: the organisation, or one agent. A rule's risk level is one of
     the schema's (refused otherwise), or, when it states none (missing, null or ``""``),
-    :data:`DEFAULT_RISK_LEVEL`, which the write keeps."""
+    :data:`DEFAULT_RISK_LEVEL`, which the write keeps. A string anywhere in the write (the
+    policy's name and version, the writer, the rules, the unclear sentences) that holds NUL
+    or a lone surrogate is refused (:data:`UNSTORABLE`): Postgres stores neither."""
     if scope_kind == AGENT and not (isinstance(agent_name, str) and _AGENT_NAME.fullmatch(agent_name)):
         raise WriteRefused(
             [f"agent name {agent_name!r} is not a name (1 to {MAX_AGENT_NAME} letters, digits, '.', '_' or '-')"]
@@ -356,6 +390,8 @@ def check_write(body: Any, *, scope_kind: str, agent_name: str = "") -> Write:
         errors.append('unclear is a list of {"text": …, "reason": …}')
     for i, rule in enumerate(rules):
         errors.extend(_check_rule(rule, i, (scope_kind, agent_name)))
+    for field in ("policy", "writer", "rules", "unclear"):
+        errors.extend(f"{path}: {UNSTORABLE}" for path in unstorable(body.get(field), field))
     ids = Counter(r["rule_id"] for r in rules if isinstance(r, dict) and isinstance(r.get("rule_id"), str))
     dupes = sorted(i for i, n in ids.items() if n > 1)
     if dupes:

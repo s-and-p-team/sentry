@@ -711,3 +711,41 @@ def test_an_organisation_row_whose_every_rule_fails_leaves_the_shipped_catalogue
     assert composed.organisation is None
     assert composed.policy["rules"] == catalog.load_rules_source()["rules"]
     assert [(a.agent_name, a.rules) for a in composed.agents] == [("old-bot", [])]
+
+
+# --- review round 11, finding 1: what Postgres cannot store is refused by the check ---------
+
+
+def _with(field: str, value: str) -> dict:
+    body = write(rule(), unclear=[{"text": "Be careful.", "reason": "no outcome"}])
+    if field == "source_text":
+        body["rules"][0]["source_text"] = value
+    elif field == "rule_name":
+        body["rules"][0]["rule_name"] = value
+    elif field == "writer":
+        body["writer"] = value
+    elif field in ("name", "version"):
+        body["policy"][field] = value
+    else:
+        body["unclear"][0][field] = value
+    return body
+
+
+@pytest.mark.parametrize("field", ["source_text", "rule_name", "writer", "name", "version", "text", "reason"])
+@pytest.mark.parametrize("bad", ["a\x00b", "a\ud800b", "\udfff"], ids=["nul", "high-surrogate", "low-surrogate"])
+def test_a_character_the_store_cannot_keep_is_refused_by_the_check(rule_store, field, bad):
+    rule_store.replace(write(rule()), scope_kind=ORGANISATION)
+    before = rule_store.composed().policy
+    with pytest.raises(WriteRefused) as refused:
+        rule_store.replace(_with(field, bad), scope_kind=ORGANISATION)
+    assert "a character the store cannot keep" in str(refused.value)
+    assert rule_store.composed().policy == before
+
+
+def test_a_character_the_store_cannot_keep_in_a_key_is_refused(rule_store):
+    body = write(rule(rule_decision={"enforcement_type": "block", "a\x00": 1}))
+    with pytest.raises(WriteRefused) as refused:
+        rule_store.replace(body, scope_kind=ORGANISATION)
+    assert "a character the store cannot keep" in str(refused.value)
+    assert "\x00" not in str(refused.value)  # the reason names the key with "?" in its place
+    assert rule_store.stored(ORGANISATION) is None
