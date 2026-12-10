@@ -1030,3 +1030,19 @@ def test_severity_max_resolves_its_rank_once_per_order_with_identical_results():
     assert rank(opa_input.RISK_LEVEL_ORDER) is rank(tuple(list(opa_input.RISK_LEVEL_ORDER)))
     assert rank(custom) is rank(("red", "amber", "green"))
     assert rank(custom) is not rank(opa_input.ENFORCEMENT_ORDER)
+
+
+# --- severity_max on an order that is not hashable (review round 9, finding 10) -------------
+
+
+@pytest.mark.parametrize("order", [("high", ["x"], "low"), ["high", {"k": 1}, "low"], ("high", ("t", ["x"]), "low")])
+def test_severity_max_on_an_order_with_an_unhashable_element_never_raises(order):
+    """The rank cache hashed the order: a list or a dict in it raised TypeError, where
+    severity_max never raises. It ranks such an order uncached, failing closed the same way:
+    its strings by place, any other value after them, None after everything."""
+    assert opa_input.severity_max("low", "high", order=order) == "high"
+    assert opa_input.severity_max("high", "low", order=order) == "high"
+    assert opa_input.severity_max("novel", "low", order=order) == "low"
+    assert opa_input.severity_max(None, "novel", order=order) == "novel"
+    assert opa_input.severity_max(["x"], "low", order=order) == "low"
+    assert opa_input.severity_max("novel", "other", order=order) == "novel"  # a tie: a
