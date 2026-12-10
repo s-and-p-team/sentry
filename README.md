@@ -299,8 +299,8 @@ mine = split(agent_text, own_operations, {"support-bot": agents["support-bot"]},
   rules of every sentence its text overlaps where it is verbatim: each such sentence is
   reported once, and none of its rules is kept.
 - **Every sentence is placed.** A statement of the policy (a sentence, or a line; a heading,
-  a list item and a blank line always start a new one, and a heading itself, a list marker
-  or a blank line is none) that no kept role rule, data rule, `unclear`, `unmatched` or
+  a list item and a blank line always start a new one; a list marker or a blank line is none,
+  and a heading is one without its `#` markers, since it may state a rule) that no kept role rule, data rule, `unclear`, `unmatched` or
   `already_allowed` entry covers is reported in `unclear` as `not split`. So is one covered
   only in part, when a word other than a connective ("and", "but") is left over: a compound
   sentence whose second clause the model dropped is reported whole. Each text placed covers

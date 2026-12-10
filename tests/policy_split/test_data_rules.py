@@ -525,10 +525,10 @@ def test_a_permission_allowed_anyway_is_carried_verbatim_as_the_policy_writes_it
 @pytest.mark.parametrize(
     ("policy", "statements"),
     [
-        ("# Deploy\nonly admins may run the deploy tool.", ["only admins may run the deploy tool."]),
+        ("# Deploy\nonly admins may run the deploy tool.", ["Deploy", "only admins may run the deploy tool."]),
         (
             "## billing\nrefunds are for finance only.\n## support\nrefunds are for finance only.",
-            ["refunds are for finance only."],
+            ["billing", "refunds are for finance only.", "support"],
         ),
         ("- emails stay in\n- cards stay in", ["emails stay in", "cards stay in"]),
         ("Only admins deploy\n\nthis matters.", ["Only admins deploy", "this matters."]),
@@ -557,11 +557,12 @@ def test_a_rule_for_one_of_two_identical_sentences_places_one_of_them():
     with patch(_SEAM, return_value=Draft(role_rules=[billing])):
         found = split(policy, *FACTS)
     assert found.role_rules == [billing]
-    assert found.unclear == [
-        Unclear(text="Only finance may run refunds.", reason="not split: the split placed it nowhere")
-    ]
+    reported = [u.text for u in found.unclear if u.text != "Billing agent" and u.text != "Support agent"]
+    assert reported == ["Only finance may run refunds."]
     with patch(_SEAM, return_value=Draft(role_rules=[billing, billing])):
-        assert split(policy, *FACTS).unclear == [], "two rules place both"
+        assert [u.text for u in split(policy, *FACTS).unclear] == ["Billing agent", "Support agent"], (
+            "two rules place both; the headings say no rule and are reported"
+        )
 
 
 def test_several_rules_of_one_sentence_place_it_once():
@@ -619,13 +620,38 @@ def test_two_clauses_placed_leave_only_their_connective_and_nothing_is_reported(
     assert found.role_rules == rules and found.unclear == []
 
 
-def test_headings_list_markers_and_blank_lines_are_not_reported():
+def test_list_markers_and_blank_lines_are_not_reported_and_headings_are_reported_without_markers():
     policy = f"# Security policy\n\n## Data\n\n- {EMAILS}\n* {TESTERS}\n\n1. {LEVELS}\n2)\n-\n\n"
     levels = DataRule(text=LEVELS, classification_levels=["CONFIDENTIAL"], destination_categories=["external"],
                       outcome="block")  # fmt: skip
     with fake_llm(emails(), pii_to_github(), levels):
         found = split(policy, *FACTS)
-    assert len(found.data_rules) == 3 and found.unclear == []
+    assert len(found.data_rules) == 3
+    assert [u.text for u in found.unclear] == ["Security policy", "Data"], "a heading may state a rule"
+
+
+@pytest.mark.parametrize(
+    ("policy", "statements"),
+    [
+        (
+            "## Rule 3: email addresses must never be posted to GitHub\nTesters may read issues.",
+            ["Rule 3: email addresses must never be posted to GitHub", "Testers may read issues."],
+        ),
+        ("# Email addresses must never be posted to GitHub.", [EMAILS]),
+    ],
+)
+def test_a_heading_that_states_a_rule_is_reported_when_placed_nowhere(policy, statements):
+    """Review round 2: a heading was dropped, whatever it said."""
+    with fake_llm():
+        found = split(policy, *FACTS)
+    assert [u.text for u in found.unclear] == statements
+
+
+def test_a_heading_that_states_a_data_rule_can_be_quoted_whole():
+    with fake_llm(emails()) as seam:
+        found = split(f"# {EMAILS}\nTesters may read issues.", *FACTS)
+    assert [r["source_text"] for r in found.data_rules] == [EMAILS] and seam.call_count == 1
+    assert [u.text for u in found.unclear] == ["Testers may read issues."]
 
 
 @pytest.mark.parametrize(

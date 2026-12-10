@@ -138,7 +138,8 @@ def _allowed(entry: str, policy: str) -> str | None:
 
 # Where a statement of the policy may end: after its final punctuation, or at a line's end; either
 # only when what follows does not go on in lower case (an abbreviation, a line wrapped mid-sentence),
-# but always before a heading, a list item or a blank line, and at a heading's own line end.
+# but always before a heading, a list item or a blank line, and at a heading's own line end. A
+# heading is reported like any other statement the split placed nowhere.
 _BREAK = re.compile(r"[.!?…][\"')\]]*(?=\s)|[。！？]|\n")
 # A list marker, or a heading's, at a statement's start: not part of what it says.
 _MARKER = re.compile(r"\s*(?:(?:[-*•]|\d+[.)]|#+)(?=\s|\Z))?\s*")
@@ -150,8 +151,8 @@ _CONNECTIVES = frozenset({"and", "but", "or", "so", "also", "then", "while", "wh
 
 
 def _statement_spans(policy: str) -> Iterator[tuple[int, int]]:
-    """Each statement of the policy as ``(start, end)``, its list marker left out; a piece with no
-    word (a blank line, a bullet alone) or a heading is none. Used only to report what the split
+    """Each statement of the policy as ``(start, end)``, its list marker or heading markers left
+    out; a piece with no word (a blank line, a bullet alone) is none. Used only to report what the split
     placed nowhere, never to make a rule's text."""
     start = 0
     for found in _BREAK.finditer(policy):
@@ -172,13 +173,11 @@ def _ends(policy: str, start: int, end: int, *, at_line_end: bool) -> bool:
 
 
 def _content(policy: str, start: int, end: int) -> Iterator[tuple[int, int]]:
-    """The piece ``policy[start:end]`` without its list marker and its trailing blanks; nothing for
-    a piece with no word, or a heading (``# ...``): a title says no rule."""
+    """The piece ``policy[start:end]`` without its list marker, or a heading's ``#`` markers, and its
+    trailing blanks; nothing for a piece with no word. A heading is a statement like any other: it
+    may state a rule."""
     piece = policy[start:end]
-    marker = _MARKER.match(piece)
-    if marker.group().strip().startswith("#"):
-        return
-    begin = start + marker.end()
+    begin = start + _MARKER.match(piece).end()
     stop = start + len(piece.rstrip())
     if begin < stop and _WORD.search(policy, begin, stop):
         yield begin, stop
@@ -250,8 +249,8 @@ def _verbatim(clause: str, policy: str) -> str | None:
 
 
 # Where a sentence of the policy may begin: the policy's start, after a sentence's end, or at the
-# start of a line (after a list marker); and where it may end.
-_STARTS = re.compile(r"(?:(?:\A|\n)\s*(?:(?:[-*•]|\d+[.)])\s+)?|[.!?][\"')\]]*\s+)\Z")
+# start of a line (after a list marker, or a heading's markers); and where it may end.
+_STARTS = re.compile(r"(?:(?:\A|\n)\s*(?:(?:[-*•]|\d+[.)]|#+)\s+)?|[.!?][\"')\]]*\s+)\Z")
 _ENDS_WITH_STOP = re.compile(r"[.!?][\"')\]]*\Z")
 
 
