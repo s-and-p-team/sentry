@@ -303,7 +303,7 @@ mine = split(agent_text, own_operations, {"support-bot": agents["support-bot"]},
   `DgCatalogueUnavailable`) rather than return a partial answer, and the split does not run.
 - **Its LLM errors are sanitised**, as the rules builder's and the digester's are
   (`raise_sanitized`): `LLMAccessError` (unreachable after the retries: a timeout, a 5xx,
-  a 408 or 429), `LLMCredentialsError` (401 or 403) or `UnparseableLLMResponseError`
+  a 408 or 429; or a client that cannot be built from the settings), `LLMCredentialsError` (401 or 403) or `UnparseableLLMResponseError`
   (anything else, an answer that does not validate included). No message carries the
   endpoint, the key or the body; the raw error is on `__cause__`.
 - **An empty policy** is no rules, with no LLM call.
@@ -346,7 +346,7 @@ with policy_text(digested_policy):                       # else the file at AIAC
   one it reads the file at `AIAC_POLICY_FILE` (default `/etc/aiac/policy.md`).
 - **It raises, never returns a silent `[]`:** on a policy-source failure, an LLM failure
   after retries (`LLMAccessError`, `LLMCredentialsError`, `UnparseableLLMResponseError`, each
-  also a `PolicyRulesBuilderBaseError`), an exhausted audit budget (`MAX_AUDIT_RETRIES = 3`),
+  also a `PolicyRulesBuilderBaseError`; a client that cannot be built is an `LLMAccessError`), an exhausted audit budget (`MAX_AUDIT_RETRIES = 3`),
   or a genuine grant/deny contradiction (`PolicyContradictionError`): one the auditor names,
   or a candidate both granted and denied in a proposal it approves without naming one, which
   would otherwise build an ALLOW and a DENY for the same pair. An approved empty selection

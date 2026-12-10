@@ -397,3 +397,37 @@ def test_an_explain_answer_that_is_not_the_schema_keeps_the_pair_structural():
     assert first == report.conflicts[0].model_copy(update={"quotes_verified": False})
     assert second.quotes_verified is True and second.explanation == "the model's"
     assert enriched.status == report.status
+
+
+# --- a failure building the client stops the explain calls (review round 13, finding 5) ------
+
+
+def test_a_failure_building_the_client_stops_the_explain_calls(caplog):
+    """A failure building the client was an UnparseableLLMResponseError, one pair's: every pair
+    built the client again and failed again. It is an LLMAccessError, the endpoint's
+    (conflict_enrichment._ENDPOINT_ERRORS): no further pair is sent, and every pair keeps its
+    structural report, unverified."""
+    from unittest.mock import MagicMock, patch
+
+    from sentry.llm import LLMSettings
+    from sentry.models import PolicyRule, Role, RuleEffect, Scope
+    from sentry.rules_builder.conflict_detection import detect_conflicts
+    from sentry.rules_builder.conflict_enrichment import enrich_report
+
+    role = Role(id="r-dev", name="developer", composite=False, childRoles=[])
+    scopes = [Scope(id=f"s-{n}", name=n) for n in ("issues", "pulls", "wiki")]
+    rules = [PolicyRule(role=role, scope=s, effect=e) for s in scopes for e in (RuleEffect.ALLOW, RuleEffect.DENY)]
+    report = detect_conflicts(rules)
+    build = MagicMock(side_effect=ValueError("bad client"))
+    settings = LLMSettings(
+        base_url=None, model="m", api_key="", request_timeout=1.0, max_retries=0, backoff_min=1.0, backoff_max=1.0
+    )
+    with (
+        patch("sentry.rules_builder.graph._build_llm", build),
+        caplog.at_level("WARNING", logger="sentry.rules_builder.conflict_enrichment"),
+    ):
+        enriched = enrich_report(report, rules, _POLICY, settings=settings)
+
+    assert build.call_count == 1
+    assert enriched.conflicts == [c.model_copy(update={"quotes_verified": False}) for c in report.conflicts]
+    assert "LLMAccessError" in caplog.text and "2 remaining pair(s) not sent" in caplog.text

@@ -521,3 +521,37 @@ def test_an_answer_that_does_not_parse_is_an_unparseable_llm_error(monkeypatch):
     with pytest.raises(llm.UnparseableLLMResponseError) as caught:
         split(STORY, OPS, AGENTS, ROLES, CATALOGUE, VOCABULARY, settings=settings)
     assert "acme" not in str(caught.value)
+
+
+# --- review round 13, finding 5: a failure building the client is the endpoint's ---------------
+
+
+@pytest.mark.parametrize("where", ["build", "with_structured_output"])
+def test_a_failure_building_the_splits_client_is_a_sanitised_llm_access_error(monkeypatch, where):
+    """A failure building the client (a bad setting, a client error naming the endpoint) was
+    reported as an UnparseableLLMResponseError, as if the LLM had answered. It is the endpoint's
+    configuration: an LLMAccessError, its message static, the raw error on __cause__."""
+    from sentry import llm
+
+    split_module = importlib.import_module("sentry.policy_split.split")
+    leaky = ValueError(f"bad client for {_LLM_URL} key=sk-live-SECRET")
+
+    class Client:
+        def with_structured_output(self, schema):
+            raise leaky
+
+    def build(settings):
+        if where == "build":
+            raise leaky
+        return Client()
+
+    monkeypatch.setattr(split_module, "build_llm", build)
+    settings = LLMSettings(
+        base_url=_LLM_URL, model="m", api_key="sk-live-SECRET", request_timeout=1, max_retries=0,
+        backoff_min=0.001, backoff_max=0.001,
+    )  # fmt: skip
+    with pytest.raises(llm.LLMError) as caught:
+        split(STORY, OPS, AGENTS, ROLES, CATALOGUE, VOCABULARY, settings=settings)
+    assert type(caught.value) is llm.LLMAccessError
+    assert "llm.internal.example" not in str(caught.value) and "SECRET" not in str(caught.value)
+    assert caught.value.__cause__ is leaky

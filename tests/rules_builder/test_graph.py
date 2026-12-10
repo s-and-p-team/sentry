@@ -1171,7 +1171,8 @@ def test_a_failure_building_the_client_raises_a_sanitised_llm_error(where):
     )
     with patch("sentry.rules_builder.graph._build_llm", build), pytest.raises(LLMError) as exc:
         _structured_call(AuditVerdict, [], settings=settings)
-    assert type(exc.value) is UnparseableLLMResponseError
+    # The endpoint's configuration, not the answer (review round 13, finding 5).
+    assert type(exc.value) is LLMAccessError
     assert isinstance(exc.value, PolicyRulesBuilderBaseError)
     assert exc.value.__cause__ is leaky
     for secret in _LEAK_SUBSTRINGS:
