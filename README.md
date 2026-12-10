@@ -514,9 +514,11 @@ catalogue.resolve("api.github.com")   # Resolved(types=("github",), category="ex
   `UNKNOWN` (what dg's `RISK_INTERNAL_URL_WHITELIST_PATTERNS` meant).
 - **Written entries** (`validate_entry(raw, source=)`) name a host's types, freely, and
   nothing else: their category must be `external` and their trust level
-  `UNTRUSTED_EXTERNAL`, exactly what an unknown host gets, so a written entry can never make
-  a destination look safer to the rules (the shipped DG-001, DG-002 and DG-004 match only
-  external, `UNTRUSTED_EXTERNAL` destinations). Anything else (`public`, `internal`,
+  `UNTRUSTED_EXTERNAL`, exactly what an unknown host gets, and its types always hold
+  `unknown` beside its own (`["webhook"]` is kept as `["webhook", "unknown"]`), so a written
+  entry can never make a destination look safer to the rules (the shipped DG-001, DG-002 and
+  DG-004 match only external, `UNTRUSTED_EXTERNAL` destinations, and a rule for `["unknown"]`
+  destinations still catches every host a writer names). Anything else (`public`, `internal`,
   `TRUSTED_*`, `UNTRUSTED_PUBLIC`, `UNKNOWN`, `CONDITIONAL_TRUST`) is refused with a reason.
   Only the operator gives another category or trust level.
 - **A written pattern names at least a registrable domain** (`check_written_pattern`): a DNS
@@ -527,7 +529,7 @@ catalogue.resolve("api.github.com")   # Resolved(types=("github",), category="ex
   only its own entries.
 - **Rows read are held to the same rule** (`read_written`, in both stores'
   `written_entries()`): a row stored before the check is clamped to `external`,
-  `UNTRUSTED_EXTERNAL` with its types, or dropped with a warning when its pattern is too
+  `UNTRUSTED_EXTERNAL` with its types and `unknown`, or dropped with a warning when its pattern is too
   broad. Operator entries are untouched.
 - **Which entry decides:** any matching operator entry wins over every written one; then
   the most specific pattern; between equally specific ones the more cautious (untrusted,

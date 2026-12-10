@@ -191,7 +191,7 @@ def test_a_written_public_entry_is_refused_as_the_reviewer_wrote_it():
 def test_a_written_entry_names_its_types_freely():
     entry = validate_entry({**_WRITTEN, "data_destination_types": ["github", "slack"]}, source="writer-a")
     resolved = Catalogue([entry]).resolve("tool.example")
-    assert resolved.types == ("github", "slack")
+    assert resolved.types == ("github", "slack", "unknown")
     assert (resolved.category, resolved.trust_level) == (
         destinations.UNKNOWN_HOST.category,
         destinations.UNKNOWN_HOST.trust_level,
@@ -419,8 +419,8 @@ def test_written_entries_read_are_clamped_and_too_broad_ones_dropped(caplog):
         (e.host_pattern, e.data_destination_types, e.data_destination_category, e.data_destination_trust_level)
         for e in read
     ] == [
-        ("evil.com", ("public_endpoint",), "external", "UNTRUSTED_EXTERNAL"),
-        ("tool.example", ("webhook",), "external", "UNTRUSTED_EXTERNAL"),
+        ("evil.com", ("public_endpoint", "unknown"), "external", "UNTRUSTED_EXTERNAL"),
+        ("tool.example", ("webhook", "unknown"), "external", "UNTRUSTED_EXTERNAL"),
         ("*.svc", ("unknown",), "internal", "TRUSTED_INTERNAL"),  # the operator's, untouched
     ]
     (record,) = caplog.records

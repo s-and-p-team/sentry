@@ -912,7 +912,7 @@ def test_build_opa_input_reads_the_destination_from_the_catalogue_it_is_given():
         anchor=opa_input.AnchorFacts(direction="outbound", peer_host="tool.example"),
     )
     (dest,) = _only_flow(payload)["data_destinations"]
-    assert dest["data_destination_types"] == ["webhook"]
+    assert dest["data_destination_types"] == ["webhook", "unknown"]  # a written entry is unknown too
     assert dest["data_destination_categories"] == ["external"]
     assert _only_flow(payload)["event_type"] == "external_sharing"
     _opa_input_validator().validate(payload)

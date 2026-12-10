@@ -11,8 +11,9 @@ Entries come from two kinds of source:
   they meant (internal, trust level ``UNKNOWN``);
 - **a writer:** another system, through its store. A written entry names a destination's
   types only: its category is ``external`` and its trust level ``UNTRUSTED_EXTERNAL``,
-  what a host no entry names gets, so it can never make a destination safer than an
-  unknown one (public, internal, trusted, ``UNKNOWN``). Its pattern names at least a
+  what a host no entry names gets, and its types always hold ``unknown`` beside its own,
+  so it can never make a destination safer than an unknown one (public, internal,
+  trusted, ``UNKNOWN``, or out of reach of a rule for ``unknown`` destinations). Its pattern names at least a
   registrable domain (:func:`check_written_pattern`). A store's rows are held to the same
   rule when read (:func:`read_written`). A writer replaces or removes only
   its own entries. Storing written entries is not this module's: it validates them
@@ -51,6 +52,7 @@ __all__ = [
     "OPERATOR",
     "WRITTEN_CATEGORY",
     "WRITTEN_TRUST_LEVEL",
+    "UNKNOWN_TYPE",
     "SINGLE_LABEL_HOST",
     "UNKNOWN_HOST",
     "Catalogue",
@@ -79,6 +81,9 @@ _CATEGORIES = ("internal", "external", "public")
 # (UNKNOWN_HOST), so no written entry makes a destination look safer than an unknown one.
 WRITTEN_CATEGORY = "external"
 WRITTEN_TRUST_LEVEL = "UNTRUSTED_EXTERNAL"
+# The type a host no entry names has (UNKNOWN_HOST): a written entry's types always hold it
+# beside its own, so a rule aimed at unknown destinations still catches the hosts it names.
+UNKNOWN_TYPE = "unknown"
 # The narrowest network a written address pattern may name: an IANA-to-RIR /8 for IPv4,
 # the smallest LIR allocation, a /32, for IPv6.
 _WRITTEN_MIN_PREFIX = {4: 8, 6: 32}
@@ -225,7 +230,9 @@ def validate_entry(raw: Any, *, source: str) -> Entry:
     A written entry (any source but the operator) is refused, never changed, unless its
     category is :data:`WRITTEN_CATEGORY` (``external``), its trust level
     :data:`WRITTEN_TRUST_LEVEL` (``UNTRUSTED_EXTERNAL``), what a host no entry names gets,
-    and its pattern passes :func:`check_written_pattern`. Its types are its own."""
+    and its pattern passes :func:`check_written_pattern`. Its types are its own, and
+    :data:`UNKNOWN_TYPE` (:func:`_written_types`): it resolves as the host it names and as
+    an unnamed host, never safer than one."""
     check_source(source)
     if not isinstance(raw, dict):
         raise EntryRefused("an entry is an object")
@@ -274,7 +281,16 @@ def validate_entry(raw: Any, *, source: str) -> Entry:
                 "host gets)"
             )
         check_written_pattern(pattern)
+        return Entry(pattern.lower(), _written_types(types), category, level, source)
     return Entry(pattern.lower(), tuple(dict.fromkeys(types)), category, level, source)
+
+
+def _written_types(types: Iterable[str]) -> tuple[str, ...]:
+    """A written entry's types: its own, each once, then :data:`UNKNOWN_TYPE` when they do
+    not hold it. A written entry is a host no entry names with more types, never fewer: it
+    replaced ``unknown``, so a rule that blocks data to ``["unknown"]`` let it through to
+    the host it named."""
+    return tuple(dict.fromkeys([*types, UNKNOWN_TYPE]))
 
 
 def check_written_pattern(pattern: str) -> str:
@@ -310,8 +326,8 @@ def check_written_pattern(pattern: str) -> str:
 
 def read_written(entries: Iterable[Entry]) -> list[Entry]:
     """Written entries as a store read them, held to what a writer may write today, fail
-    closed: each keeps its types, its category becomes :data:`WRITTEN_CATEGORY` and its
-    trust level :data:`WRITTEN_TRUST_LEVEL`, and one whose pattern
+    closed: each keeps its types, with :data:`UNKNOWN_TYPE` among them, its category
+    becomes :data:`WRITTEN_CATEGORY` and its trust level :data:`WRITTEN_TRUST_LEVEL`, and one whose pattern
     :func:`check_written_pattern` refuses (too broad) is dropped, with a warning naming
     its source and pattern only. A row stored before the write check (a ``public`` or
     ``UNKNOWN`` one, or ``*``) so never makes a host less caught than an unknown one.
@@ -330,12 +346,17 @@ def read_written(entries: Iterable[Entry]) -> list[Entry]:
                 entry.host_pattern,
             )
             continue
-        if (entry.data_destination_category, entry.data_destination_trust_level) != (
+        types = _written_types(entry.data_destination_types)
+        if (entry.data_destination_types, entry.data_destination_category, entry.data_destination_trust_level) != (
+            types,
             WRITTEN_CATEGORY,
             WRITTEN_TRUST_LEVEL,
         ):
             entry = dataclasses.replace(
-                entry, data_destination_category=WRITTEN_CATEGORY, data_destination_trust_level=WRITTEN_TRUST_LEVEL
+                entry,
+                data_destination_types=types,
+                data_destination_category=WRITTEN_CATEGORY,
+                data_destination_trust_level=WRITTEN_TRUST_LEVEL,
             )
         kept.append(entry)
     return kept

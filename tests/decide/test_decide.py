@@ -132,7 +132,7 @@ def test_the_catalogue_may_be_a_live_one():
     )
     fake = FakeOpa()
     _decide(fake, host="tickets.example", catalogue=CachedCatalogue(store))
-    assert fake.request_flow["data_destinations"][0]["data_destination_types"] == ["webhook"]
+    assert fake.request_flow["data_destinations"][0]["data_destination_types"] == ["webhook", "unknown"]
 
 
 class _AuditSpy:

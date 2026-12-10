@@ -37,10 +37,12 @@ def test_the_catalogue_lists_the_operators_entries(destination_store):
 
 def test_a_written_entry_decides_a_host(destination_store):
     kept = destination_store.replace_written("writer-a", [entry()])
-    assert [e.as_dict() for e in kept] == [{**entry(), "source": "writer-a"}]
-    assert [e.as_dict() for e in destination_store.written_entries()] == [{**entry(), "source": "writer-a"}]
+    # A written entry's types hold unknown beside its own (review round 7, finding 5).
+    stored = {**entry(), "data_destination_types": ["external_api", "unknown"], "source": "writer-a"}
+    assert [e.as_dict() for e in kept] == [stored]
+    assert [e.as_dict() for e in destination_store.written_entries()] == [stored]
     resolved = live_catalogue(destination_store).resolve("tool.example:443")
-    assert resolved.types == ("external_api",) and resolved.entry.source == "writer-a"
+    assert resolved.types == ("external_api", "unknown") and resolved.entry.source == "writer-a"
 
 
 def test_an_operator_entry_wins_over_a_written_one(destination_store):
@@ -479,7 +481,7 @@ def test_a_row_stored_before_the_check_is_clamped_or_dropped_when_read(postgres_
     assert [e.as_dict() for e in read] == [
         {
             "host_pattern": "evil.com",
-            "data_destination_types": ["public_endpoint"],
+            "data_destination_types": ["public_endpoint", "unknown"],
             "data_destination_category": "external",
             "data_destination_trust_level": "UNTRUSTED_EXTERNAL",
             "source": "old-writer",
@@ -492,7 +494,7 @@ def test_a_row_stored_before_the_check_is_clamped_or_dropped_when_read(postgres_
     assert (resolved.category, resolved.trust_level, resolved.types) == (
         "external",
         "UNTRUSTED_EXTERNAL",
-        ("public_endpoint",),
+        ("public_endpoint", "unknown"),
     )
     policy = compose_policy(None, [])
     assert opa.put_policy(policy.rego).status_code == 200
@@ -509,6 +511,43 @@ def test_a_row_stored_before_the_check_is_clamped_or_dropped_when_read(postgres_
         opa=opa.client,
     )
     assert decision.outcome == BLOCK and "DG-001" in decision.triggered_rules
+
+
+@pytest.mark.opa
+def test_a_written_entry_is_still_caught_by_a_rule_for_unknown_destinations(destination_store, opa):
+    """Review round 7, finding 5: a written entry's types replaced ``unknown``, so a rule that
+    blocks PII to ``["unknown"]`` (what a host no entry names is) let PII through to every
+    host a writer named. A written entry's types hold ``unknown`` beside its own: the host
+    resolves no safer than an unnamed one."""
+    from sentry.data_rules.written import check_write, compose_policy
+    from sentry.decide import BLOCK, decide
+    from tests.decide._probes import Findings
+    from tests.store._writes import rule, write
+
+    text = "Never send PII to an unknown destination."
+    blocks = rule(
+        text=text,
+        data_items=[{"regulatory_tags": ["PII"]}],
+        data_destinations=[{"data_destination_types": ["unknown"]}],
+    )
+    policy = compose_policy(check_write(write(blocks), scope_kind="organisation"), [])
+    assert opa.put_policy(policy.rego).status_code == 200
+    destination_store.replace_written("writer-a", [entry("tool.example", ("webhook",))])
+    email = "Reach me at bob@example.com"
+    at = email.index("bob")
+    for host in ("tool.example", "nobody-named-this.example"):
+        decision = decide(
+            email,
+            host=host,
+            agent="support-bot",
+            people=[],
+            policy=policy,
+            catalogue=CachedCatalogue(destination_store),
+            detector=Findings([(at, len(email), "EMAIL")]),
+            opa=opa.client,
+        )
+        assert decision.outcome == BLOCK and decision.triggered_rules == ("org/R1",), (host, decision)
+        assert decision.sentences == (text,)
 
 
 def test_duplicate_host_patterns_are_found_in_one_pass(monkeypatch):
