@@ -7,6 +7,8 @@ NO_CONFLICT, overlap → one DIRECT scope-focal ``Conflict`` (real ids, no quote
 order-independence (keyed on ids), id-vs-name discrimination, and the empty case. They are deterministic (NOT ``llm``).
 """
 
+import pytest
+
 from sentry.models import PolicyRule, Role, RuleEffect, Scope
 from sentry.rules_builder.conflict_detection import (
     PolicyConflictError,
@@ -281,7 +283,7 @@ def test_a_pair_whose_explain_call_fails_keeps_its_structural_report_and_the_res
     from sentry.rules_builder.conflict_enrichment import enrich_report
     from sentry.rules_builder.diagnostic import ExplainResult
     from sentry.rules_builder.diagnostic_models import ConflictKind
-    from sentry.rules_builder.graph import LLMAccessError
+    from sentry.rules_builder.graph import UnparseableLLMResponseError
 
     role = Role(id="r-dev", name="developer", composite=False, childRoles=[])
     scopes = [Scope(id=f"s-{n}", name=n) for n in ("issues", "pulls", "wiki")]
@@ -296,7 +298,7 @@ def test_a_pair_whose_explain_call_fails_keeps_its_structural_report_and_the_res
     def explain(policy_text, role, scope, hint, *, settings=None):
         asked.append(scope.id)
         if len(asked) == 2:
-            raise LLMAccessError("the LLM endpoint could not be reached")
+            raise UnparseableLLMResponseError("the answer could not be parsed")
         return explained
 
     with (
@@ -311,4 +313,50 @@ def test_a_pair_whose_explain_call_fails_keeps_its_structural_report_and_the_res
     assert third.quotes_verified is True and third.explanation == "the model's"
     assert second == report.conflicts[1].model_copy(update={"quotes_verified": False})
     assert enriched.status == report.status
-    assert "LLMAccessError" in caplog.text
+    assert "UnparseableLLMResponseError" in caplog.text
+
+
+# --- an endpoint failure stops the explain calls (review round 10, finding 4) ----------------
+
+
+@pytest.mark.parametrize("error", ["LLMAccessError", "LLMCredentialsError"])
+def test_after_an_endpoint_failure_no_pair_is_sent_and_the_rest_stay_structural(caplog, error):
+    """With the endpoint down, every pair was sent in turn, each through its own retry budget.
+    An LLMAccessError or LLMCredentialsError is the endpoint's: the LLM is not called again,
+    and the remaining pairs keep their structural report, unverified."""
+    from unittest.mock import patch
+
+    from sentry.models import PolicyRule, Role, RuleEffect, Scope
+    from sentry.rules_builder import graph
+    from sentry.rules_builder.conflict_detection import detect_conflicts
+    from sentry.rules_builder.conflict_enrichment import enrich_report
+    from sentry.rules_builder.diagnostic import ExplainResult
+    from sentry.rules_builder.diagnostic_models import ConflictKind
+
+    role = Role(id="r-dev", name="developer", composite=False, childRoles=[])
+    scopes = [Scope(id=f"s-{n}", name=n) for n in ("issues", "pulls", "wiki", "docs")]
+    rules = [PolicyRule(role=role, scope=s, effect=e) for s in scopes for e in (RuleEffect.ALLOW, RuleEffect.DENY)]
+    report = detect_conflicts(rules)
+    explained = ExplainResult(
+        kind=ConflictKind.DIRECT, granting_quotes=[_GRANT], prohibiting_quotes=[_DENY], explanation="the model's"
+    )
+    asked = []
+
+    def explain(policy_text, role, scope, hint, *, settings=None):
+        asked.append(scope.id)
+        if len(asked) == 2:
+            raise getattr(graph, error)("the endpoint failed")
+        return explained
+
+    with (
+        patch("sentry.rules_builder.conflict_enrichment._explain_pair", side_effect=explain),
+        caplog.at_level("WARNING", logger="sentry.rules_builder.conflict_enrichment"),
+    ):
+        enriched = enrich_report(report, rules, _POLICY, settings=object())
+
+    assert asked == [c.scope.id for c in report.conflicts[:2]]
+    first, *rest = enriched.conflicts
+    assert first.quotes_verified is True
+    assert rest == [c.model_copy(update={"quotes_verified": False}) for c in report.conflicts[1:]]
+    assert enriched.status == report.status
+    assert error in caplog.text and "2 remaining pair(s) not sent" in caplog.text

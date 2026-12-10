@@ -352,7 +352,9 @@ with policy_text(digested_policy):                       # else the file at AIAC
   `conflict_detection.detect_conflicts(rules)` finds allow∩deny pairs in a rule set, and
   `conflict_enrichment.enrich_report(report, rules, policy_text, settings=)` explains them
   with verbatim quotes; a pair whose explain call fails (an `LLMError`) keeps its structural
-  report, unverified, and the other pairs are still explained. aiac's survey over its live IdP (`diagnostic_survey`) stays in aiac;
+  report, unverified. After an unparseable answer the other pairs are still explained;
+  after an `LLMAccessError` or `LLMCredentialsError`, the endpoint's, no further pair is
+  sent and every remaining pair stays structural (`quotes_verified=False`). aiac's survey over its live IdP (`diagnostic_survey`) stays in aiac;
   sentry's diagnostics take a `FocalEntitySet` protocol instead of aiac's type.
 
 `sentry.policy_digester.digest_policy(source_policy, settings=None)` rewrites free prose into
