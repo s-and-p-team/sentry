@@ -36,6 +36,12 @@ _Answer = TypeVar("_Answer", Draft, Quote, DataRetry)
 NOT_VERBATIM = "not quoted verbatim"
 KIND_UNCLEAR = "kind unclear"
 NOT_A_DG_RULE = "not a rule dg takes"
+# A grant whose operations and agents are both empty would grant every operation through every
+# agent (empty means "every"): it is refused, never kept as a blanket grant.
+GRANT_NAMES_NOTHING = "grant names no operation or agent"
+# A sentence of the policy the split placed nowhere (no rule, no report, no permission): reported,
+# so that a sentence the model left out is never silently lost.
+NOT_SPLIT = "not split"
 
 
 def _resolved(settings: LLMSettings | None) -> LLMSettings:
@@ -97,7 +103,11 @@ def split(
       (``written``). A sentence whose rules fail is asked for once more; still failing, it is
       reported in ``unclear``, never kept in part.
     - Sentences neither kind expresses, conflicts and instructions inside the policy are reported in
-      ``unclear`` with a reason; one that only permits what is allowed anyway makes nothing."""
+      ``unclear`` with a reason; one that only permits what is allowed anyway makes nothing, and is
+      listed in ``already_allowed`` (verbatim; an entry that is not is left out).
+    - Every statement of the policy is placed: one that no kept role rule, data rule, ``unclear``,
+      ``unmatched`` or ``already_allowed`` entry covers, wholly or but for a connective ("and"), is
+      reported in ``unclear`` (``NOT_SPLIT``), so a sentence the model left out is never lost."""
     if not text.strip():
         return Split()
     settings = _resolved(settings)
@@ -113,7 +123,104 @@ def split(
     rules, unclear = written(draft.data_rules, text, facts, policy_version=policy_version, settings=settings)
     out.data_rules = rules
     out.unclear += unclear
+    out.already_allowed = [a for a in (_allowed(t, text) for t in draft.already_allowed) if a]
+    out.unclear += _not_split(text, out)
     return out
+
+
+def _allowed(entry: str, policy: str) -> str | None:
+    """An ``already_allowed`` entry as the policy writes it: a whole sentence, or a verbatim clause
+    (a permission inside a sentence that is a rule); ``None`` when it is neither. Only a whole
+    sentence places what it says (:func:`_not_split`): a clause, or clauses of several entries
+    together, never cover a sentence."""
+    return _full_sentence(entry, policy) or _verbatim(entry, policy)
+
+
+# Where a statement of the policy may end: after its final punctuation, or at a line's end; either
+# only when what follows does not go on in lower case (an abbreviation, a line wrapped mid-sentence),
+# but always before a heading, a list item or a blank line, and at a heading's own line end. A
+# heading is reported like any other statement the split placed nowhere.
+_BREAK = re.compile(r"[.!?…][\"')\]]*(?=\s)|[。！？]|\n")
+# A list marker, or a heading's, at a statement's start: not part of what it says.
+_MARKER = re.compile(r"\s*(?:(?:[-*•]|\d+[.)]|#+)(?=\s|\Z))?\s*")
+# A line that is a heading, or that starts a list item (matched at the line's start).
+_HEADING = re.compile(r"\s*#+(?=\s|\Z)")
+_NEW_LINE_STARTS = re.compile(r"[ \t]*(?:#+|[-*•]|\d+[.)])(?=\s|\Z)|[ \t]*(?:\n|\Z)")
+# What may join two clauses that are each placed: left over, they say nothing on their own.
+_CONNECTIVES = frozenset({"and", "but", "or", "so", "also", "then", "while", "whereas", "yet", "however"})
+
+
+def _statement_spans(policy: str) -> Iterator[tuple[int, int]]:
+    """Each statement of the policy as ``(start, end)``, its list marker or heading markers left
+    out; a piece with no word (a blank line, a bullet alone) is none. Used only to report what the split
+    placed nowhere, never to make a rule's text."""
+    start = 0
+    for found in _BREAK.finditer(policy):
+        end = found.end()
+        if not _ends(policy, start, end, at_line_end=found.group() == "\n"):
+            continue
+        yield from _content(policy, start, end)
+        start = end
+    yield from _content(policy, start, len(policy))
+
+
+def _ends(policy: str, start: int, end: int, *, at_line_end: bool) -> bool:
+    """Whether the statement begun at *start* ends at *end*."""
+    if at_line_end and (_HEADING.match(policy, start) or _NEW_LINE_STARTS.match(policy, end)):
+        return True
+    rest = policy[end:].lstrip()
+    return not (rest and rest[0].islower())
+
+
+def _content(policy: str, start: int, end: int) -> Iterator[tuple[int, int]]:
+    """The piece ``policy[start:end]`` without its list marker, or a heading's ``#`` markers, and its
+    trailing blanks; nothing for a piece with no word. A heading is a statement like any other: it
+    may state a rule."""
+    piece = policy[start:end]
+    begin = start + _MARKER.match(piece).end()
+    stop = start + len(piece.rstrip())
+    if begin < stop and _WORD.search(policy, begin, stop):
+        yield begin, stop
+
+
+def _covering(found: Split, policy: str) -> Iterator[str]:
+    """The texts of the policy the split placed: its kept role rules, its data rules' sentences
+    (each once: several rules of one sentence place it once), its reports (unclear, unmatched
+    without the reason it was refused for) and the whole sentences allowed anyway."""
+    yield from (r.text for r in found.role_rules)
+    yield from dict.fromkeys(r.get("source_text") or "" for r in found.data_rules)
+    yield from (u.text for u in found.unclear)
+    for entry in found.unmatched:
+        for reason in (NOT_VERBATIM, KIND_UNCLEAR, GRANT_NAMES_NOTHING):
+            entry = entry.removeprefix(f"{reason}: ")
+        yield entry
+    yield from (a for a in found.already_allowed if _full_sentence(a, policy) is not None)
+
+
+def _not_split(policy: str, found: Split) -> list[Unclear]:
+    """Each statement of the policy the split placed nowhere, or placed only in part (a word left
+    over that is not a connective), reported once with :data:`NOT_SPLIT`: a sentence the model left
+    out is never silently lost. Each text the split placed places one occurrence of it in the
+    policy, one no other text placed when there is one: a rule for one of two identical sentences
+    never places both."""
+    covered = bytearray(len(policy))
+    claimed: list[tuple[int, int]] = []
+    for text in _covering(found, policy):
+        spans = list(_verbatim_spans(text, policy))
+        if not spans:
+            continue
+        free = [(s, e) for s, e in spans if not any(s < ce and cs < e for cs, ce in claimed)]
+        start, end = (free or spans)[0]
+        claimed.append((start, end))
+        covered[start:end] = b"\x01" * (end - start)
+    out: dict[str, Unclear] = {}
+    for start, end in _statement_spans(policy):
+        rest = "".join(" " if covered[i] else policy[i] for i in range(start, end))
+        if any(w.lower() not in _CONNECTIVES for w in _WORD.findall(rest)):
+            where = "part of it" if any(covered[start:end]) else "it"
+            text = policy[start:end]
+            out.setdefault(text, Unclear(text=text, reason=f"{NOT_SPLIT}: the split placed {where} nowhere"))
+    return list(out.values())
 
 
 def _verbatim_spans(clause: str, policy: str) -> Iterator[tuple[int, int]]:
@@ -142,9 +249,12 @@ def _verbatim(clause: str, policy: str) -> str | None:
 
 
 # Where a sentence of the policy may begin: the policy's start, after a sentence's end, or at the
-# start of a line (after a list marker); and where it may end.
-_STARTS = re.compile(r"(?:(?:\A|\n)\s*(?:(?:[-*•]|\d+[.)])\s+)?|[.!?][\"')\]]*\s+)\Z")
-_ENDS_WITH_STOP = re.compile(r"[.!?][\"')\]]*\Z")
+# start of a line (after a list marker, or a heading's markers); and where it may end.
+# The stops are the statements' (``_BREAK``): ``.!?…`` before whitespace, and the full-width
+# ``。！？`` with or without it.
+_STARTS = re.compile(r"(?:(?:\A|\n)\s*(?:(?:[-*•]|\d+[.)]|#+)\s+)?|[.!?…][\"')\]]*\s+|[。！？][\"')\]]*\s*)\Z")
+_ENDS_WITH_STOP = re.compile(r"[.!?…。！？][\"')\]]*\Z")
+_ENDS_WITH_WIDE_STOP = re.compile(r"[。！？][\"')\]]*\Z")
 
 
 def _full_sentence(clause: str, policy: str) -> str | None:
@@ -166,7 +276,7 @@ def _whole_at(policy: str, start: int, end: int) -> str | None:
     if not _STARTS.search(before):
         return None
     if _ENDS_WITH_STOP.search(found):
-        return found if not after or after[0].isspace() else None
+        return found if not after or after[0].isspace() or _ENDS_WITH_WIDE_STOP.search(found) else None
     return found if not after.strip() or after[: len(after) - len(after.lstrip())].count("\n") else None
 
 
@@ -222,17 +332,38 @@ def quoted(found: Split, policy: str, *, settings: LLMSettings | None = None) ->
     return out
 
 
-def _quote_sentence(rule: DataRule, policy: str, settings: LLMSettings) -> str | None:
-    """A data rule's sentence, whole and verbatim; asked for once more when it is not."""
+def _quote_sentence(rule: DataRule, policy: str, settings: LLMSettings) -> tuple[str | None, list[str]]:
+    """A data rule's sentence, whole and verbatim; asked for once more when it is not. And the
+    texts the model gave for it (its own, then the retry's), to tell which sentence a rule
+    refused here came from (:func:`_attributed`)."""
     sentence = _full_sentence(rule.text, policy)
-    if sentence is None:
-        retry = _split_call(
-            build_requote_messages(policy, rule.model_dump(exclude={"text"}), rule.text, data_rule=True),
-            Quote,
-            settings=settings,
-        )
-        sentence = _full_sentence(retry.text, policy)
-    return sentence
+    if sentence is not None:
+        return sentence, [rule.text]
+    retry = _split_call(
+        build_requote_messages(policy, rule.model_dump(exclude={"text"}), rule.text, data_rule=True),
+        Quote,
+        settings=settings,
+    )
+    return _full_sentence(retry.text, policy), [rule.text, retry.text]
+
+
+_WORD = re.compile(r"\w+")
+
+
+def _attributed(texts: list[str], sentences: Collection[str], policy: str) -> list[str]:
+    """The sentences, of those quoted whole, that a refused data rule's texts come from: the ones
+    a text overlaps where it occurs verbatim in the policy (a part of the sentence quoted, say).
+    None, when no text is verbatim or none overlaps one of them: then nothing else is dropped.
+    Never told by shared words: a guess could drop another sentence's valid rules."""
+    spans = {s: list(_verbatim_spans(s, policy)) for s in sentences}
+    found = [
+        s
+        for s, occurrences in spans.items()
+        for text in texts
+        for start, end in _verbatim_spans(text, policy)
+        if any(start < e and b < end for b, e in occurrences)
+    ]
+    return list(dict.fromkeys(found))
 
 
 def _rules_of(drafts: list[DataRule], facts: tuple, policy_version: str) -> tuple[list[dict], list[str]]:
@@ -254,6 +385,10 @@ def written(
     """The split's data rules as dg's rule format, and the sentences reported instead.
 
     Each rule's sentence is quoted whole and verbatim (asked for once more when not; then refused).
+    A refused rule is always reported on its own (its text as the model gave it), and takes the
+    rules of every sentence its text, where verbatim, lies in or overlaps with it: that sentence is
+    reported once too, and none of its rules is kept.
+
     The rules of one sentence are checked together (``errors_of``); when any fails, the model is
     asked once more for that sentence's rules, given the errors; when they still fail, or the model
     answers that the sentence cannot be written, the sentence is reported with the reason and none
@@ -261,17 +396,32 @@ def written(
     environment's."""
     settings = _resolved(settings)
     by_sentence: dict[str, list[DataRule]] = {}
+    unquoted: list[tuple[DataRule, list[str]]] = []
     reported: list[Unclear] = []
     for draft in drafts:
-        sentence = _quote_sentence(draft, policy, settings)
+        sentence, texts = _quote_sentence(draft, policy, settings)
         if sentence is None:
-            reported.append(
-                Unclear(
-                    text=draft.text, reason=f"{NOT_VERBATIM}: the rule's sentence is not copied whole from the policy"
-                )
-            )
+            unquoted.append((draft, texts))
             continue
         by_sentence.setdefault(sentence, []).append(draft.model_copy(update={"text": sentence}))
+
+    # A rule refused for its quote is always reported, as the model gave it: which sentence it came
+    # from cannot be told for sure. Every sentence it overlaps also drops all its rules: never
+    # half a sentence kept by a guess.
+    dropped: dict[str, None] = {}
+    for draft, texts in unquoted:
+        reported.append(
+            Unclear(text=draft.text, reason=f"{NOT_VERBATIM}: the rule's sentence is not copied whole from the policy")
+        )
+        dropped.update(dict.fromkeys(_attributed(texts, by_sentence, policy)))
+    for sentence in dropped:
+        del by_sentence[sentence]
+        reported.append(
+            Unclear(
+                text=sentence,
+                reason=f"{NOT_VERBATIM}: one of the sentence's rules does not copy it whole from the policy",
+            )
+        )
 
     rules: list[dict] = []
     for sentence, group in by_sentence.items():
@@ -292,6 +442,17 @@ def written(
     return numbered(rules), reported
 
 
+def blanket(text: str) -> str:
+    """The split's unmatched entry for a grant refused because it names no operation and no agent."""
+    return f"{GRANT_NAMES_NOTHING}: {text}"
+
+
+def _every(named: list[str], given: set[str]) -> bool:
+    """Whether a role rule's list covers every one given: empty (it means "every"), or naming each
+    of two or more. Naming the only one given (an agent's own policy, one operation) is naming it."""
+    return not named or (len(given) >= 2 and set(named) >= given)
+
+
 def checked(
     found: Split,
     operations: Collection[str],
@@ -300,8 +461,12 @@ def checked(
 ) -> Split:
     """The split with every role rule's name checked against the facts: a role rule naming an
     operation, agent or role that does not exist is moved to unmatched, never enforced in part, and
-    one that is neither a grant nor a restrict is refused as ``classified`` refuses it. Data rules
-    were checked by the split (``errors_of``) and are kept as they are."""
+    one that is neither a grant nor a restrict is refused as ``classified`` refuses it. A grant whose
+    operations and agents each cover every one given (empty, which means "every", or listing each
+    of two or more given) grants every operation through every agent: it is refused too (``blanket``), a grant names
+    what it allows. One that names some of the agents, or some of the operations, is kept. A
+    restrict with both empty is kept: it refuses every operation to a person holding none of its
+    roles, which fails closed. Data rules were checked by the split (``errors_of``) and are kept as they are."""
     operations, agents, roles = set(operations), set(agents), set(roles)
     out = found.model_copy(update={"role_rules": [], "unmatched": list(found.unmatched)})
     for rule in found.role_rules:
@@ -314,6 +479,8 @@ def checked(
             or (set(rule.roles) - roles)
         ):
             out.unmatched.append(rule.text)
+        elif rule.kind == "grant" and _every(rule.operations, operations) and _every(rule.agents, agents):
+            out.unmatched.append(blanket(rule.text))
         else:
             out.role_rules.append(rule)
     return out

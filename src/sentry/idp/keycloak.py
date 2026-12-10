@@ -3,7 +3,8 @@
 ``KeycloakRealmRoles`` reads them with ``client_credentials``, so the caller needs no admin password,
 only a client whose service account may view the realm's roles (``view-realm`` of
 ``realm-management``). Keycloak's own built-in roles (``offline_access``, ``uma_authorization``,
-``default-roles-<realm>``) are left out: no person is meant to be granted anything for holding them.
+``default-roles-<realm>``, the realm's name lowercased) are left out: no person is meant to be
+granted anything for holding them.
 
 An optional module, installed with the ``keycloak`` extra (empty: standard library only). No core
 module imports it; an integration does.
@@ -25,8 +26,10 @@ _BUILT_IN = frozenset({"offline_access", "uma_authorization"})
 
 
 def built_in_roles(realm: str) -> frozenset[str]:
-    """Keycloak's built-in roles of ``realm``."""
-    return _BUILT_IN | {f"default-roles-{realm}"}
+    """Keycloak's built-in roles of ``realm``. Keycloak names the default role with the realm's
+    name lowercased (``RealmManager``: ``DEFAULT_ROLES_ROLE_PREFIX + "-" + name.toLowerCase()``),
+    so realm ``Kagenti``'s is ``default-roles-kagenti``."""
+    return _BUILT_IN | {f"default-roles-{realm.lower()}"}
 
 
 class KeycloakRealmRoles:

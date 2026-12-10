@@ -129,6 +129,43 @@ def test_a_refused_write_is_not_published(rule_store):
     assert seen == []
 
 
+def test_a_write_kept_while_publish_stored_runs_is_not_overwritten_in_opa(rule_store):
+    """Review of the aiac and dg PRs: publish_stored composed and published without the
+    store's write lock, so a write kept between its compose and its PUT was overwritten in
+    OPA by the policy stored before it. A mock OPA applies a PUT when its request ends; while
+    the start-up PUT is in flight, a writer writes v2. Under the lock the writer waits, and
+    OPA ends up serving what is stored."""
+    import threading
+
+    serving: list[str] = []
+    writer: list[threading.Thread] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if not writer:  # the start-up publish: a writer comes in while its PUT is in flight
+            thread = threading.Thread(
+                target=write_and_publish,
+                args=(rule_store, write(rule("R2"), version="v2")),
+                kwargs={"scope_kind": ORGANISATION, "opa": opa},
+            )
+            writer.append(thread)
+            thread.start()
+            thread.join(timeout=1.0)  # the writer, unlocked, would finish here
+        serving.append(request.content.decode())
+        return httpx.Response(200)
+
+    opa = OpaClient(
+        http_client=httpx.Client(base_url="http://opa.test", transport=httpx.MockTransport(handler)),
+        decision_path="/unused",
+        max_retries=0,
+    )
+    write_and_publish(rule_store, write(rule()), scope_kind=ORGANISATION, opa=_mock_opa(200, []))
+    publish_stored(rule_store, opa)
+    writer[0].join(timeout=10)
+    assert rule_store.stored(ORGANISATION).policy["version"] == "v2"
+    # The writer's PUT is the last: OPA serves v2 (org/R2), never the policy stored before it.
+    assert len(serving) == 2 and "org/R2" not in serving[0] and "org/R2" in serving[-1]
+
+
 def test_publish_stored_puts_what_is_stored(rule_store):
     write_and_publish(rule_store, write(rule()), scope_kind=ORGANISATION, opa=_mock_opa(200, []))
     seen: list[httpx.Request] = []

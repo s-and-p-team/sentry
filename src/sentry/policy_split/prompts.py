@@ -18,6 +18,7 @@ from .models import DataRule
 INSTRUCTIONS = """You split a security policy, a company's or one agent's, into rules a policy decision point enforces on an AI agent's tool calls.
 
 A role rule says which people, by their realm roles, some operations are granted or restricted to: it covers a call that is one of its operations (every operation, when it lists none) through one of its agents (every agent, when it lists none).
+A grant always names what it allows: its operations, its agents, or both. An empty list means "every" only for a restrict. When you cannot name a grant's operations or agents from those given below, report the sentence in unclear.
 Each role rule has a kind, read from the words of its own clause:
 - grant: the clause lets people with its roles do something ("may", "can", "are allowed to"). A person who holds one of its roles is allowed the operations.
 - restrict: the clause limits something to people with its roles ("only", "used by ... only", "no one but"). A person who holds none of its roles is refused the operations.

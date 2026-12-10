@@ -78,7 +78,7 @@ aiac, dg and the integrations depend on sentry. sentry never depends on any of t
 | **Data rule** | dg's side: dg's own rule object (`$defs/rule` of `policy.schema.json`) filled from one sentence, plus `source_text` (the sentence) and `unless`. A sentence whose decision needs the call's content. |
 | **The borderline** | A sentence that needs the content is a data rule even when it also names who. "Only testers may send personal data to GitHub." is a data rule with `unless.accessing_user_roles: [tester]`. "Only testers close an issue" is a role rule. A *who* that is not a known role or agent ("our staff") means inside the company: it is the destination, not an exception. |
 | **Unless** | Who a data rule does not apply to: realm roles (`accessing_user_roles`), agents (`processing_agents`), or both. The rule does not fire on a flow that meets the exception, read the stricter way: for a restrictive rule, every person behind the call holds at least one of the roles (nobody does not meet it); for a permissive rule, any one person does (nobody meets it); or, for a restrictive rule, every agent is listed (no agent does not meet it), for a permissive rule any one agent is (no agent meets it). |
-| **Agent policy** | One agent's own policy. It is split with that agent alone as the agents, and its scope (`agent_scope(name)`) puts the agent in every data rule's `processing_agents`. |
+| **Agent policy** | One agent's own policy. It is split with that agent alone as the agents, and its scope (`agent_scope(name)`) puts the agent in every data rule's `processing_agents`; no data rule of it exempts that agent in `unless.processing_agents` (it would never fire). |
 | **Unclear** | A sentence the split reports with a reason instead of enforcing: one that no rule field expresses, the weaker side of a conflict, or an instruction inside the policy. |
 | **Write** | The data rules of one policy version for one scope (the organisation, or one agent). A write replaces its scope's rules, all or none. |
 | **Composed policy** | The organisation's write (the shipped catalogue while none is written) and every agent's write, compiled to Rego for OPA (`ComposedPolicy`). |
@@ -285,7 +285,8 @@ found = checked(found, operations, agents, roles)   # split runs it already; ide
 found.role_rules   # [RoleRule(text, kind="grant" | "restrict", operations, agents, roles)]
 found.data_rules   # [dict]: dg's rule format, each checked against the schema
 found.unclear      # [Unclear(text, reason)]
-found.unmatched    # role rules refused for their quote, their kind or their names (checked)
+found.unmatched    # role rules refused for their quote, their kind, their names, or a grant naming nothing (checked)
+found.already_allowed  # [str]: sentences that only permit what is allowed anyway, verbatim (no rule)
 
 # One agent's policy: that agent alone, and its scope.
 mine = split(agent_text, own_operations, {"support-bot": agents["support-bot"]}, roles,
@@ -293,7 +294,28 @@ mine = split(agent_text, own_operations, {"support-bot": agents["support-bot"]},
 ```
 
 - **Verbatim.** A role rule's text must be a verbatim clause of the policy, and a data
-  rule's a whole sentence. One that is not is asked for once more, then refused.
+  rule's a whole sentence (one ends at `.`, `!`, `?` or `…` before a space, at a full-width
+  `。`, `！` or `？`, or at its line's end). One that is not is asked for once more, then refused. A data rule
+  refused so is always reported in `unclear`, as the model gave it, and takes with it the
+  rules of every sentence its text overlaps where it is verbatim: each such sentence is
+  reported once, and none of its rules is kept.
+- **Every sentence is placed.** A statement of the policy (a sentence, or a line; a heading,
+  a list item and a blank line always start a new one; a list marker or a blank line is none,
+  and a heading is one without its `#` markers, since it may state a rule) that no kept role rule, data rule, `unclear`, `unmatched` or
+  `already_allowed` entry covers is reported in `unclear` as `not split`. So is one covered
+  only in part, when a word other than a connective ("and", "but") is left over: a compound
+  sentence whose second clause the model dropped is reported whole. Each text placed covers
+  one occurrence (one no other text covered, when there is one), so a rule for one of two
+  identical sentences places only one. The report adds to the split, never removes a rule.
+  An `already_allowed` entry that is not verbatim is left out; one that is a clause, not a
+  whole sentence, is carried but covers nothing.
+- **A grant names what it allows.** An empty `operations` or `agents` means "every". A grant
+  whose operations and agents each cover every one given (empty, or listing each of two or
+  more given; naming the only one given is naming it) would open
+  every operation through every agent, so `checked` refuses it (unmatched,
+  `grant names no operation or agent: ...`); one naming some of the agents or operations is
+  kept. A restrict with both empty is kept:
+  it refuses more, which fails closed.
 - **Checked.** Each sentence's data rules are checked together against dg's schema, the
   subset of fields a rule from text may use, the outcomes, the scope, the agents and the
   roles (`errors_of`). A failing sentence is asked for once more with the errors; still
@@ -305,7 +327,8 @@ mine = split(agent_text, own_operations, {"support-bot": agents["support-bot"]},
   default to the ones sentry ships (`shipped_vocabulary()`, built once per process and shared:
   it is frozen; `shipped_catalogue()`); the split makes no HTTP call to dg. A caller that wants a running dg's passes
   `vocabulary=fetch_dg_vocabulary(schema_source, entities_source)` (a path or a URL each) or
-  `catalogue=fetch_dg_catalogue(base_url)`. Each raises (`DgVocabularyUnavailable`,
+  `catalogue=fetch_dg_catalogue(base_url)` (it sends no `limit`, which dg refuses above its
+  `RISK_API_RISK_RULES_MAX_LIMIT`: dg's default page, every page followed, at most 100). Each raises (`DgVocabularyUnavailable`,
   `DgCatalogueUnavailable`) rather than return a partial answer, and the split does not run.
 - **Its LLM errors are sanitised**, as the rules builder's and the digester's are
   (`raise_sanitized`): `LLMAccessError` (unreachable after the retries: a timeout, a 5xx,
@@ -359,7 +382,9 @@ with policy_text(digested_policy):                       # else the file at AIAC
   is a valid `[]`.
 - **Diagnostics.** `sentry.rules_builder.diagnostic.run_role_diagnostic(policy_text, role,
   scopes, ...)` and `run_scope_diagnostic(policy_text, roles, scope, ...)` run the same
-  machinery read-only: contradictions are recorded in a `DiagnosticResult`, not raised.
+  machinery read-only: contradictions are recorded in a `DiagnosticResult`, not raised. An
+  overlap the auditor approved (a candidate both granted and denied) is recorded as a
+  contradiction too, as the live build raises `PolicyContradictionError` for it.
   `conflict_detection.detect_conflicts(rules)` finds allow∩deny pairs in a rule set, and
   `conflict_enrichment.enrich_report(report, rules, policy_text, settings=)` explains them
   with verbatim quotes; a pair whose explain call fails (an `LLMError`) keeps its structural
@@ -383,7 +408,7 @@ from sentry.util.secrets import secret_from_env
 
 roles = KeycloakRealmRoles("https://keycloak.example", "my-realm", "sentry-reader",
                            secret_from_env("KEYCLOAK_CLIENT_SECRET"))
-roles.role_names()     # sorted, Keycloak's built-ins left out
+roles.role_names()     # sorted, Keycloak's built-ins left out (default-roles-<realm, lowercased>, ...)
 ```
 
 The adapter uses `client_credentials`: its client's service account needs `view-realm` of
@@ -750,7 +775,12 @@ catalogue = CachedCatalogue(dests, ttl=5, internal_patterns=["*.svc.cluster.loca
   COMMIT then fails, what is stored is published again the same way, and the commit's
   error is raised. It returns the
   `ComposedPolicy` now served (`decide()` does not need it: it reads OPA's answer). `publish_stored` publishes
-  what is stored (at start, or after OPA restarts: OPA keeps policies in memory only). `opa`
+  what is stored (at start, or after OPA restarts: OPA keeps policies in memory only), under
+  the store's write lock (`RuleStore.publish_composed`: the advisory lock on Postgres), so a
+  write kept while it runs is never overwritten in OPA by the policy stored before it. A caller
+  must not hold `LOCK_KEY` itself when it calls `publish_stored` (or `replace`): the store
+  takes the advisory lock on a pool connection of its own and would wait on the caller's lock
+  forever. `opa`
   is an `OpaClient` or a base URL. How often to publish, and whether to retry, is the
   caller's.
 - **A destination store** (`DestinationStore`): `replace_written(source, entries)` takes a

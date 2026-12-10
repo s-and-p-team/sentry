@@ -123,8 +123,10 @@ def test_the_prompt_lists_the_facts_the_catalogue_by_id_and_dgs_vocabulary():
 
 def test_the_component_exports_its_models_and_calls():
     assert set(policy_split.__all__) == {
+        "GRANT_NAMES_NOTHING",
         "KIND_UNCLEAR",
         "NOT_A_DG_RULE",
+        "NOT_SPLIT",
         "NOT_VERBATIM",
         "ORGANISATION",
         "OUTCOMES",
@@ -136,6 +138,7 @@ def test_the_component_exports_its_models_and_calls():
         "Split",
         "Unclear",
         "agent_scope",
+        "blanket",
         "catalogue_of",
         "checked",
         "classified",
@@ -218,13 +221,13 @@ def test_a_clause_differing_only_in_whitespace_is_quoted_as_the_policy_writes_it
 def test_a_clause_that_is_not_verbatim_is_asked_for_again_and_the_verbatim_retry_is_kept():
     paraphrase = CLOSE.model_copy(update={"text": "Issues may be closed only by testers"})
     with fake_llm(paraphrase, QA, quotes=["Only testers close an issue"]) as seam:
-        found = split(STORY, *FACTS)
+        found = split(COMPOUND, *FACTS)
     assert found.role_rules == [CLOSE, QA] and found.unmatched == [] and found.unclear == []
     # One retry, for that rule alone, handed the policy and the text that was not verbatim.
     (retry,) = retries(seam)
     system, human = retry
     assert system.content == REQUOTE_INSTRUCTIONS
-    assert STORY in human.content and "Issues may be closed only by testers" in human.content
+    assert COMPOUND in human.content and "Issues may be closed only by testers" in human.content
     assert "GitHub.issue_write.close" in human.content and "qa-signoff" not in human.content
 
 
@@ -234,10 +237,13 @@ def test_a_retry_that_is_still_not_verbatim_refuses_the_rule_and_reports_it():
         text="No PII leaves.", regulatory_tags=["PII"], destination_categories=["external"], outcome="block"
     )
     with fake_llm(paraphrase, QA, data, quotes=["Testers alone close issues", "PII never leaves"]) as seam:
-        found = split(STORY, *FACTS)
+        found = split(COMPOUND, *FACTS)
     assert found.role_rules == [QA] and found.data_rules == []
     assert found.unmatched == ["not quoted verbatim: Issues may be closed only by testers"]
-    assert [(u.text, u.reason.split(":")[0]) for u in found.unclear] == [("No PII leaves.", "not quoted verbatim")]
+    assert [(u.text, u.reason.split(":")[0]) for u in found.unclear] == [
+        ("No PII leaves.", "not quoted verbatim"),
+        (COMPOUND, "not split"),  # its first clause is in no rule: the refused quote is not verbatim
+    ]
     assert refused("x") == "not quoted verbatim: x"
     # Once more per rule, never a second retry.
     assert len(retries(seam)) == 2
@@ -312,6 +318,88 @@ def test_checked_refuses_a_rule_with_no_kind_too():
     out = checked(Split(role_rules=[CLOSE.model_copy(update={"kind": "unclear"}), LABEL]), OPS, AGENTS, ROLES)
     assert out.role_rules == [LABEL] and out.unmatched == ["kind unclear: Only testers close an issue"]
     assert classified(Split(role_rules=[LABEL])).role_rules == [LABEL]
+
+
+def test_a_grant_that_names_no_operation_and_no_agent_is_refused_never_a_blanket_grant():
+    """Review of the aiac and dg PRs, B2: empty operations and agents mean "every", so a grant
+    with both empty granted every operation through every agent. A model that cannot match
+    "Developers may read issues." to an operation may answer ``operations=[]``."""
+    text = "Developers may read issues. Only testers use anything."
+    vague = RoleRule(text="Developers may read issues.", kind="grant", roles=["developer"])
+    everything = RoleRule(text="Only testers use anything.", kind="restrict", roles=["tester"])
+    with patch(_SEAM, return_value=Draft(role_rules=[vague, everything])):
+        found = split(text, *FACTS)
+    assert found.role_rules == [everything], "a restrict with both empty refuses more: it fails closed"
+    assert found.unmatched == ["grant names no operation or agent: Developers may read issues."]
+    assert policy_split.blanket("x") == "grant names no operation or agent: x"
+    assert checked(found, OPS, AGENTS, ROLES) == found
+
+
+@pytest.mark.parametrize(
+    ("operations", "agents"),
+    [
+        (list(OPS), []),
+        ([], list(AGENTS)),
+        (list(OPS), list(AGENTS)),
+    ],
+)
+def test_a_grant_listing_every_operation_and_every_agent_is_the_same_blanket_grant(operations, agents):
+    """Review round 1: a grant listing each operation and each agent given (or empty and each)
+    grants as much as one with both empty, and is refused the same way."""
+    every = RoleRule(text="Developers may do anything.", kind="grant", operations=operations, agents=agents,
+                     roles=["developer"])  # fmt: skip
+    out = checked(Split(role_rules=[every, LABEL]), OPS, AGENTS, ROLES)
+    assert out.role_rules == [LABEL]
+    assert out.unmatched == ["grant names no operation or agent: Developers may do anything."]
+
+
+@pytest.mark.parametrize(
+    ("operations", "agents", "given_ops", "given_agents", "kept"),
+    [
+        # one operation given, named: an ordinary grant, through every agent
+        (["GitHub.issue_read"], [], {"GitHub.issue_read": "read"}, AGENTS, True),
+        # an agent's own policy (one agent), named, with its two operations listed: every operation,
+        # but through the agent it names, which is an ordinary grant
+        (["GitHub.issue_read", "GitHub.add_issue_comment"], ["qa-signoff"],
+         {"GitHub.issue_read": "read", "GitHub.add_issue_comment": "comment"}, {"qa-signoff": "qa"}, True),
+        # two operations given, each listed, through every agent (empty): blanket
+        (["GitHub.issue_read", "GitHub.add_issue_comment"], [],
+         {"GitHub.issue_read": "read", "GitHub.add_issue_comment": "comment"}, {"qa-signoff": "qa"}, False),
+        # the only agent named, no operations: every operation, but the agent is named
+        ([], ["qa-signoff"], OPS, {"qa-signoff": "qa"}, True),
+        # the only operation and the only agent named
+        (["GitHub.issue_read"], ["qa-signoff"], {"GitHub.issue_read": "read"}, {"qa-signoff": "qa"}, True),
+        # two or more agents given, each listed, and no operations: blanket
+        ([], list(AGENTS), OPS, AGENTS, False),
+        # empty always means every, whatever was given
+        ([], [], {"GitHub.issue_read": "read"}, {"qa-signoff": "qa"}, False),
+    ],
+)  # fmt: skip
+def test_listing_every_one_given_means_every_only_for_two_or_more(operations, agents, given_ops, given_agents, kept):
+    """Review round 2, the user's decision: naming the only operation, or the only agent given, is
+    naming it; "every" by listing counts only when two or more are given."""
+    grant = RoleRule(text="Testers may use it.", kind="grant", operations=operations, agents=agents, roles=["tester"])
+    out = checked(Split(role_rules=[grant]), given_ops, given_agents, ROLES)
+    assert (out.role_rules == [grant]) is kept
+    assert out.unmatched == ([] if kept else ["grant names no operation or agent: Testers may use it."])
+
+
+def test_a_grant_naming_some_agents_and_no_operations_is_kept():
+    some = RoleRule(text="Testers may use the QA agent.", kind="grant", agents=["qa-signoff"], roles=["tester"])
+    assert checked(Split(role_rules=[some]), OPS, AGENTS, ROLES).role_rules == [some]
+
+
+def test_a_grant_that_names_its_operations_or_its_agents_is_kept():
+    by_agent = RoleRule(text="Testers may use the QA agent.", kind="grant", agents=["qa-signoff"], roles=["tester"])
+    out = checked(Split(role_rules=[LABEL, by_agent]), OPS, AGENTS, ROLES)
+    assert out.role_rules == [LABEL, by_agent] and out.unmatched == []
+
+
+def test_the_prompt_says_a_grant_names_what_it_allows():
+    assert "A grant always names what it allows: its operations, its agents, or both." in INSTRUCTIONS
+    assert 'An empty list means "every" only for a restrict.' in INSTRUCTIONS
+    for field in ("operations", "agents"):
+        assert "for a restrict only" in RoleRule.model_fields[field].description
 
 
 def test_the_prompt_asks_for_the_kind_from_may_and_only():

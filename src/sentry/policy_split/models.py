@@ -26,11 +26,17 @@ class RoleRule(BaseModel):
     kind: Kind = Field(default="unclear", description=KIND)
     operations: list[str] = Field(
         default_factory=list,
-        description="The operations it covers, by their exact catalogue names; empty: every operation.",
+        description=(
+            "The operations it covers, by their exact catalogue names; empty: every operation, for a restrict "
+            "only. A grant names what it allows."
+        ),
     )
     agents: list[str] = Field(
         default_factory=list,
-        description="The agents it covers, by their exact names; empty: every agent.",
+        description=(
+            "The agents it covers, by their exact names; empty: every agent, for a restrict only. A grant names "
+            "what it allows."
+        ),
     )
     roles: list[str] = Field(description="The realm roles it grants to or restricts to.")
 
@@ -180,14 +186,19 @@ class DataRetry(BaseModel):
 
 class Split(BaseModel):
     """The split: its role rules (aiac), its data rules (dg's rule format with ``source_text`` and
-    ``unless``, each checked against dg's schema), the sentences it reports (``unclear``), and the
-    rules refused for their names or their kind (``unmatched``)."""
+    ``unless``, each checked against dg's schema), the sentences it reports (``unclear``), the
+    rules refused for their names or their kind (``unmatched``), and the sentences that only permit
+    what is allowed anyway (``already_allowed``, verbatim: they make no rule)."""
 
     role_rules: list[RoleRule] = Field(default_factory=list)
     data_rules: list[dict] = Field(default_factory=list)
     unclear: list[Unclear] = Field(default_factory=list)
     unmatched: list[str] = Field(
         default_factory=list, description="Sentences no role rule or data rule can express, verbatim."
+    )
+    already_allowed: list[str] = Field(
+        default_factory=list,
+        description="Sentences that only permit what is allowed anyway, verbatim: they make no rule.",
     )
 
 

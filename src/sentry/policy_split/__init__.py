@@ -12,8 +12,12 @@ agent's), split into the rules Sentry enforces on an agent's tool calls.
   checked against dg's schema and the values of dg's enums and entity list (``dg_rules``).
 - **Unclear**: sentences the split reports, with a reason, rather than enforce: a sentence no rule
   field expresses, a conflict (the stricter sentence is kept), an instruction inside the policy.
-  A sentence that only permits what is allowed anyway makes nothing and is not reported.
-- **Unmatched**: role rules refused for their quote, their kind or their names.
+  A sentence that only permits what is allowed anyway makes nothing and is listed in
+  ``already_allowed``. A sentence the split placed nowhere is reported too (``NOT_SPLIT``).
+- **Unmatched**: role rules refused for their quote, their kind or their names, and grants that
+  cover every operation through every agent, by empty lists or by listing each of two or more
+  (``blanket``: a
+  grant names what it allows).
 
 ``split`` is one LLM pass. Each rule's text is verbatim (``quoted``: a role rule's clause, a data
 rule's whole sentence; one that is not is asked for once more; still not, it is refused, never
@@ -49,9 +53,12 @@ from .dg_vocabulary import (
 )
 from .models import DataRule, RoleRule, Split, Unclear
 from .split import (
+    GRANT_NAMES_NOTHING,
     KIND_UNCLEAR,
     NOT_A_DG_RULE,
+    NOT_SPLIT,
     NOT_VERBATIM,
+    blanket,
     checked,
     classified,
     quoted,
@@ -62,8 +69,10 @@ from .split import (
 )
 
 __all__ = [
+    "GRANT_NAMES_NOTHING",
     "KIND_UNCLEAR",
     "NOT_A_DG_RULE",
+    "NOT_SPLIT",
     "NOT_VERBATIM",
     "ORGANISATION",
     "OUTCOMES",
@@ -75,6 +84,7 @@ __all__ = [
     "Split",
     "Unclear",
     "agent_scope",
+    "blanket",
     "catalogue_of",
     "checked",
     "classified",

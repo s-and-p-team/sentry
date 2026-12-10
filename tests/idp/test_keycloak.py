@@ -66,7 +66,9 @@ def keycloak():
             requests.append({"path": self.path, "auth": self.headers.get("authorization")})
             if self.headers.get("authorization") != "Bearer tok-1":
                 return self._answer(401, {"error": "unauthorized"})
-            names = ("tester", "offline_access", "developer", "uma_authorization", "default-roles-platform")
+            # Keycloak names the default role with the realm's name lowercased.
+            default = f"default-roles-{self.path.split('/')[3].lower()}"
+            names = ("tester", "offline_access", "developer", "uma_authorization", default)
             self._answer(200, [{"name": n} for n in names])
 
         def log_message(self, *args):
@@ -100,6 +102,15 @@ def test_the_client_secret_never_shows():
 
 def test_the_built_ins_are_per_realm():
     assert built_in_roles("dam") == {"offline_access", "uma_authorization", "default-roles-dam"}
+
+
+def test_a_realm_named_in_capitals_has_its_default_role_in_lower_case(keycloak):
+    """Review of the aiac and dg PRs, B3: Keycloak lowercases the realm's name in its default role."""
+    url, requests = keycloak
+    roles = KeycloakRealmRoles(url, "Kagenti", "sentry-policy", _LiteralSecret(SECRET))
+    assert roles.role_names() == ["developer", "tester"]
+    assert requests[1]["path"] == "/admin/realms/Kagenti/roles"
+    assert "default-roles-kagenti" in built_in_roles("Kagenti")
 
 
 def test_a_secret_holder_fits_the_protocol(tmp_path):

@@ -11,8 +11,9 @@ These helpers join them as dg's ``written.write`` and ``publish_stored`` do:
   logged), before :class:`PublishFailed` is raised. If OPA took it but the store then
   fails to keep it (Postgres's COMMIT), what is stored then is PUT again the same way and
   the store's error raised.
-- :func:`publish_stored` composes, compiles and PUTs what is stored: at start, so OPA
-  serves the written rules after either side restarts.
+- :func:`publish_stored` composes, compiles and PUTs what is stored, under the store's
+  write lock: at start, so OPA serves the written rules after either side restarts, and
+  never over a write kept while it runs.
 
 How often to publish, and whether to retry, is the caller's (dg retries at start in the
 background). *opa* is an :class:`~sentry.data_rules.opa.OpaClient` or OPA's base URL.
@@ -95,7 +96,11 @@ def write_and_publish(
 
 
 def publish_stored(store: RuleStore, opa: OpaClient | str, *, policy_id: str = DEFAULT_POLICY_ID) -> ComposedPolicy:
-    """Compose, compile and publish what *store* holds; the policy published."""
-    composed = store.composed()
-    publish(composed.rego, opa, policy_id=policy_id)
-    return composed
+    """Compose, compile and publish what *store* holds; the policy published. Under the
+    store's write lock (:meth:`~sentry.store.RuleStore.publish_composed`), so a write kept
+    while it runs is never overwritten in OPA by the policy stored before it.
+
+    A caller must not hold :data:`~sentry.store.postgres.LOCK_KEY` itself when it calls this: the
+    Postgres store takes the advisory lock on a connection of its own, so it would wait on the
+    caller's lock forever."""
+    return store.publish_composed(lambda composed: publish(composed.rego, opa, policy_id=policy_id))
