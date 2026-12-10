@@ -17,7 +17,7 @@ _SAMPLES = [
     "\x00",
     "a\ud800b",
     "\udfff",
-    "😀",  # a pair given as two code units
+    chr(0xD83D) + chr(0xDE00),  # a pair given as two code units
     "😀\x00",
     "x" * 10_000 + "\ud800",
     "�",
