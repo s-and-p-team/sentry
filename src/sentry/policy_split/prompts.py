@@ -41,7 +41,7 @@ The data, named one way per rule:
 - A sentence naming data of different kinds ("personal data and restricted data") writes one rule per kind, each with the whole sentence as its text. Never put two kinds in one rule.
 The destination. A verb of sending something out names a destination even when no place is named: posts, shares, sends out, leaks, discloses, transmits, gives out, "goes out" mean outside the company (below). The destination is left empty only when the sentence names neither a place nor such a verb ("card numbers must be masked", "card numbers must be redacted"):
 - "an untrusted external destination": exactly as dg's catalogue rules write it: destination_categories external and destination_trust_level UNTRUSTED_EXTERNAL.
-- Outside the company (outside, externally, external service, external destination, external vendors, third parties, leave the company or the organisation, stay in-house, never leave, internal systems only, for our staff only, and a verb of sending out with no place named: posts, shares, sends out, leaks, discloses): destination_categories external and public.
+- Outside the company (outside, externally, external service, external destination, external vendors, third parties, leave the company or the organisation, stay in-house, never leave, internal systems only, for our staff only, keep private or keep confidential, and a verb of sending out with no place named: posts, shares, sends out, leaks, discloses): destination_categories external and public.
 - Publicly, publishes, published, to the public: destination_categories public.
 - To the internet: destination_categories external and public.
 - Untrusted parties: destination_trust_level_category UNTRUSTED.
@@ -49,7 +49,7 @@ The destination. A verb of sending something out names a destination even when n
 The exceptions:
 - "unless it is masked", "unless masked": transformations RAW (the rule covers raw data only).
 - A permission in the same sentence that only opens what no rule forbids ("but they may go to our partners") makes nothing.
-The outcome: block for "must not", "never", "do not", "no", "stays", "only to"; mask for "must be masked"; redact for "redact"; require_approval for "requires approval"; escalate for "escalate". A sentence asking for anything else (warn, log, notify) is unclear.
+The outcome: block for "must not", "never", "do not", "no", "stays", "only to", "keep ... private" or "keep ... confidential" (it states its outcome: the data does not leave); mask for "must be masked"; redact for "redact"; require_approval for "requires approval"; escalate for "escalate". A sentence asking for anything else (warn, log, notify) is unclear.
 event_type: leave it empty, but for a sentence that means a catalogue rule below: then external_sharing, as the catalogue rule has it.
 When the policy is one agent's, its data rules are that agent's ("this agent never posts personal data" is a data rule of the agent's policy, with no unless, and its verb "posts" is its destination: destination_categories external and public). Never name another agent in a data rule but in unless_agents.
 Read past misspellings and informal wording ("emial adresses", "pls", "#s", "helth", "shoudn't"): they mean what they plainly say.
