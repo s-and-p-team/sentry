@@ -423,16 +423,10 @@ def _mixed(text: str, **data) -> DataRule:
     )
 
 
-@pytest.mark.parametrize(
-    "bad",
-    [
-        "restricted data must not be sent to an untrusted external destination.",  # a part of it
-        "Restricted data must not be sent to an untrusted external place.",  # not verbatim at all
-    ],
-)
-def test_a_sentence_one_of_whose_rules_is_refused_for_its_quote_keeps_none_of_them(bad):
-    """The sentence's two rules: one quotes it whole, one does not, even when asked once more.
-    Neither is kept, and the sentence is reported once."""
+def test_a_sentence_one_of_whose_rules_is_refused_for_its_quote_keeps_none_of_them():
+    """The sentence's two rules: one quotes it whole, one quotes a part of it, even when asked once
+    more. Neither is kept, and the sentence is reported once."""
+    bad = "restricted data must not be sent to an untrusted external destination."
     policy = f"{MIXED} {EMAILS}"
     whole = _mixed(MIXED, regulatory_tags=["PII"])
     part = _mixed(bad, classification_levels=["RESTRICTED"])
@@ -441,6 +435,33 @@ def test_a_sentence_one_of_whose_rules_is_refused_for_its_quote_keeps_none_of_th
     assert [r["source_text"] for r in found.data_rules] == [EMAILS], "the other sentence is kept"
     (reported,) = found.unclear
     assert reported.text == MIXED and reported.reason.startswith("not quoted verbatim")
+
+
+def test_a_refused_rule_that_overlaps_no_sentence_drops_no_other_sentences_rules():
+    """Review round 1: a refused rule whose own sentence had no other rule was given, by shared
+    words, to another sentence, whose valid rule was dropped with a false reason. Now it is reported
+    on its own, its own sentence is reported as not split, and the other sentence is kept."""
+    cards = "Card numbers, and CVV codes too, must never be posted to Slack."
+    bad = "Card numbers must never be posted to Slack."
+    refused_rule = DataRule(text=bad, entity_types=["PCN"], destination_types=["slack"], outcome="block")
+    with fake_llm(emails(), refused_rule, quotes=[bad]):
+        found = split(f"{EMAILS} {cards}", *FACTS)
+    assert [r["source_text"] for r in found.data_rules] == [EMAILS]
+    assert [(u.text, u.reason.split(":")[0]) for u in found.unclear] == [
+        (bad, "not quoted verbatim"),
+        (cards, "not split"),
+    ]
+
+
+def test_a_paraphrased_rule_of_a_sentence_is_reported_on_its_own_and_its_sentence_rule_kept():
+    """A refused rule that is not verbatim anywhere is told by no sentence: it is reported, and
+    nothing else is dropped on a guess."""
+    bad = "Restricted data must not be sent to an untrusted external place."
+    whole = _mixed(MIXED, regulatory_tags=["PII"])
+    with fake_llm(whole, _mixed(bad, classification_levels=["RESTRICTED"]), quotes=[bad]):
+        found = split(MIXED, *FACTS)
+    assert [r["source_text"] for r in found.data_rules] == [MIXED]
+    assert [(u.text, u.reason.split(":")[0]) for u in found.unclear] == [(bad, "not quoted verbatim")]
 
 
 def test_a_refused_rule_whose_sentence_cannot_be_told_is_reported_on_its_own():

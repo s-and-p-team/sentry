@@ -329,9 +329,10 @@ _WORD = re.compile(r"\w+")
 
 def _attributed(texts: list[str], sentences: Collection[str], policy: str) -> list[str]:
     """The sentences, of those quoted whole, that a refused data rule's texts come from: the ones
-    a verbatim text lies in or overlaps (a part of the sentence quoted); for a text that is not
-    verbatim, the ones it shares the most words with. Several, when it is a tie: each is dropped
-    rather than one kept by a guess. None, when no text shares a word with any."""
+    a text overlaps where it occurs verbatim in the policy (a part of the sentence quoted, say).
+    None, when no text is verbatim or none overlaps one of them: then nothing else is dropped,
+    and the refused rule is reported on its own. Never told by shared words: a guess could drop
+    another sentence's valid rules."""
     spans = {s: list(_verbatim_spans(s, policy)) for s in sentences}
     found = [
         s
@@ -340,12 +341,7 @@ def _attributed(texts: list[str], sentences: Collection[str], policy: str) -> li
         for start, end in _verbatim_spans(text, policy)
         if any(start < e and b < end for b, e in occurrences)
     ]
-    if found:
-        return list(dict.fromkeys(found))
-    words = {w.lower() for text in texts for w in _WORD.findall(text)}
-    shared = {s: len(words & {w.lower() for w in _WORD.findall(s)}) for s in sentences}
-    most = max(shared.values(), default=0)
-    return [s for s, n in shared.items() if n == most] if most else []
+    return list(dict.fromkeys(found))
 
 
 def _rules_of(drafts: list[DataRule], facts: tuple, policy_version: str) -> tuple[list[dict], list[str]]:
@@ -367,10 +363,11 @@ def written(
     """The split's data rules as dg's rule format, and the sentences reported instead.
 
     Each rule's sentence is quoted whole and verbatim (asked for once more when not; then refused).
-    A refused rule takes the other rules of its sentence with it (the sentence its text lies in,
-    overlaps, or shares the most words with): that sentence is reported once, and none of its
-    rules is kept. A refused rule whose sentence cannot be told is reported on its own. The rules
-    of one sentence are checked together (``errors_of``); when any fails, the model is
+    A refused rule takes the other rules of its sentence with it (the sentence its text, where
+    verbatim, lies in or overlaps): that sentence is reported once, and none of its rules is kept.
+    A refused rule that overlaps no such sentence is reported on its own.
+
+    The rules of one sentence are checked together (``errors_of``); when any fails, the model is
     asked once more for that sentence's rules, given the errors; when they still fail, or the model
     answers that the sentence cannot be written, the sentence is reported with the reason and none
     of its rules is kept. ``settings``: the LLM's for the retries; none given, the ``LLM_*``
