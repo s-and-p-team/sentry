@@ -9,6 +9,7 @@ import socket
 import threading
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -54,6 +55,7 @@ class FakeDg:
         self.status = 200
         self.body: object = None  # None: dg's catalogue, a page of ``page_size`` rules at a time
         self.page_size = 200
+        self.max_limit = 200  # RISK_API_RISK_RULES_MAX_LIMIT: a larger limit is answered 400
         self.rules: list[dict] = RULES
         self.requests: list[tuple[str, dict, dict]] = []
 
@@ -62,8 +64,11 @@ class FakeDg:
             return self.status, self.body if isinstance(self.body, bytes) else json.dumps(self.body).encode()
         if path != "/risk/rules":
             return 404, b'{"error": "not found"}'
+        limit = int(query.get("limit", ["50"])[0])  # dg's default page
+        if limit > self.max_limit:
+            return 400, json.dumps({"detail": f"limit must be at most {self.max_limit}"}).encode()
         start = int(query.get("cursor", ["0"])[0])
-        end = start + min(self.page_size, int(query.get("limit", ["50"])[0]))
+        end = start + min(self.page_size, limit)
         rules = self.rules
         page = {
             "items": rules[start:end],
@@ -123,7 +128,7 @@ def test_the_catalogue_is_read_from_dgs_api_in_the_splits_shape(dg):
         },
     }
     ((path, query, headers),) = fake.requests
-    assert path == "/risk/rules" and query == {"limit": ["200"]}
+    assert path == "/risk/rules" and query == {}, "no limit: dg's own page size"
     assert "Authorization" not in headers
 
 
@@ -132,6 +137,26 @@ def test_every_page_of_the_catalogue_is_read(dg):
     fake.page_size = 1
     assert list(fetch_dg_catalogue(url)) == ["DG-001", "DG-007"]
     assert [q.get("cursor") for _, q, _ in fake.requests] == [None, ["1"]]
+
+
+def test_a_dg_with_a_lower_maximum_page_is_read_whole_page_by_page(dg):
+    """Review of the aiac and dg PRs, B6: limit=200 was always sent, and a dg whose
+    RISK_API_RISK_RULES_MAX_LIMIT is lower answered 400: no catalogue, the split did not run.
+    With no limit, dg's default page (50) is read, and every page followed."""
+    url, fake = dg
+    fake.max_limit = 100
+    fake.rules = [{**RULES[0], "rule_id": f"DG-{i:03d}"} for i in range(1, 121)]
+    assert list(fetch_dg_catalogue(url)) == [f"DG-{i:03d}" for i in range(1, 121)]
+    assert [q for _, q, _ in fake.requests] == [{}, {"cursor": ["50"]}, {"cursor": ["100"]}]
+
+
+def test_a_catalogue_that_does_not_end_within_the_page_bound_is_no_catalogue(dg):
+    from sentry.policy_split import dg_catalogue
+
+    url, fake = dg
+    fake.rules = [{**RULES[0], "rule_id": f"DG-{i:03d}"} for i in range(1, 152)]
+    with patch.object(dg_catalogue, "MAX_PAGES", 3), pytest.raises(DgCatalogueUnavailable, match="within 3 pages"):
+        fetch_dg_catalogue(url)
 
 
 def test_a_token_is_sent_as_a_bearer_token(dg):

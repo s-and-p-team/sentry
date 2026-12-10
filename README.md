@@ -319,7 +319,8 @@ mine = split(agent_text, own_operations, {"support-bot": agents["support-bot"]},
   default to the ones sentry ships (`shipped_vocabulary()`, built once per process and shared:
   it is frozen; `shipped_catalogue()`); the split makes no HTTP call to dg. A caller that wants a running dg's passes
   `vocabulary=fetch_dg_vocabulary(schema_source, entities_source)` (a path or a URL each) or
-  `catalogue=fetch_dg_catalogue(base_url)`. Each raises (`DgVocabularyUnavailable`,
+  `catalogue=fetch_dg_catalogue(base_url)` (it sends no `limit`, which dg refuses above its
+  `RISK_API_RISK_RULES_MAX_LIMIT`: dg's default page, every page followed, at most 100). Each raises (`DgVocabularyUnavailable`,
   `DgCatalogueUnavailable`) rather than return a partial answer, and the split does not run.
 - **Its LLM errors are sanitised**, as the rules builder's and the digester's are
   (`raise_sanitized`): `LLMAccessError` (unreachable after the retries: a timeout, a 5xx,

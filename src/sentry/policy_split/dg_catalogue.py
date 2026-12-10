@@ -5,7 +5,8 @@ sentry ships the catalogue dg enforces (``rules_source.json``, ``sentry.vocabula
 
 A caller that wants the catalogue a running dg enforces reads it from dg's API with
 ``fetch_dg_catalogue``: dg serves it at ``GET /risk/rules``: ``{"items": [{rule_id, rule_name,
-explanation, event_type, ...}], "next_cursor", "catalog_version"}``, a page at a time.
+explanation, event_type, ...}], "next_cursor", "catalog_version"}``, a page at a time, of dg's
+default size: no ``limit`` is sent, since dg refuses one above the maximum it is configured with.
 
 Fail closed: when dg cannot be reached or does not answer with its catalogue, ``fetch_dg_catalogue``
 raises ``DgCatalogueUnavailable`` and returns no catalogue, so the split does not run and no data
@@ -22,9 +23,10 @@ import httpx
 from sentry.vocabulary import shipped_rules
 
 RULES_PATH = "/risk/rules"
-# dg's own maximum page size (RISK_API_RISK_RULES_MAX_LIMIT's default): the fewest pages.
-PAGE_LIMIT = 200
-# A bound on the pages followed, so a dg that keeps answering a cursor cannot hold the caller.
+# No ``limit`` is sent: dg answers 400 to one above its RISK_API_RISK_RULES_MAX_LIMIT, which a
+# deployment may set lower, so the page is dg's default (50) and the cursor is followed.
+# A bound on the pages followed, so a dg that keeps answering a cursor cannot hold the caller:
+# 5,000 rules at dg's default page.
 MAX_PAGES = 100
 
 
@@ -85,9 +87,7 @@ def fetch_dg_catalogue(base_url: str, token: str | None = None, timeout: float =
     try:
         with httpx.Client(timeout=timeout, headers=headers) as client:
             for _ in range(MAX_PAGES):
-                params: dict[str, str | int] = {"limit": PAGE_LIMIT}
-                if cursor is not None:
-                    params["cursor"] = cursor
+                params = {} if cursor is None else {"cursor": cursor}
                 response = client.get(url, params=params)
                 if response.status_code != 200:
                     raise DgCatalogueUnavailable(f"dg answered {response.status_code} at {url}: {response.text[:200]}")
