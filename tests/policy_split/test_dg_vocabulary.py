@@ -176,7 +176,16 @@ def test_the_shipped_vocabulary_is_the_one_read_from_sentrys_files():
     by_path = fetch_dg_vocabulary(str(data / POLICY_SCHEMA), str(data / ENTITY_TABLE))
     shipped = shipped_vocabulary()
     assert shipped == by_path and shipped.digest == by_path.digest != ""
-    assert shipped is not shipped_vocabulary(), "a fresh vocabulary each call"
+
+
+def test_the_shipped_vocabulary_is_built_once():
+    """Review round 7, finding 10: each split rebuilt it (the schema parsed, the entity list
+    read and checked, the digest hashed, the rule validator built). It is frozen: one per process."""
+    from sentry.policy_split import shipped_vocabulary
+
+    first = shipped_vocabulary()
+    assert shipped_vocabulary() is first
+    assert first.rule_validator is shipped_vocabulary().rule_validator
 
 
 def test_the_shipped_vocabulary_keeps_the_entity_lists_aliases_and_agrees_with_sentrys_table():

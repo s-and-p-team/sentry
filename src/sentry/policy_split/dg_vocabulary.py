@@ -281,10 +281,12 @@ def _shipped_bytes(name: str) -> bytes:
     return (resources.files("sentry.data") / name).read_bytes()
 
 
+@functools.cache
 def shipped_vocabulary() -> DgVocabulary:
     """dg's rule schema and entity list as sentry ships them (``sentry.data``), read in-process from
     the raw files, so the split shows the LLM exactly what ``fetch_dg_vocabulary`` would read from
-    dg's own files, digest included. A fresh vocabulary each call; the files are read once."""
+    dg's own files, digest included. Built once: the vocabulary is frozen, so every split shares
+    the one parse, and its rule validator, built once too. Read-only, as the files are."""
     return vocabulary_of(
         _shipped_bytes(POLICY_SCHEMA),
         _shipped_bytes(ENTITY_TABLE),

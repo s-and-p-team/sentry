@@ -295,8 +295,8 @@ mine = split(agent_text, own_operations, {"support-bot": agents["support-bot"]},
   roles (`errors_of`). A failing sentence is asked for once more with the errors; still
   failing, it is reported in `unclear`, never kept in part.
 - **dg's vocabulary in-process.** The schema, the entity table and the shipped catalogue
-  default to the ones sentry ships (`shipped_vocabulary()`, `shipped_catalogue()`); the split
-  makes no HTTP call to dg. A caller that wants a running dg's passes
+  default to the ones sentry ships (`shipped_vocabulary()`, built once per process and shared:
+  it is frozen; `shipped_catalogue()`); the split makes no HTTP call to dg. A caller that wants a running dg's passes
   `vocabulary=fetch_dg_vocabulary(schema_source, entities_source)` (a path or a URL each) or
   `catalogue=fetch_dg_catalogue(base_url)`. Each raises (`DgVocabularyUnavailable`,
   `DgCatalogueUnavailable`) rather than return a partial answer, and the split does not run.
