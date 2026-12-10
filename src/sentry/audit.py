@@ -120,18 +120,27 @@ def utf8(text: str) -> bytes:
 _SIZE_CHUNK = 1 << 16
 
 
+def _splits_pair(text: str, cut: int) -> bool:
+    """Whether cutting *text* before index *cut* splits a surrogate pair: the code unit
+    before the cut is a high surrogate and the one after it a low one. A pair is exactly
+    that, read from the left (a high surrogate pairs with the low one after it, a low one
+    with the high one before it), so a cut that is not between them splits none."""
+    return 0 < cut < len(text) and "\ud800" <= text[cut - 1] <= "\udbff" and "\udc00" <= text[cut] <= "\udfff"
+
+
 def utf8_size(text: str) -> int:
     """``len(utf8(text))``, without encoding *text* whole: an ASCII text's length is its
     size; any other is encoded about :data:`_SIZE_CHUNK` characters at a time. Exact: UTF-8
     encodes each character on its own, and a chunk never ends between the two code units
-    of a surrogate pair (a chunk ending on a high surrogate takes the next code unit too),
-    so :func:`utf8` reads each pair, and each lone surrogate, in a chunk as in the whole."""
+    of a surrogate pair (:func:`_splits_pair`: a chunk that would takes the low one too, so
+    it ends on a low surrogate, which ends no pair), so :func:`utf8` reads each pair, and
+    each lone surrogate, in a chunk as in the whole."""
     if text.isascii():
         return len(text)
     size, start = 0, 0
     while start < len(text):
         end = start + _SIZE_CHUNK
-        if end < len(text) and "\ud800" <= text[end - 1] <= "\udbff":
+        if _splits_pair(text, end):
             end += 1
         size += len(utf8(text[start:end]))
         start = end

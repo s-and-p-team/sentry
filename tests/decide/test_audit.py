@@ -660,3 +660,36 @@ def test_a_small_arguments_texts_span_is_as_it_was(text):
     assert attributes["input.value"] == utf8(text).decode("utf-8") and attributes["http.request.body.size"] == len(
         utf8(text)
     )
+
+
+# --- review round 13, finding 4: a size chunk never splits a valid pair -------------------------
+
+
+def test_a_size_chunk_ending_on_a_lone_high_surrogate_before_a_pair_counts_the_pair():
+    """The reviewer's text: the chunk ends on a lone high surrogate, so it took the next code
+    unit too; that one was itself a pair's high half, and the pair was split across the chunks:
+    two U+FFFD counted where the whole has the pair's character."""
+    import sentry.audit as audit_module
+    from sentry.audit import utf8, utf8_size
+
+    text = "a" * (audit_module._SIZE_CHUNK - 1) + chr(0xD800) + chr(0xD83D) + chr(0xDE00) + "x"
+    expected = audit_module._SIZE_CHUNK - 1 + 3 + 4 + 1  # the a's, U+FFFD, U+1F600, x
+    assert utf8_size(text) == len(utf8(text)) == expected
+
+
+@pytest.mark.parametrize("chunk", [1, 2, 3, 4, 5, 8])
+def test_utf8_size_is_the_whole_texts_size_over_random_surrogate_heavy_texts(monkeypatch, chunk):
+    """A property test: over random texts mostly of surrogate code units (high, low, pairs,
+    runs of either), with small chunks so that a chunk ends on every kind of code unit,
+    utf8_size is len(utf8(text)), the size of the text encoded whole."""
+    import random
+
+    import sentry.audit as audit_module
+    from sentry.audit import utf8, utf8_size
+
+    monkeypatch.setattr(audit_module, "_SIZE_CHUNK", chunk)
+    alphabet = [chr(0xD800), chr(0xDBFF), chr(0xD83D), chr(0xDC00), chr(0xDE00), chr(0xDFFF), "a", "é", "😀", "\x00"]
+    rng = random.Random(13)
+    for _ in range(3000):
+        text = "".join(rng.choices(alphabet, k=rng.randint(1, 24)))
+        assert utf8_size(text) == len(utf8(text)), [hex(ord(c)) for c in text]
