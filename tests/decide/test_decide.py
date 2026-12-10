@@ -11,7 +11,7 @@ import pytest
 from sentry.classification import NullDetector
 from sentry.data_rules import destinations, written
 from sentry.data_rules.opa import create_opa_client
-from sentry.decide import ALLOW, BLOCK, UNDECIDED, Decision, decide
+from sentry.decide import ALLOW, BLOCK, NO_CLASSIFIER, UNDECIDED, Decision, decide
 from sentry.people import Person
 from sentry.store import CachedCatalogue, MemoryDestinationStore
 from tests.data_rules._schemas import opa_input_validator
@@ -760,7 +760,7 @@ def test_the_verdict_carries_the_detectors_model_version(monkeypatch):
     assert verdict.model_version == 7 and verdict.findings
 
 
-@pytest.mark.parametrize("detector", [None, NullDetector(), EMAIL_FINDING])
+@pytest.mark.parametrize("detector", [NullDetector(), EMAIL_FINDING])
 def test_a_detector_with_no_model_version_is_the_stubs_generation(monkeypatch, detector):
     from sentry.classification import STUB_MODEL_VERSION
 
@@ -838,3 +838,34 @@ def test_passing_policy_to_decide_or_decide_classified_is_deprecated(policy):
             _verdict(), host="api.github.com", agent="qa-signoff", people=[],
             catalogue=_probes.CATALOGUE, opa=FakeOpa(answer).client, interaction_id="call-1",
         )  # fmt: skip
+
+
+# --- review round 11, finding 3: no detector is no classifier, never the no-op one ---------
+
+
+def test_no_detector_is_undecided_never_classified_by_the_no_op_detector():
+    # detector=None classified with NullDetector: every call found nothing and, under a
+    # policy that blocks only what it finds, was allowed. A fail-open.
+    fake = FakeOpa()  # answers allow
+    decision = _decide(fake, detector=None)
+    assert decision.outcome == UNDECIDED and decision.verdict is None
+    assert decision.reason == NO_CLASSIFIER == "no classifier configured"
+    assert fake.inputs == []  # OPA is never asked
+
+
+def test_no_detector_is_audited_as_refused():
+    from tests.decide import _otlp
+
+    audit, post = _audited()
+    decision = _decide(FakeOpa(), detector=None, audit=audit)
+    assert decision.outcome == UNDECIDED and decision.audit is not None
+    assert audit.flush(5)
+    assert len(_otlp.spans(post.exports[0])) == 2  # the request, and the denied response
+
+
+def test_the_no_op_detector_given_explicitly_classifies_with_nothing_found():
+    fake = FakeOpa()
+    decision = _decide(fake, detector=NullDetector())
+    assert decision.outcome == ALLOW
+    (item,) = fake.request_flow["data_items"]
+    assert item["list_of_entities"] == []

@@ -402,8 +402,10 @@ verdict.sensitivity_level, verdict.regulatory_tags, verdict.findings
 - The entity table and `classification_config.json` are read from `sentry.data`
   (`sentry.classification.config`). The table's `Data Type` (`personID`, `operationalID`,
   `data`) maps to the schema's `PID`, `OPID` and `DATA`.
-- `Detector` is the text-in, `(start, end, tag)`-out seam. `NullDetector`, the default,
-  finds nothing: a payload through it is a real `PUBLIC`, zero-findings verdict.
+- `Detector` is the text-in, `(start, end, tag)`-out seam. `NullDetector`, `classify`'s
+  default, finds nothing: a payload through it is a real `PUBLIC`, zero-findings verdict.
+  `decide()` has no default: given `detector=None` it is undecided ("no classifier
+  configured"); a caller that means to decide with no classifier passes `NullDetector()`.
   `ModelDetector`, the fine-tuned NER model, lives in `sentry.classification.model`, which
   the core never imports. It reads a text in 512-token windows (32 overlapping) and runs
   them through the model at most 16 at a time (`BATCH_SIZE`; `predict_entities(...,
@@ -769,7 +771,7 @@ decision = decide(
     people=[{"username": "bob", "roles": ["tester"]}],   # or Person(...); [] or None: nobody
     # policy=...: deprecated, not read; passing it warns (DeprecationWarning). Drop it.
     catalogue=cached_catalogue,                  # a Catalogue, or anything with get() -> Catalogue
-    detector=model_detector,                     # a Detector; None: the no-op detector
+    detector=model_detector,                     # a Detector; None: undecided (NullDetector() to classify with none)
     opa=create_opa_client(base_url="http://opa:8181"),
     interaction_id=None,                         # generated when not given
     audit=AuditSender("http://dg-receiver:4318/v1/traces", namespace="agents"),  # optional
@@ -809,7 +811,12 @@ The `Decision`:
 | `reason` | why the outcome is `undecided` |
 | `audit` | the audit span's `(trace id, exchange id)`, hex, when one was queued (`None` when the sender's queue was full and dropped it) |
 
-- **Fails closed.** OPA unreachable, too slow or answering nonsense, a detector that raises,
+- **Fails closed.** OPA unreachable, too slow or answering nonsense, no detector
+  (`detector=None`: "no classifier configured", `NO_CLASSIFIER`; it used to classify with
+  the no-op detector, which finds nothing, so a policy that refuses only the data it finds
+  let every call through; the DAM extension passes its model detector, and its
+  `SENTRY_CLASSIFIER=none` mode, which passes `None`, now gets undecided for every call
+  until it passes `NullDetector()`), a detector that raises,
   a live catalogue that cannot be read, or a decision with no enforcement type or an unknown
   one is `undecided` with a `reason`, never `allow`. So is every other failure: people of
   the wrong shape (a single person or mapping, a string, roles that are not a list of

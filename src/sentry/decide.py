@@ -27,7 +27,9 @@ seen on the wire:
    (:func:`sentry.data_rules.policy_text.caller_verdict`: a block, and every other
    restrictive outcome, refused with a note; a permissive one allowed).
 
-**Fails closed.** OPA unreachable, too slow or answering nonsense, a detector that
+**Fails closed.** OPA unreachable, too slow or answering nonsense, no detector
+(``detector=None``: :data:`NO_CLASSIFIER`; pass
+:class:`~sentry.classification.NullDetector` to classify with none), a detector that
 fails, a live catalogue that cannot be read, or a decision with no enforcement type or
 one dg's vocabulary does not name, is the outcome :data:`UNDECIDED`, with a reason,
 never :data:`ALLOW`. So is every other failure of reading the people (of the wrong
@@ -70,6 +72,7 @@ __all__ = [
     "ALLOW",
     "BLOCK",
     "MAX_CLASSIFIABLE_TEXT",
+    "NO_CLASSIFIER",
     "UNDECIDED",
     "Decision",
     "decide",
@@ -97,6 +100,12 @@ MAX_CLASSIFIABLE_TEXT = 1 << 20
 #: The *policy* parameter's default: not given. :func:`decide` and :func:`decide_classified`
 #: no longer read a policy (the fired rules' sentences are OPA's answer's alone); one given,
 #: ``None`` included, is warned of (:data:`POLICY_DEPRECATED`).
+#: Why :func:`decide` is :data:`UNDECIDED` when it is given no detector (``detector=None``):
+#: it never classifies with the no-op detector unasked, which finds nothing and lets every
+#: call through a policy that refuses only the data it finds. A caller that means to
+#: classify with no classifier passes :class:`~sentry.classification.NullDetector` itself.
+NO_CLASSIFIER = "no classifier configured"
+
 _NOT_GIVEN: Final[Any] = object()
 
 #: The :class:`DeprecationWarning` a *policy* given to :func:`decide` or
@@ -538,8 +547,11 @@ def decide(
       alone. Still taken, so a caller that passes it (the DAM extension) keeps working, but
       passing it (``None`` included) emits a :class:`DeprecationWarning`
       (:data:`POLICY_DEPRECATED`); it will be removed in a later release. Drop the argument.
-    - *detector*: finds the arguments' findings (``None``: the no-op detector); the
-      verdict's ``model_version`` is the detector's (:func:`~sentry.classification.detector_model_version`).
+    - *detector*: finds the arguments' findings; the verdict's ``model_version`` is the
+      detector's (:func:`~sentry.classification.detector_model_version`). ``None`` is no
+      classifier: :data:`UNDECIDED` (:data:`NO_CLASSIFIER`), never the no-op detector
+      unasked. To classify with no classifier, pass
+      :class:`~sentry.classification.NullDetector` (it finds nothing).
     - *interaction_id*: the id OPA is asked under; one is generated when none is given.
     - *audit*: dg's receiver, to send a span of the decision to, without waiting.
     - *tool*: the tool's name, for the audit span (``mcp.tool``) only.
@@ -596,6 +608,11 @@ def decide(
                 people=everyone,
                 **call,
             )
+        if detector is None:
+            # Fail closed: no classifier is no reason to find nothing. NullDetector() is the
+            # explicit opt-in to classify without one.
+            log.warning("decide: %s", NO_CLASSIFIER)
+            return _with_audit(_undecided(interaction_id, NO_CLASSIFIER), audit, people=everyone, **call)
         verdict = classify(payload_hash, arguments, detector, detector_model_version(detector), text=classifiable)
     except Exception as exc:  # noqa: BLE001 - a call that cannot be classified is not allowed
         return _with_audit(
