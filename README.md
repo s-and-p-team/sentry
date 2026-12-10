@@ -640,7 +640,10 @@ catalogue = CachedCatalogue(dests, ttl=5, internal_patterns=["*.svc.cluster.loca
   `clear()` drops what it holds (a failure too), and a read already under way when it is
   called is not kept.
 - **Postgres** (`sentry.store.postgres`, the `postgres` extra) is dg's storage code: a
-  replace runs in one transaction under a transaction-level advisory lock. A store takes
+  replace runs in one transaction under a transaction-level advisory lock: the rule store's
+  one key (dg's), and the destination store's keyed on the source (`LOCK_NAMESPACE` and a
+  hash of the source's name), so concurrent replaces of one source are each all or none
+  and other sources do not wait. A store takes
   any pool whose `connection()` yields a psycopg connection, so a caller can pass its own.
 - **sentry's own migrations.** `migrate(dsn)` is a small versioned DDL runner, not alembic.
   It records versions in `sentry_schema_version` and runs under an advisory lock. Version 1

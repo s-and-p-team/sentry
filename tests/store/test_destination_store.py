@@ -540,3 +540,50 @@ def test_duplicate_host_patterns_are_found_in_one_pass(monkeypatch):
         interfaces.check_entries(
             "writer-a", [entry("b.example"), entry("a.example"), entry("b.example"), entry("a.example")]
         )
+
+
+_SLOW_INSERTS = """
+CREATE FUNCTION slow_insert() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN PERFORM pg_sleep(0.3); RETURN NEW; END $$;
+CREATE TRIGGER slow_insert BEFORE INSERT ON destination_entries
+FOR EACH ROW EXECUTE FUNCTION slow_insert();
+"""
+
+
+@pytest.mark.postgres
+def test_concurrent_replaces_of_one_source_are_each_all_or_none(postgres_pool):
+    """Review round 6, finding 5: a replace deleted and inserted with no lock, so two
+    replaces of one source at once each deleted nothing the other had not committed, and
+    both inserted: the source kept a mix of the two. Under the source's advisory lock one
+    runs after the other, and the last one's entries are kept whole."""
+    from sentry.store.postgres import PostgresDestinationStore
+
+    store = PostgresDestinationStore(postgres_pool)
+    with postgres_pool.connection() as conn, conn.transaction():
+        conn.execute(_SLOW_INSERTS)
+    first, second = ["a1.example", "a2.example"], ["b1.example"]
+    errors: list[BaseException] = []
+
+    def replace(patterns):
+        try:
+            store.replace_written("writer-a", [entry(p) for p in patterns])
+        except BaseException as exc:  # noqa: BLE001 - reported by the assertion below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=replace, args=(first,)), threading.Thread(target=replace, args=(second,))]
+    threads[0].start()
+    time.sleep(0.1)  # the first has deleted and is inserting
+    threads[1].start()
+    for t in threads:
+        t.join(10)
+    assert errors == []
+    kept = sorted(e.host_pattern for e in store.written_entries() if e.source == "writer-a")
+    assert kept in (first, second)
+
+
+def test_a_sources_lock_key_is_a_stable_32_bit_hash():
+    pytest.importorskip("psycopg")
+    from sentry.store.postgres.destinations import source_lock_key
+
+    assert source_lock_key("writer-a") == source_lock_key("writer-a") != source_lock_key("writer-b")
+    assert -(2**31) <= source_lock_key("writer-a") < 2**31
