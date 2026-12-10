@@ -25,18 +25,20 @@ def test_every_frozen_input_has_a_builder():
 
 
 def _with_inherited_categories(name: str, built: dict) -> dict:
-    """dg's frozen input with what sentry adds on purpose: each inherited entity's category
-    (review round 11, finding 9: dg's builder leaves it out, and a rule naming a category
-    never fired on an inherited label). The inherited item is the request flow's last
-    one, the item :func:`sentry.data_rules.labels.data_item` adds."""
-    from sentry.data_rules.labels import category_of
+    """dg's frozen input with what sentry adds on purpose: each inherited entity's fields
+    from the entity table, its domain, category and data type (review round 11, finding 9,
+    and round 13, finding 1: dg's builder leaves them out, and a rule naming one never fired
+    on an inherited label). The inherited item is the request flow's last one, the item
+    :func:`sentry.data_rules.labels.data_item` adds."""
+    from sentry.data_rules.labels import table_fields
 
     if name != "leg_request_inherited_pii":
         return built
     out = json.loads(json.dumps(built))
     inherited = out["flows"]["request"]["data_items"][-1]
     for entity in inherited["entities"]:
-        entity.setdefault("category", category_of(entity["entity_type"]))
+        for field, value in table_fields(entity["entity_type"]).items():
+            entity.setdefault(field, value)
     return out
 
 
@@ -45,8 +47,9 @@ def test_sentrys_builder_builds_dgs_input(name):
     assert engine_input(name) == _with_inherited_categories(name, DG_ENGINE_INPUTS[name])
 
 
-def test_the_one_divergence_from_dg_is_the_inherited_entities_category():
+def test_the_one_divergence_from_dg_is_the_inherited_entities_table_fields():
     name = "leg_request_inherited_pii"
     assert engine_input(name) != DG_ENGINE_INPUTS[name]
     (entity,) = engine_input(name)["flows"]["request"]["data_items"][-1]["entities"]
     assert entity["entity_type"] == "SSN" and entity["category"] == "person.govID"
+    assert entity["domain"] == "person" and entity["data_type"] == "PID"

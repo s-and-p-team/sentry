@@ -22,7 +22,11 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from sentry.classification.config import load_entity_metadata
+from sentry.classification.logic import build_finding
 from sentry.label_lineage.summary import highest
+
+#: The fields a detected entity takes from the entity table, not from the finding itself.
+TABLE_FIELDS = ("domain", "category", "data_type")
 
 
 def category_of(entity_type: str) -> str:
@@ -32,6 +36,20 @@ def category_of(entity_type: str) -> str:
     row), the map :mod:`sentry.carries` reads too."""
     metadata = load_entity_metadata().get(entity_type)
     return "" if metadata is None else metadata["category"]
+
+
+def table_fields(entity_type: str) -> dict[str, Any]:
+    """The fields (:data:`TABLE_FIELDS`) a detected entity of *entity_type* takes from the
+    entity table, exactly as it takes them: a finding of the type built as the classifier
+    builds one (:func:`sentry.classification.logic.build_finding` over
+    :func:`sentry.classification.config.load_entity_metadata`) and mapped as the decision
+    maps one (:func:`sentry.data_rules.opa_input._finding_to_entity`). A type the table
+    does not name gets what the classifier gives it: ``domain`` ``"unknown"``, ``category``
+    ``""`` and no ``data_type``."""
+    from sentry.data_rules.opa_input import _finding_to_entity  # opa_input imports this module
+
+    entity = _finding_to_entity(build_finding((0, 0, entity_type), "", load_entity_metadata()))
+    return {field: entity[field] for field in TABLE_FIELDS if field in entity}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -137,9 +155,10 @@ def data_item(edges: Sequence[InheritedEdge]) -> dict[str, Any] | None:
     matched span an ``entities[]`` entry. One item per flow, not per unit, so a
     rule keyed on a level sees the grain it was written against (a DOB's own
     INTERNAL must not fire an internal-level rule the document never did).
-    Each entity carries its ``category`` from the entity table (:func:`category_of`),
-    as a detected one does, so a rule naming a category (``entities: [{category:
-    person.contact}]``) fires on an inherited phone number as on a detected one.
+    Each entity carries every field a detected one takes from the entity table, its
+    ``domain``, ``category`` and ``data_type`` (:func:`table_fields`), so a rule naming
+    one (``entities: [{category: person.contact}]``, ``[{data_type: PID}]``) fires on an
+    inherited value as on a detected one.
     ``None`` when nothing is forwarded."""
     if not edges:
         return None
@@ -147,7 +166,7 @@ def data_item(edges: Sequence[InheritedEdge]) -> dict[str, Any] | None:
     for e in edges:
         entity: dict[str, Any] = {
             "entity_type": e.entity_type,
-            "category": category_of(e.entity_type),
+            **table_fields(e.entity_type),
             "regulatory_tags": list(e.regulatory_tags),
             "classification_level": e.sensitivity_level,
         }

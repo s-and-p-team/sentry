@@ -169,7 +169,9 @@ def test_on_adds_one_document_level_item_to_the_flow_the_labels_reached() -> Non
     assert item["list_of_entities"] == ["SSN", "DOB"]
     assert item["entities"][0] == {
         "entity_type": "SSN",
+        "domain": "person",
         "category": "person.govID",
+        "data_type": "PID",
         "regulatory_tags": ["PII"],
         "classification_level": "RESTRICTED",
         "text": "123-45-6789",
@@ -285,7 +287,9 @@ def test_cross_on_adds_the_crossed_item_and_the_flow_states_how_surely() -> None
         "entities": [
             {
                 "entity_type": "SSN",
+                "domain": "person",
                 "category": "person.govID",
+                "data_type": "PID",
                 "regulatory_tags": ["PII"],
                 "classification_level": "RESTRICTED",
                 "text": "123-45-6789",
@@ -294,7 +298,7 @@ def test_cross_on_adds_the_crossed_item_and_the_flow_states_how_surely() -> None
             },
             {
                 "entity_type": "MRN",
-                "category": category_of("MRN"),
+                **labels.table_fields("MRN"),
                 "regulatory_tags": ["PII"],
                 "classification_level": "RESTRICTED",
                 "text": "MRN-4471",
@@ -519,3 +523,72 @@ def test_category_of_is_the_entity_metadatas_category_for_every_tag() -> None:
         assert category_of(tag) == category == load_entity_metadata()[tag]["category"]
     assert category_of("NOT_IN_THE_TABLE") == "" and category_of("") == ""
     assert not hasattr(labels, "_categories")
+
+
+# --- review round 13, finding 1: an inherited entity carries every field from the table ------
+
+
+def test_an_inherited_entity_carries_every_field_a_detected_one_takes_from_the_table() -> None:
+    """A FAIL-OPEN closed: an inherited entity carried its category but not the domain and
+    data type a detected one carries (opa_input._finding_to_entity), so a rule on either
+    never fired on an inherited label. For every tag, and one the table does not name, the
+    inherited entity's table fields are the detected entity's."""
+    from sentry.classification.config import load_entity_metadata
+    from sentry.classification.logic import build_finding
+
+    metadata = load_entity_metadata()
+    for tag in [*metadata, "NOT_IN_THE_TABLE"]:
+        detected = opa_input._finding_to_entity(build_finding((0, 3, tag), "abc", metadata))
+        (inherited,) = labels.data_item([_edge(entity_type=tag)])["entities"]
+        for field in labels.TABLE_FIELDS:
+            assert inherited.get(field) == detected.get(field), (tag, field)
+    (ssn,) = labels.data_item([_edge(entity_type="SSN")])["entities"]
+    assert (ssn["domain"], ssn["category"], ssn["data_type"]) == ("person", "person.govID", "PID")
+
+
+def _entity_rule_policy(rule_id: str, entity: dict) -> str:
+    """The shipped catalogue's envelope with one rule, blocking a flow with *entity*."""
+    from sentry.data_rules import catalog, written
+
+    policy = {key: value for key, value in catalog.load_rules_source().items() if key != "rules"}
+    policy["rules"] = [
+        {
+            "rule_id": rule_id,
+            "rule_name": rule_id.lower(),
+            "rule_categories": ["pii_exposure"],
+            "rule_sources": [],
+            "event_type": "external_sharing",
+            "data_items": [{"entities": [entity]}],
+            "rule_decision": {
+                "risk_level": "high",
+                "enforcement_type": "block",
+                "explanation": rule_id,
+                "confidence": 1.0,
+            },
+        }
+    ]
+    return written.compile_composed(policy)
+
+
+def _inherited_ssn_input():
+    ssn = _edge(entity_type="SSN", regulatory_tags=("PII",), sensitivity_level="RESTRICTED")
+    return json.loads(_artefacts(_evidence(labels.Inherited(mode="on", by_leg={"request": [ssn]})))[0])
+
+
+@pytest.mark.opa
+@pytest.mark.parametrize(
+    ("rule_id", "entity"), [("R-DATA-TYPE", {"data_type": "PID"}), ("R-DOMAIN", {"domain": "person"})]
+)
+def test_a_data_type_or_domain_rule_fires_on_an_inherited_ssn(opa_url, rule_id, entity) -> None:
+    from tests.data_rules._opa import Opa
+
+    client = Opa(opa_url)
+    try:
+        assert client.put_policy(_entity_rule_policy(rule_id, entity)).status_code == 200
+        decision = client.decide(_inherited_ssn_input())
+        assert decision.triggered_rules == [rule_id] and decision.enforcement_type == "block"
+        clean = json.loads(_artefacts(_evidence(None))[0])
+        assert rule_id not in client.decide(clean).triggered_rules
+    finally:
+        client.delete_policy()
+        client.close()
