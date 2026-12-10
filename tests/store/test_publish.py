@@ -230,6 +230,55 @@ def test_a_failed_put_back_is_logged_and_the_commit_failure_raised(postgres_pool
     assert any("PublishFailed" in r.getMessage() for r in caplog.records if r.name == "sentry.store.postgres.rules")
 
 
+_FAIL_V2_AT_COMMIT = """
+CREATE FUNCTION fail_v2_at_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN IF NEW.policy_version = 'v2' THEN RAISE EXCEPTION 'commit refused'; END IF; RETURN NULL; END $$;
+CREATE CONSTRAINT TRIGGER fail_v2_at_commit AFTER INSERT OR UPDATE ON written_rules
+DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION fail_v2_at_commit();
+"""
+
+
+@pytest.mark.postgres
+def test_a_put_back_never_overwrites_a_writer_that_committed_in_between(postgres_pool):
+    """Review round 6, finding 3: the put-back published the snapshot read before the
+    failed COMMIT, after the lock was let go. Writer A's v2 is published and its COMMIT
+    fails; before A puts back, writer B commits v3 and publishes it. A's put-back must
+    publish what is stored then (v3), not v1 over B's."""
+    import logging
+
+    import psycopg
+
+    from sentry.store.postgres import PostgresRuleStore
+
+    store = PostgresRuleStore(postgres_pool)
+    write_and_publish(store, write(rule()), scope_kind=ORGANISATION, opa=_mock_opa(200, []))
+    with postgres_pool.connection() as conn, conn.transaction():
+        conn.execute(_FAIL_V2_AT_COMMIT)
+    published: list[str] = []
+
+    def put(composed):
+        published.append(composed.rego)
+
+    class WriterB(logging.Handler):
+        """Writer B, run when A's commit has failed and before A puts back."""
+
+        def emit(self, record):
+            if "commit failed" in record.getMessage():
+                store.replace(write(rule("R3"), version="v3"), scope_kind=ORGANISATION, before_commit=put)
+
+    logger = logging.getLogger("sentry.store.postgres.rules")
+    handler = WriterB()
+    logger.addHandler(handler)
+    try:
+        with pytest.raises(psycopg.Error, match="commit refused"):
+            store.replace(write(rule("R2"), version="v2"), scope_kind=ORGANISATION, before_commit=put)
+    finally:
+        logger.removeHandler(handler)
+    assert store.stored(ORGANISATION).policy["version"] == "v3"
+    assert len(published) == 3 and "org/R2" in published[0] and "org/R3" in published[1]
+    assert published[-1] == store.composed().rego  # A's put-back is B's policy, not v1
+
+
 @pytest.mark.postgres
 @pytest.mark.opa
 def test_after_a_failed_commit_opa_serves_the_stored_policy(postgres_pool, opa):

@@ -8,8 +8,8 @@ Any error refuses it whole (:class:`~sentry.data_rules.written.WriteRefused`) an
 nothing changes. A *before_commit* callback runs with the compiled policy before the
 write is kept, inside the store's transaction: if it raises (OPA did not take the
 policy), the write is not kept either. If keeping the write then fails (Postgres's
-COMMIT), *before_commit* is called once more with the policy composed from the writes
-stored before, best effort, and the failure is raised. That is how
+COMMIT), *before_commit* is called once more with the policy composed from what is
+stored then, under the store's write lock, best effort, and the failure is raised. That is how
 :mod:`sentry.store.publish` makes "store, then publish" one step, as dg's
 ``written.write`` does.
 
@@ -37,7 +37,7 @@ __all__ = [
 ]
 
 #: Called with the policy a write composes to, before the write is kept; raising keeps
-#: nothing. Called a second time, with the policy stored before, when keeping the write
+#: nothing. Called a second time, with the policy stored then, when keeping the write
 #: fails after it returned.
 BeforeCommit = Callable[[ComposedPolicy], None]
 
