@@ -179,8 +179,10 @@ def _structured_call(schema: type[T], messages: list[BaseMessage], *, settings: 
     raises ``UnparseableLLMResponseError``, never an ``AttributeError`` in the node that reads it."""
     if settings is None:
         settings = load_llm_settings()  # PRB profile: the bare LLM_* vars
-    runnable = _build_llm(settings).with_structured_output(schema)
     try:
+        # The client is built inside the guard: a failure building it (a bad setting, a client
+        # error naming the endpoint) is raised sanitised too, never raw.
+        runnable = _build_llm(settings).with_structured_output(schema)
         result = call_with_retry(runnable, messages, settings=settings)
         return result if isinstance(result, schema) else schema.model_validate(result)
     except Exception as err:

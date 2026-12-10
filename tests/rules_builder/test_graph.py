@@ -1144,3 +1144,35 @@ def test_a_none_answer_to_the_auditor_fails_the_build_typed(monkeypatch):
         pytest.raises(UnparseableLLMResponseError),
     ):
         build_role_rules(_role(), [_scope("s-write", "write")])
+
+
+# --- the client is built inside the guard (review round 12, finding 2) ----------------------
+
+
+@pytest.mark.parametrize("where", ["build", "with_structured_output"])
+def test_a_failure_building_the_client_raises_a_sanitised_llm_error(where):
+    """The client was built before the try that sanitises errors: a failure building it escaped
+    raw, its message naming the endpoint and the key."""
+    from sentry.llm import LLMError, LLMSettings
+    from sentry.rules_builder.graph import _structured_call
+
+    leaky = ValueError(f"bad client for {_FAKE_ENDPOINT} key={_FAKE_KEY}")
+    llm = MagicMock()
+    llm.with_structured_output.side_effect = leaky
+    build = MagicMock(side_effect=leaky) if where == "build" else MagicMock(return_value=llm)
+    settings = LLMSettings(
+        base_url=_FAKE_ENDPOINT,
+        model="m",
+        api_key=_FAKE_KEY,
+        request_timeout=1.0,
+        max_retries=0,
+        backoff_min=1.0,
+        backoff_max=1.0,
+    )
+    with patch("sentry.rules_builder.graph._build_llm", build), pytest.raises(LLMError) as exc:
+        _structured_call(AuditVerdict, [], settings=settings)
+    assert type(exc.value) is UnparseableLLMResponseError
+    assert isinstance(exc.value, PolicyRulesBuilderBaseError)
+    assert exc.value.__cause__ is leaky
+    for secret in _LEAK_SUBSTRINGS:
+        assert secret not in str(exc.value)
