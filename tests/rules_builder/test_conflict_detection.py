@@ -360,3 +360,40 @@ def test_after_an_endpoint_failure_no_pair_is_sent_and_the_rest_stay_structural(
     assert rest == [c.model_copy(update={"quotes_verified": False}) for c in report.conflicts[1:]]
     assert enriched.status == report.status
     assert error in caplog.text and "2 remaining pair(s) not sent" in caplog.text
+
+
+# --- an answer that is not the schema keeps the pair structural (review round 12, finding 1) --
+
+
+def test_an_explain_answer_that_is_not_the_schema_keeps_the_pair_structural():
+    """_structured_call returned the answer unchecked: a None answer escaped enrich_report as an
+    AttributeError, and the whole report was lost. It is an UnparseableLLMResponseError, that
+    pair's alone: it keeps its structural report, unverified, and the next pair is explained."""
+    from unittest.mock import MagicMock, patch
+
+    from sentry.llm import LLMSettings
+    from sentry.models import PolicyRule, Role, RuleEffect, Scope
+    from sentry.rules_builder.conflict_detection import detect_conflicts
+    from sentry.rules_builder.conflict_enrichment import enrich_report
+
+    role = Role(id="r-dev", name="developer", composite=False, childRoles=[])
+    scopes = [Scope(id=f"s-{n}", name=n) for n in ("issues", "pulls")]
+    rules = [PolicyRule(role=role, scope=s, effect=e) for s in scopes for e in (RuleEffect.ALLOW, RuleEffect.DENY)]
+    report = detect_conflicts(rules)
+    runnable = MagicMock()
+    runnable.invoke.side_effect = [
+        None,
+        {"kind": "direct", "granting_quotes": [_GRANT], "prohibiting_quotes": [_DENY], "explanation": "the model's"},
+    ]
+    llm = MagicMock()
+    llm.with_structured_output.return_value = runnable
+    settings = LLMSettings(
+        base_url=None, model="m", api_key="", request_timeout=1.0, max_retries=0, backoff_min=1.0, backoff_max=1.0
+    )
+    with patch("sentry.rules_builder.graph._build_llm", return_value=llm):
+        enriched = enrich_report(report, rules, _POLICY, settings=settings)
+
+    first, second = enriched.conflicts
+    assert first == report.conflicts[0].model_copy(update={"quotes_verified": False})
+    assert second.quotes_verified is True and second.explanation == "the model's"
+    assert enriched.status == report.status

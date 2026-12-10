@@ -9,7 +9,7 @@ exhaustion) -- never a silent []. An auditor-approved empty selection is a valid
 
 import logging
 import re
-from typing import Any, NotRequired, TypedDict, TypeVar, cast
+from typing import Any, NotRequired, TypedDict, TypeVar
 
 from langchain_core.messages import BaseMessage
 from langgraph.graph import END, START, StateGraph
@@ -172,12 +172,17 @@ def _structured_call(schema: type[T], messages: list[BaseMessage], *, settings: 
     Only transient failures (``sentry.util.upstream.is_transient``: connection errors / timeouts /
     5xx / HTTP 408 and 429) are retried — a permanent failure (e.g. a bad request, a validation
     error, or a 429 for an exhausted quota) fails identically on every attempt, so it is surfaced
-    immediately."""
+    immediately.
+
+    The answer is validated against ``schema`` inside the same guard, as the split's
+    ``_split_call`` does: an answer that is not one (``None``, a dict that does not validate)
+    raises ``UnparseableLLMResponseError``, never an ``AttributeError`` in the node that reads it."""
     if settings is None:
         settings = load_llm_settings()  # PRB profile: the bare LLM_* vars
     runnable = _build_llm(settings).with_structured_output(schema)
     try:
-        return cast(T, call_with_retry(runnable, messages, settings=settings))
+        result = call_with_retry(runnable, messages, settings=settings)
+        return result if isinstance(result, schema) else schema.model_validate(result)
     except Exception as err:
         # raise_sanitized classifies the ORIGINAL error exactly as the retry loop did (transient
         # exhaustion -> LLMAccessError; refused credentials, HTTP 401/403 -> LLMCredentialsError;

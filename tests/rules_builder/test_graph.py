@@ -1094,3 +1094,53 @@ def test_the_basis_fields_stay_out_of_the_stored_policy_model():
     )
     assert not {"basis", "basis_source", "limit"} & set(rule.model_dump())
     assert "basis" not in _Stored(inbound_deny_rules=[rule]).model_dump_json()
+
+
+# --- the structured answer is validated inside the guard (review round 12, finding 1) -------
+
+
+def _structured_with_answer(answer, schema=AuditVerdict):
+    """Run the real _structured_call against a mock LLM whose structured answer is ``answer``."""
+    from sentry.llm import LLMSettings
+    from sentry.rules_builder.graph import _structured_call
+
+    runnable = MagicMock()
+    runnable.invoke.return_value = answer
+    llm = MagicMock()
+    llm.with_structured_output.return_value = runnable
+    settings = LLMSettings(
+        base_url=None, model="m", api_key="", request_timeout=1.0, max_retries=0, backoff_min=1.0, backoff_max=1.0
+    )
+    with patch("sentry.rules_builder.graph._build_llm", return_value=llm):
+        return _structured_call(schema, [], settings=settings)
+
+
+@pytest.mark.parametrize("answer", [None, {"reason": "no approved field"}, "approved", 7])
+def test_an_answer_that_is_not_the_schema_raises_unparseable(answer):
+    """The structured answer was returned unchecked: None or a dict escaped, and the node that
+    read it raised an AttributeError, outside the sanitised vocabulary."""
+    with pytest.raises(UnparseableLLMResponseError) as exc:
+        _structured_with_answer(answer)
+    assert isinstance(exc.value, PolicyRulesBuilderBaseError)
+    assert exc.value.__cause__ is not None
+
+
+def test_a_dict_answer_that_validates_is_the_schema():
+    verdict = _structured_with_answer({"approved": True, "reason": "ok"})
+    assert verdict == AuditVerdict(approved=True, reason="ok")
+    kept = AuditVerdict(approved=False)
+    assert _structured_with_answer(kept) is kept
+
+
+def test_a_none_answer_to_the_auditor_fails_the_build_typed(monkeypatch):
+    runnable = MagicMock()
+    runnable.invoke.side_effect = [RoleSelection(reasoning="r", granted_scope_names=["write"]), None]
+    llm = MagicMock()
+    llm.with_structured_output.return_value = runnable
+    monkeypatch.setenv("LLM_MAX_RETRIES", "0")
+    with (
+        patch("sentry.rules_builder.graph.get_policy_source", return_value=_Source()),
+        patch("sentry.rules_builder.graph._build_llm", return_value=llm),
+        pytest.raises(UnparseableLLMResponseError),
+    ):
+        build_role_rules(_role(), [_scope("s-write", "write")])
