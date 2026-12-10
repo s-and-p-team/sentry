@@ -693,3 +693,42 @@ def test_utf8_size_is_the_whole_texts_size_over_random_surrogate_heavy_texts(mon
     for _ in range(3000):
         text = "".join(rng.choices(alphabet, k=rng.randint(1, 24)))
         assert utf8_size(text) == len(utf8(text)), [hex(ord(c)) for c in text]
+
+
+# --- review round 13, finding 6: the span's prefix is cut at a pair boundary --------------------
+
+
+def test_the_request_spans_prefix_is_cut_at_a_pair_boundary(monkeypatch):
+    """request_span encoded the first max_payload_bytes code units, so a cut between a pair's
+    two code units encoded its high half as U+FFFD, bytes utf8(text) does not begin with. The
+    cut takes the pair whole: the prefix encoded is a prefix of utf8(text), and input.value is
+    utf8(text) cut at max_payload_bytes (an incomplete character dropped)."""
+    import random
+
+    import sentry.audit as audit_module
+    from sentry.audit import request_span, utf8
+
+    real = audit_module.utf8
+    alphabet = [chr(0xD800), chr(0xD83D), chr(0xDE00), chr(0xDFFF), "a", "é", "😀"]
+    rng = random.Random(6)
+    texts = [("a" * 9 + chr(0xD83D) + chr(0xDE00) + "b", 10)]
+    texts += [("".join(rng.choices(alphabet, k=rng.randint(1, 16))), rng.randint(0, 20)) for _ in range(2000)]
+    for text, limit in texts:
+        encoded: list[str] = []
+        monkeypatch.setattr(audit_module, "utf8", lambda value: encoded.append(value) or real(value))
+        span = request_span(
+            b"\x01" * 16,
+            b"\x02" * 8,
+            agent="a",
+            namespace="n",
+            host="h",
+            tool="t",
+            arguments=None,
+            arguments_text=text,
+            max_payload_bytes=limit,
+        )
+        monkeypatch.setattr(audit_module, "utf8", real)
+        whole = utf8(text)
+        assert whole.startswith(utf8(encoded[0])), [hex(ord(c)) for c in text]
+        value = _request_attributes(span)["input.value"]
+        assert value == whole[:limit].decode("utf-8", errors="ignore") + ("…[truncated]" if len(whole) > limit else "")

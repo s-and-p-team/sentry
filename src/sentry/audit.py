@@ -383,9 +383,14 @@ def request_span(
     text = arguments_json(arguments) if arguments_text is None else arguments_text
     # Only a prefix is encoded for the value: every character is at least one byte, so the
     # first max_payload_bytes characters hold the first max_payload_bytes bytes (UTF-8 keeps
-    # a prefix a prefix). The size is counted in chunks (utf8_size), never by encoding the
-    # whole text on the caller's thread. A small text's span is as it was.
-    head = utf8(text[: max(max_payload_bytes, 0)])
+    # a prefix a prefix). The prefix is cut at a pair boundary (_splits_pair), so its bytes
+    # are a prefix of utf8(text), never a U+FFFD for half a pair. The size is counted in
+    # chunks (utf8_size), never by encoding the whole text on the caller's thread. A small
+    # text's span is as it was.
+    cut = max(max_payload_bytes, 0)
+    if _splits_pair(text, cut):
+        cut += 1
+    head = utf8(text[:cut])
     size = utf8_size(text)
     value = head[:max_payload_bytes].decode("utf-8", errors="ignore")
     if size > max_payload_bytes:
