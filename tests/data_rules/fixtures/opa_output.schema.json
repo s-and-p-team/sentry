@@ -2,7 +2,7 @@
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "$id": "https://example.org/schemas/opa_output.schema.json",
     "title": "OPA Policy Decision Output",
-    "description": "JSON Schema for the policy_decision value returned by OPA (POST /v1/data/data_governance/policy_decision). This is compiled and produced by data_governance.risk.rules.rego, not authored policy input, so it is deliberately separate from policy.schema.json and opa_input.schema.json. Same field set as a rule's rule_decision (policy.schema.json#/$defs/ruleDecision) plus triggered_rules, rule_combining_mode and rule_explanations. Enum value/object definitions are shared with policy.schema.json via $ref so the two schemas stay in sync.",
+    "description": "JSON Schema for the policy_decision value returned by OPA (POST /v1/data/data_governance/policy_decision). This is compiled and produced by data_governance.risk.rules.rego, not authored policy input, so it is deliberately separate from policy.schema.json and opa_input.schema.json. Same field set as a rule's rule_decision (policy.schema.json#/$defs/ruleDecision) plus triggered_rules, rule_combining_mode, rule_explanations and policy_version. Enum value/object definitions are shared with policy.schema.json via $ref so the two schemas stay in sync.",
     "type": "object",
     "required": ["explanation", "confidence", "triggered_rules"],
     "additionalProperties": false,
@@ -24,6 +24,11 @@
             "description": "Each fired rule written from text, by rule id, to its sentence (the rule's source_text), as the policy OPA serves states it. Empty when no such rule fired (the fallback included); a shipped rule has none.",
             "type": "object",
             "additionalProperties": { "type": "string", "minLength": 1 }
+        },
+        "policy_version": {
+            "description": "The version of the policy OPA serves: the policy's version; for a composed one, the organisation's name@version (the catalogue's version until one is written), then +agents: and a digest of every agent's write.",
+            "type": "string",
+            "minLength": 1
         }
     }
 }

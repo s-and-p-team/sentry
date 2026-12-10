@@ -492,6 +492,13 @@ policy.sentences(["agent/support-bot/R1", "0000"])
   `rule_explanations`: each fired rule written from text, by id, to its sentence (its
   `source_text`), `{}` when none fired. The shipped rules have none, and their decisions
   are otherwise unchanged.
+- Every decision, the fallback included, also carries `policy_version`: the policy's
+  `version`. A composed policy's is `written.composed_version`: the organisation's
+  `name@version` (the catalogue's `version`, `1.0.0`, until one is written), and, when an
+  agent has written, `+agents:` and 16 hex digits of the SHA-256 of every agent's
+  `[agent, name, version]` in name order (`Security policy@v3+agents:5f0c...`):
+  deterministic, bounded, and changed by any agent's write. The client's
+  `OpaDecision.policy_version` is it.
 
 #### Policy-text checker and the caller's rule
 
@@ -602,6 +609,7 @@ opa = create_opa_client(base_url="http://opa:8181")    # decision path, timeout 
 answer = opa.evaluate(interaction_id="ix-1", opa_input=flow)
 answer.enforcement_type, answer.risk_level, answer.triggered_rules
 answer.rule_explanations                                # {"org/R1": "the sentence"}: the fired written rules'
+answer.policy_version                                   # "Security policy@v3+agents:5f0c...": the policy served
 opa.put_policy(rego)                                    # PUT /v1/policies/data_governance, no retry
 ```
 

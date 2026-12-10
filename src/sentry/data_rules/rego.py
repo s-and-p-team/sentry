@@ -29,7 +29,9 @@ fires. The shape of the returned ``policy_decision`` value is
 emit exactly that key set (no ``rule_id``/``rule_name``), with
 ``rule_explanations``: each fired rule written from text, by id, to its
 sentence (its ``source_text``; ``{}`` when none fired, as in the fallback),
-so a caller maps fired rules to sentences from the policy OPA serves. The combining
+so a caller maps fired rules to sentences from the policy OPA serves, and
+``policy_version``: the policy's ``version`` (a composed policy's is
+:func:`sentry.data_rules.written.composed_version`). The combining
 semantics mirror :func:`sentry.data_rules.combining.combine` — that
 module is the Python oracle this Rego is tested against, not a second
 implementation callers should pick between.
@@ -620,6 +622,14 @@ def _rank_object(order: tuple[str, ...]) -> str:
     return f"{{{pairs}}}"
 
 
+def _policy_version(policy: dict[str, Any]) -> dict[str, str]:
+    """``{"policy_version": <the policy's version>}`` for every decision, the fallback
+    included (:func:`sentry.data_rules.written.composed_version` for a composed policy);
+    nothing for a policy that states no version as a string."""
+    version = policy.get("version")
+    return {"policy_version": version} if isinstance(version, str) and version else {}
+
+
 def _fallback_decision(policy: dict[str, Any], *, mode: str) -> dict[str, Any]:
     unknown_enforcement = policy["runtime_enforcement_mode"]["unknown_behavior_enforcement_type"]
     return {
@@ -631,6 +641,7 @@ def _fallback_decision(policy: dict[str, Any], *, mode: str) -> dict[str, Any]:
         "triggered_rules": [FALLBACK_RULE_ID],
         "rule_combining_mode": mode,
         "rule_explanations": {},
+        **_policy_version(policy),
     }
 
 
@@ -656,6 +667,7 @@ def _combining_block(policy: dict[str, Any]) -> str:
 
     fallback = _fallback_decision(policy, mode=mode)
     rules = policy["rules"]
+    version = "".join(f'        "policy_version": {_lit(v)},\n' for v in _policy_version(policy).values())
 
     # rule_id -> rule_decision, so the combining rule can look up each
     # firing rule's decision by id without re-deriving it from the rule
@@ -699,6 +711,7 @@ def _combining_block(policy: dict[str, Any]) -> str:
             '        "triggered_rules": sort([id | some id in triggered_rules]),\n'
             '        "rule_combining_mode": "first_fires",\n'
             '        "rule_explanations": {id: said | some id in triggered_rules; said := _rule_explanations[id]},\n'
+            f"{version}"
             "    })\n"
             "}\n"
         )
@@ -749,6 +762,7 @@ def _combining_block(policy: dict[str, Any]) -> str:
             '        "triggered_rules": ids,\n'
             '        "rule_combining_mode": "most_restrictive",\n'
             '        "rule_explanations": {id: said | some id in ids; said := _rule_explanations[id]},\n'
+            f"{version}"
             "    }\n"
             "}\n"
         )

@@ -23,6 +23,7 @@ from __future__ import annotations
 import copy
 import dataclasses
 import functools
+import hashlib
 import json
 import logging
 import re
@@ -54,6 +55,7 @@ __all__ = [
     "check_write",
     "read_stored",
     "compose",
+    "composed_version",
     "compile_composed",
     "ComposedPolicy",
     "compose_policy",
@@ -353,9 +355,27 @@ def _clip(value: Any, limit: int = MAX_AGENT_NAME) -> Any:
     return type(value).__name__
 
 
+def composed_version(org_version: str, agents: list[Write]) -> str:
+    """The version of the policy composed from the organisation's version (its
+    ``name@version``, or the catalogue's ``version`` while none is written) and every
+    agent's write: *org_version* alone with no agent's, else
+    ``<org_version>+agents:<digest>``, the digest the first 16 hex digits of the SHA-256 of
+    each agent's ``[agent, name, version]`` in name order (compact JSON). Deterministic and
+    bounded whatever the agents: one agent's new version changes it, the same writes give
+    the same one on every replica. The compiled policy states it in every decision
+    (``policy_version``)."""
+    if not agents:
+        return org_version
+    stated = [[a.agent_name, a.policy["name"], a.policy["version"]] for a in sorted(agents, key=lambda w: w.agent_name)]
+    digest = hashlib.sha256(json.dumps(stated, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
+    return f"{org_version}+agents:{digest[:16]}"
+
+
 def compose(org: Write | None, agents: list[Write], *, source: catalog.Source = None) -> dict[str, Any]:
     """The whole policy dg enforces: the organisation's rules (the catalogue's until
-    one is written) and every agent's, agents in name order.
+    one is written) and every agent's, agents in name order. Its ``version`` is
+    :func:`composed_version`'s: the organisation's ``name@version`` (the catalogue's
+    ``version`` until one is written), and a digest of every agent's.
 
     The envelope, and the organisation's rules while none is written, come from the
     catalogue at *source* (:func:`catalog.load_rules_source`; the shipped one by
@@ -369,8 +389,8 @@ def compose(org: Write | None, agents: list[Write], *, source: catalog.Source = 
     for agent in sorted(agents, key=lambda w: w.agent_name):
         rules = [*rules, *agent.keyed_rules()]
     policy["rules"] = rules
-    if org is not None:
-        policy["version"] = f"{org.policy['name']}@{org.policy['version']}"
+    org_version = f"{org.policy['name']}@{org.policy['version']}" if org is not None else policy["version"]
+    policy["version"] = composed_version(org_version, agents)
     return policy
 
 

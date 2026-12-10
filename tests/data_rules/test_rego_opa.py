@@ -766,3 +766,17 @@ def test_every_decision_states_the_sentence_of_each_fired_written_rule(opa, mode
     fallback = _raw_policy_decision(opa, {"flows": {"request": {"event_type": "internal_view"}}})
     validator.validate(fallback)
     assert fallback["triggered_rules"] == [FALLBACK_RULE_ID] and fallback["rule_explanations"] == {}
+
+
+@pytest.mark.parametrize("mode", ["first_fires", "most_restrictive"])
+def test_every_decision_states_the_policys_version(opa, mode):
+    """Review round 7, finding 7: the fallback and a combined decision, in both modes."""
+    policy = _policy([_rule("A", event_type="x")], rule_combining_mode=mode, version="acme@7+agents:0123456789abcdef")
+    assert opa.put_policy(compile_policy(policy, validate=False)).status_code == 200
+    validator = _opa_output_validator()
+    for event_type, fired in (("x", ["A"]), ("y", [FALLBACK_RULE_ID])):
+        raw = _raw_policy_decision(opa, {"flows": {"request": {"event_type": event_type}}})
+        validator.validate(raw)
+        assert raw["triggered_rules"] == fired
+        assert raw["policy_version"] == "acme@7+agents:0123456789abcdef"
+        assert opa.decide({"flows": {"request": {"event_type": event_type}}}).policy_version == raw["policy_version"]

@@ -274,6 +274,33 @@ def test_a_replicas_sentences_are_the_policy_opa_serves(rule_store, opa):
     assert held_by_a.sentences(["org/R1"]) == ["Email addresses must never be posted to GitHub."]
 
 
+@pytest.mark.opa
+def test_every_decision_states_the_version_an_agents_write_changes(rule_store, opa):
+    """Review round 7, finding 7: OpaDecision.policy_version was always None (the policy never
+    emitted one). Every decision, the fallback included, states the composed version, and an
+    agent's write changes it."""
+    org = write_and_publish(rule_store, write(rule()), scope_kind=ORGANISATION, opa=opa.client)
+    assert org.policy["version"] == "Security policy@v1"
+    assert opa.decide(flow()).policy_version == "Security policy@v1"
+    assert opa.decide(flow(entity="SSN")).triggered_rules == [FALLBACK_RULE_ID]
+    assert opa.decide(flow(entity="SSN")).policy_version == "Security policy@v1"
+    versions = set()
+    for version in ("v1", "v2"):
+        composed = write_and_publish(
+            rule_store,
+            write(rule(), scope=agent_scope("qa-signoff"), version=version),
+            scope_kind=AGENT,
+            agent_name="qa-signoff",
+            opa=opa.client,
+        )
+        stated = composed.policy["version"]
+        assert stated.startswith("Security policy@v1+agents:")
+        for asked in (flow(), flow(entity="SSN"), flow(agent="qa-signoff")):
+            assert opa.decide(asked).policy_version == stated
+        versions.add(stated)
+    assert len(versions) == 2, "each agent's write, its own version"
+
+
 # --- a commit that fails after OPA took the policy (review round 5) -----------------------
 
 

@@ -83,6 +83,40 @@ def test_compose_defaults_a_written_rules_metadata_and_names_the_policy_version(
     assert written.compose(masked, [])["rules"][0]["rule_decision"]["risk_level"] == "high"
 
 
+def test_the_composed_version_names_the_organisation_and_changes_with_an_agents_write():
+    """Review round 7, finding 7: policy_version was never emitted, and the policy's version
+    named the organisation's write alone, so an agent's write left it as it was."""
+    org = written.check_write(_write(_rule()), scope_kind="organisation")
+
+    def bot(version, name="bot"):
+        body = _write(_rule(), scope=_agent_scope(name), version=version)
+        return written.check_write(body, scope_kind="agent", agent_name=name)
+
+    alone = written.compose(org, [])["version"]
+    assert alone == "Security policy@v1"
+    with_bot = written.compose(org, [bot("v1")])["version"]
+    assert with_bot.startswith("Security policy@v1+agents:") and len(with_bot) == len(alone) + len("+agents:") + 16
+    assert written.compose(org, [bot("v2")])["version"] not in (alone, with_bot), "an agent's write changes it"
+    assert written.compose(org, [bot("v1")])["version"] == with_bot, "the same writes, the same version"
+    two = [bot("v1"), bot("v1", "a-bot")]
+    assert written.compose(org, two)["version"] == written.compose(org, two[::-1])["version"]
+    assert written.compose(org, two)["version"] != with_bot
+    shipped = written.compose(None, [bot("v1")])["version"]
+    assert shipped.startswith(catalog.load_rules_source()["version"] + "+agents:")
+    assert written.compose(None, [])["version"] == catalog.load_rules_source()["version"]
+
+
+def test_every_decision_of_the_compiled_policy_states_its_version():
+    org = written.check_write(_write(_rule()), scope_kind="organisation")
+    agent = written.check_write(_write(_rule(), scope=_agent_scope("bot")), scope_kind="agent", agent_name="bot")
+    composed = written.compose_policy(org, [agent])
+    version = composed.policy["version"]
+    stated = f'"policy_version": {json.dumps(version)}'
+    default_line = next(line for line in composed.rego.splitlines() if line.startswith("default policy_decision"))
+    assert stated in default_line
+    assert composed.rego.count(stated) == 2  # the fallback and the combined decision
+
+
 def test_compose_orders_agents_by_name_after_the_organisations_rules():
     a = written.check_write(_write(_rule(), scope=_agent_scope("b-bot")), scope_kind="agent", agent_name="b-bot")
     b = written.check_write(_write(_rule(), scope=_agent_scope("a-bot")), scope_kind="agent", agent_name="a-bot")
@@ -367,6 +401,8 @@ def _old_compose(org, agents, source=None):
     policy["rules"] = rules
     if org is not None:
         policy["version"] = f"{org.policy['name']}@{org.policy['version']}"
+    # Review round 7, finding 7: the agents' versions too.
+    policy["version"] = written.composed_version(policy["version"], agents)
     return policy
 
 
