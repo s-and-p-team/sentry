@@ -472,7 +472,10 @@ policy.sentences(["agent/support-bot/R1", "0000"])
 ```
 
 - `check_write` checks a write against the subset of dg's rule format a rule from text may
-  use: at most one `data_items` and one `data_destinations` entry, `data_lineage` naming
+  use: one `data_items` entry, a non-empty object (`names_the_data`: a rule names the data
+  it covers, the split's rule too, so a rule with no condition, which compiled to
+  `if { true }` and fired on every call, is refused), at most one `data_destinations`
+  entry, `data_lineage` naming
   `transformations` only, `processing_agents` only from an agent's scope, an outcome in
   `ENFORCEMENT_TYPES`, unique rule ids, and a scope that is `organisation` (no agent name)
   or `agent` (with one; `check_scope`, what the Postgres table's CHECKs hold a row to, so

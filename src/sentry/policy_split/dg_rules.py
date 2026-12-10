@@ -187,11 +187,11 @@ def errors_of(
     if not isinstance(text, str) or not text.strip():
         errors.append("source_text: the sentence is missing")
 
-    items = rule.get("data_items")
-    if not isinstance(items, list) or len(items) != 1 or not isinstance(items[0], dict) or not items[0]:
-        errors.append("data_items: a data rule names the data, in one entry")
+    if not written.names_the_data(rule):
+        # The write path's own rule (check_write), so the split writes only what a write takes.
+        errors.append(f"data_items: {written.NAMES_THE_DATA}")
     else:
-        item = items[0]
+        item = rule["data_items"][0]
         extra = sorted(set(item) - DATA_FIELDS)
         if extra:
             errors.append(f"data_items[0]: fields a rule from text does not use: {', '.join(extra)}")

@@ -453,3 +453,51 @@ def test_the_sentences_are_read_without_copying_a_rule(monkeypatch):
         "org/R2": "Never post an SSN.",
         "agent/bot/R1": "The bot never posts email.",
     }
+
+
+# --- a written rule names its data (review round 9, finding 1) ------------------------------
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {},  # no condition at all: it compiled to `if { true }` and blocked every call
+        {"data_destinations": [{"data_destination_types": ["github"]}]},
+        {"event_type": "external_sharing"},
+        {"data_lineage": {"transformations": ["RAW"]}},
+        {"data_items": [{}]},
+        {"data_items": ["PII"]},
+        {"data_items": "PII"},
+        {"data_items": [{"regulatory_tags": ["PII"]}, {"list_of_entities": ["SSN"]}]},
+    ],
+    ids=[
+        "no-condition",
+        "destination-only",
+        "event-type-only",
+        "lineage-only",
+        "empty-item",
+        "item-not-an-object",
+        "not-a-list",
+        "two-items",
+    ],
+)
+def test_a_written_rule_that_names_no_data_is_refused(fields):
+    rule = {k: v for k, v in _rule().items() if k not in ("data_items", "data_destinations")}
+    rule.update(fields)
+    with pytest.raises(written.WriteRefused) as refused:
+        written.check_write(_write(rule), scope_kind="organisation")
+    assert f"rules[0].data_items: {written.NAMES_THE_DATA}" in refused.value.errors
+
+
+def test_the_write_check_and_the_split_read_one_rule_for_the_data(monkeypatch):
+    """check_write took a rule the split refuses (no data named); both read names_the_data."""
+    from sentry.policy_split import dg_rules
+    from sentry.policy_split.dg_vocabulary import shipped_vocabulary
+
+    asked = []
+    monkeypatch.setattr(written, "names_the_data", lambda rule: asked.append(rule["rule_id"]) or False)
+    with pytest.raises(written.WriteRefused, match="names the data"):
+        written.check_write(_write(_rule()), scope_kind="organisation")
+    errors = dg_rules.errors_of(_rule("R2"), shipped_vocabulary())
+    assert f"data_items: {written.NAMES_THE_DATA}" in errors
+    assert asked == ["R1", "R2"]

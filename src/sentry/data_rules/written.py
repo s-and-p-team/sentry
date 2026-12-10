@@ -52,8 +52,10 @@ __all__ = [
     "DEST_FIELDS",
     "Write",
     "WriteRefused",
+    "NAMES_THE_DATA",
     "check_scope",
     "check_write",
+    "names_the_data",
     "read_stored",
     "compiles_alone",
     "compose",
@@ -179,6 +181,21 @@ def _nonempty_str(value: Any) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
 
+#: Why a written rule that does not name its data is refused (:func:`names_the_data`).
+NAMES_THE_DATA = "a data rule names the data, in one entry"
+
+
+def names_the_data(rule: Any) -> bool:
+    """Whether *rule* names the data it covers: its ``data_items`` is one entry, a non-empty
+    object. The one rule :func:`check_write` and the split
+    (:func:`sentry.policy_split.errors_of`) hold a written rule to, refused with
+    :data:`NAMES_THE_DATA`. A rule that names no data, and so perhaps no condition at all
+    (no data, destination, event type or lineage), compiled to ``if { true }``: it fired on
+    every call."""
+    items = rule.get("data_items") if isinstance(rule, dict) else None
+    return isinstance(items, list) and len(items) == 1 and isinstance(items[0], dict) and bool(items[0])
+
+
 def _check_rule(rule: Any, i: int, write_scope: tuple[str, str]) -> list[str]:
     where = f"rules[{i}]"
     if not isinstance(rule, dict):
@@ -191,24 +208,21 @@ def _check_rule(rule: Any, i: int, write_scope: tuple[str, str]) -> list[str]:
         errors.append(f"{where}: rule_id is 1 to {MAX_RULE_ID} letters, digits, '.', '_' or '-'")
     if not _nonempty_str(rule.get("source_text")):
         errors.append(f"{where}: source_text, the sentence verbatim, is required")
-    items = rule.get("data_items", [])
-    if not isinstance(items, list) or len(items) > 1:
-        errors.append(f"{where}: data_items has at most one entry")
+    if not names_the_data(rule):
+        errors.append(f"{where}.data_items: {NAMES_THE_DATA}")
     else:
-        for item in items:
-            if not isinstance(item, dict):
-                continue
-            extra = set(item) - ITEM_FIELDS
-            if extra:
-                errors.append(f"{where}.data_items[0]: does not use {', '.join(sorted(extra))}")
-            entities = item.get("entities")
-            if entities is not None and (
-                not isinstance(entities, list)
-                or len(entities) != 1
-                or not isinstance(entities[0], dict)
-                or set(entities[0]) != {"category"}
-            ):
-                errors.append(f"{where}.data_items[0].entities: one entry naming only a category")
+        item = rule["data_items"][0]
+        extra = set(item) - ITEM_FIELDS
+        if extra:
+            errors.append(f"{where}.data_items[0]: does not use {', '.join(sorted(extra))}")
+        entities = item.get("entities")
+        if entities is not None and (
+            not isinstance(entities, list)
+            or len(entities) != 1
+            or not isinstance(entities[0], dict)
+            or set(entities[0]) != {"category"}
+        ):
+            errors.append(f"{where}.data_items[0].entities: one entry naming only a category")
     dests = rule.get("data_destinations", [])
     if not isinstance(dests, list) or len(dests) > 1:
         errors.append(f"{where}: data_destinations has at most one entry")
