@@ -75,7 +75,7 @@ from sentry.severity import (
     stated_risk_level,
 )
 
-__all__ = ["FALLBACK_RULE_ID", "compile_policy"]
+__all__ = ["FALLBACK_RULE_ID", "compile_policy", "validate_rule"]
 
 # The rule id the compiled bundle's ``default policy_decision`` reports in
 # ``triggered_rules`` to say "no catalog rule fired". A sentinel, not a rule:
@@ -104,6 +104,27 @@ def _validate(policy: dict[str, Any]) -> None:
     """``jsonschema.validate(policy, schema)`` against the shipped schema, with the cached
     validator: the same check, and the same error raised (``best_match`` of every error)."""
     error = jsonschema.exceptions.best_match(_shipped_validator().iter_errors(policy))
+    if error is not None:
+        raise error
+
+
+@functools.cache
+def _shipped_rule_validator() -> jsonschema.protocols.Validator:
+    """The validator of ``$defs/rule`` of the shipped rule schema, built once: what the
+    whole policy's validation holds each of its ``rules`` to (``items: {$ref: #/$defs/rule}``)."""
+    schema = vocabulary.schema()
+    rule = {**({"$schema": schema["$schema"]} if "$schema" in schema else {}), "$defs": schema["$defs"]}
+    rule["$ref"] = "#/$defs/rule"
+    cls = jsonschema.validators.validator_for(schema)
+    cls.check_schema(rule)
+    return cls(rule)
+
+
+def validate_rule(rule: Any) -> None:
+    """*rule* against ``$defs/rule`` of the shipped schema, with the cached validator:
+    ``jsonschema.ValidationError`` (``best_match`` of every error) when it does not pass,
+    as :func:`compile_policy` raises for a policy whose rule does not."""
+    error = jsonschema.exceptions.best_match(_shipped_rule_validator().iter_errors(rule))
     if error is not None:
         raise error
 

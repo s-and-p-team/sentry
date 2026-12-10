@@ -619,3 +619,71 @@ def test_compose_grows_one_list_of_rules_never_one_per_agent(monkeypatch):
     policy = written.compose(org, agents)
     assert policy["rules"] is made[0]
     assert [r["rule_id"] for r in policy["rules"]] == ["org/R1", "agent/a/R1", "agent/b/R1", "agent/c/R1"]
+
+
+# --- the per-rule fallback validates each rule and compiles once (review round 12, finding 7)
+
+
+def _counted_compiles(monkeypatch, refuse=()):
+    """Spy on written.compile_composed: the rule ids of each policy it compiles. A policy
+    holding a rule keyed in *refuse* is refused, as a rule the schema takes but the compiler
+    does not would be."""
+    compiled: list[list[str]] = []
+    real = written.compile_composed
+
+    def spy(policy):
+        ids = [r["rule_id"] for r in policy["rules"]]
+        compiled.append(ids)
+        if any(i in refuse for i in ids):
+            raise written.WriteRefused(["does not compile"])
+        return real(policy)
+
+    monkeypatch.setattr(written, "compile_composed", spy)
+    return compiled
+
+
+def test_a_mixed_stored_write_validates_each_rule_and_compiles_the_kept_once(monkeypatch):
+    """check_stored's fallback deep-copied the envelope and validated and compiled the whole
+    policy once per rule. Each rule is validated against $defs/rule; the kept rules are
+    compiled once, together. The result is the same."""
+    good, later = _rule("GOOD"), _rule("LATER", text="Never post phone numbers.")
+    bad_unless = _rule("UNLESS", unless={"accessing_user_roles": "admin"})  # the schema refuses it
+    allow = _rule("ALLOW", rule_decision={"enforcement_type": "allow"})  # the write check refuses it
+    compiled = _counted_compiles(monkeypatch)
+    read = written.check_stored(*_STORED, [good, bad_unless, allow, later], [])
+    assert [r["rule_id"] for r in read.write.rules] == ["GOOD", "LATER"]
+    assert read.skipped == ("UNLESS", "ALLOW") and read.settled
+    # The whole write fails the write check (ALLOW), so is never compiled; then one compile.
+    assert compiled == [["org/GOOD", "org/LATER"]]
+
+
+def test_a_rule_the_schema_takes_but_that_does_not_compile_is_found_alone(monkeypatch, caplog):
+    """When the kept rules do not compile together, each is compiled alone, as before, so
+    only the rule that does not compile is skipped."""
+    rules = [_rule("GOOD"), _rule("NOPE"), _rule("LATER", text="Never post phone numbers.")]
+    compiled = _counted_compiles(monkeypatch, refuse={"org/NOPE"})
+    with caplog.at_level("WARNING", logger="sentry.data_rules.written"):
+        read = written.check_stored(*_STORED, rules, [])
+    assert [r["rule_id"] for r in read.write.rules] == ["GOOD", "LATER"]
+    assert read.skipped == ("NOPE",) and read.settled
+    assert compiled[-1] == ["org/GOOD", "org/LATER"]
+    (record,) = caplog.records
+    assert "'NOPE'" in record.getMessage() and "skipped" in record.getMessage()
+
+
+def test_rules_that_compile_alone_but_not_together_keep_none(monkeypatch):
+    """Rounds 10 and 11: rules each compiled alone but not together are none kept; for the
+    organisation, absent."""
+    rules = [_rule("A"), _rule("B", text="Never post phone numbers.")]
+    real = written.compile_composed
+
+    def together_fails(policy):
+        if len(policy["rules"]) == 2:
+            raise written.WriteRefused(["not together"])
+        return real(policy)
+
+    monkeypatch.setattr(written, "compile_composed", together_fails)
+    read = written.check_stored(*_STORED, rules, [])
+    assert read.write is None and read.skipped == ("A", "B") and read.settled
+    agent = written.check_stored(written.AGENT, "bot", {"name": "p", "version": "1"}, "w", rules, [])
+    assert agent.write.rules == [] and agent.skipped == ("A", "B")

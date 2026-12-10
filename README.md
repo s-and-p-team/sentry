@@ -707,7 +707,9 @@ catalogue = CachedCatalogue(dests, ttl=5, internal_patterns=["*.svc.cluster.loca
   check and compiles it on its own against the rule schema, in the envelope of the store's
   `rules_source`, the one the policy is composed with (`written.check_stored(...,
   source=)`, `read_stored`, `compiles_alone(write, source=)`). A row that passes whole is
-  kept whole. Otherwise each rule is checked and compiled alone: a rule that fails (stored
+  kept whole. Otherwise each rule is checked alone (the write check, then `$defs/rule` of the
+  schema with a cached validator) and the rules kept are compiled once, together; only if
+  that compile fails is each compiled alone, to find which. A rule that fails (stored
   before the check, or by another writer of the table) is skipped, the row's other rules
   are kept and enforced, and the skip is logged at error naming the scope and rule ids
   only. A row whose every rule fails, or that fails without its rules (its policy,

@@ -35,7 +35,7 @@ import jsonschema
 
 from sentry.data_rules import catalog
 from sentry.data_rules.opa import _MAX_IDENTIFIER
-from sentry.data_rules.rego import compile_policy, empty_condition_lists
+from sentry.data_rules.rego import compile_policy, empty_condition_lists, validate_rule
 from sentry.severity import RISK_LEVEL_ORDER
 
 log = logging.getLogger(__name__)
@@ -485,7 +485,9 @@ def check_stored(
     store's ``rules_source``: what :func:`compose` composes with), fail closed on each rule:
 
     - a write that passes whole is kept whole;
-    - else each rule is checked and compiled alone, in the write: a rule that fails
+    - else each rule is checked alone, in the write (:func:`check_write`, then ``$defs/rule``
+      with the cached rule validator), and the rules kept compiled once, together; only
+      when that compile fails is each compiled alone, as before, to find which: a rule that fails
       (stored before the check, or by another writer of the table) is skipped, the others
       are kept and enforced (a rule id given twice is kept the first time). The skip is
       logged at error, naming the scope and the rule ids only. A write whose every rule
@@ -542,29 +544,47 @@ def check_stored(
             _ids(ids),
         )
         return StoredRead(None, ids)
-    kept: list[dict[str, Any]] = []
-    skipped: list[Any] = []
-    settled = True
-    for rule in rules:
-        rule_id = rule.get("rule_id") if isinstance(rule, dict) else None
-        try:
-            if any(k["rule_id"] == rule_id for k in kept):
-                raise WriteRefused([f"rule_id given twice: {rule_id}"])
-            one = check_write({**body, "rules": [rule]}, scope_kind=scope_kind, agent_name=agent_name)
-            _compile_alone(one, catalogue)
-        except Exception as exc:  # noqa: BLE001
-            skipped.append(rule_id)
-            settled = settled and _settled(exc)
-            continue
-        kept.append(one.rules[0])
+
+    def each(alone: Any) -> tuple[list[dict[str, Any]], list[Any], bool]:
+        """The rules kept, the ids skipped, and whether every skip is settled, with each
+        rule held to the write check and then to *alone*."""
+        kept: list[dict[str, Any]] = []
+        skipped: list[Any] = []
+        settled = True
+        for rule in rules:
+            rule_id = rule.get("rule_id") if isinstance(rule, dict) else None
+            try:
+                if any(k["rule_id"] == rule_id for k in kept):
+                    raise WriteRefused([f"rule_id given twice: {rule_id}"])
+                one = check_write({**body, "rules": [rule]}, scope_kind=scope_kind, agent_name=agent_name)
+                alone(one)
+            except Exception as exc:  # noqa: BLE001
+                skipped.append(rule_id)
+                settled = settled and _settled(exc)
+                continue
+            kept.append(one.rules[0])
+        return kept, skipped, settled
+
+    # Each rule is validated alone against $defs/rule (the cached rule validator: no envelope
+    # copied, no whole policy validated per rule), and the kept rules compiled once,
+    # together. Should that compile fail (a rule the schema takes that does not compile,
+    # say), each rule is compiled alone in the envelope, as before, to find which: the rules
+    # kept, the ids skipped and the read's settledness are the same either way.
+    kept, skipped, settled = each(_validate_rule)
     write = dataclasses.replace(bare, rules=kept)
     if kept:
         try:
             _compile_alone(write, catalogue)
-        except Exception as exc:  # noqa: BLE001 - each compiled alone, not together: none is kept
-            skipped, kept = list(ids), []
-            write = bare
-            settled = settled and _settled(exc)
+        except Exception:  # noqa: BLE001 - some rule does not compile: compile each alone
+            kept, skipped, settled = each(lambda one: _compile_alone(one, catalogue))
+            write = dataclasses.replace(bare, rules=kept)
+            if kept:
+                try:
+                    _compile_alone(write, catalogue)
+                except Exception as exc:  # noqa: BLE001 - each compiled alone, not together: none is kept
+                    skipped, kept = list(ids), []
+                    write = bare
+                    settled = settled and _settled(exc)
     if kept:
         log.error(
             "written rules: stored write of scope %r agent %r: rule ids %s fail the write check; "
@@ -605,6 +625,17 @@ def compiles_alone(write: Write, *, source: catalog.Source = None) -> None:
     ``rules_source``, so the row is compiled in the envelope :func:`compose` uses), pass the
     rule schema and compile."""
     _compile_alone(write, catalog.load_rules_source(source))
+
+
+def _validate_rule(write: Write) -> None:
+    """:class:`WriteRefused` unless *write*'s one rule, keyed as compose keys it, passes
+    ``$defs/rule`` of the rule schema (:func:`~sentry.data_rules.rego.validate_rule`): what
+    the whole policy's validation holds each of its rules to."""
+    try:
+        validate_rule(write.keyed_rules()[0])
+    except jsonschema.ValidationError as exc:
+        path = "/".join(str(p) for p in exc.absolute_path)
+        raise WriteRefused([f"rules/0{'/' + path if path else ''}: {exc.message}"]) from exc
 
 
 def _compile_alone(write: Write, catalogue: dict[str, Any]) -> None:
