@@ -51,6 +51,7 @@ __all__ = [
     "severity_max",
     "stricter",
     "strictest",
+    "NoTierDecided",
     "legs_evidenced",
     "quantize_confidence",
     "matches_internal_whitelist",
@@ -160,6 +161,11 @@ def stricter(a: str | None, b: str | None) -> bool:
     return enforcement_rank(a) < enforcement_rank(b)
 
 
+class NoTierDecided(ValueError):
+    """:func:`strictest` was given no decision: no tier was asked, so nothing was decided.
+    A :class:`ValueError`, as the ``min()`` of an empty sequence raised before."""
+
+
 def strictest(decisions: list[PolicyDecision]) -> tuple[PolicyDecision, int]:
     """The decision one evidence snapshot gets when the policy is asked tier by tier
     (``decisions[k]`` is tier *k*'s: classification, in-conversation labels,
@@ -171,7 +177,15 @@ def strictest(decisions: list[PolicyDecision]) -> tuple[PolicyDecision, int]:
     whenever no lower tier was stricter. An enforcement type the order does not rank,
     or none, is restrictive (:func:`~sentry.severity.enforcement_rank`): no tier's permissive decision
     (allow, warn, ...) replaces it, a tier's block, redact or escalate does. A block is
-    decided at the first tier that blocks; any other decision at the highest tier asked."""
+    decided at the first tier that blocks; any other decision at the highest tier asked.
+
+    No decision (no tier asked) raises :class:`NoTierDecided`, never a decision made up for
+    it: a made-up block would be recorded, and cached, as the policy's decision of a
+    snapshot the policy was never asked about, with no rule fired, and a made-up allow would
+    let the data go. Raising fails closed on dg's compute path: the leg is not decided, it
+    is deferred and asked again, as any failure to decide is, and nothing is recorded."""
+    if not decisions:
+        raise NoTierDecided("strictest of no decision: no tier was asked")
     best = min(range(len(decisions)), key=lambda k: (enforcement_rank(decisions[k].enforcement_type), -k))
     if decisions[best].enforcement_type == "block":
         return decisions[best], next(k for k, d in enumerate(decisions) if d.enforcement_type == "block")

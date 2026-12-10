@@ -973,3 +973,12 @@ def test_severity_max_the_literal_unknown_risk_level_is_as_severe_as_critical():
     assert trace._severity_max_reduce_risk_level(["unknown"], order) == "unknown"
     assert trace._severity_max_reduce_risk_level(["none", "unknown", "low"], order) == "unknown"
     assert trace._severity_max_reduce_risk_level([], order) == "none"
+
+
+def test_strictest_of_no_decision_raises_a_typed_error():
+    """Review round 8, finding 8: strictest([]) raised min()'s bare "arg is an empty sequence".
+    No tier asked is nothing decided: a typed error (a ValueError, as before), never a decision
+    made up that would be recorded as the policy's."""
+    with pytest.raises(opa_input.NoTierDecided, match="no tier was asked"):
+        opa_input.strictest([])
+    assert issubclass(opa_input.NoTierDecided, ValueError)

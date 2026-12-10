@@ -591,7 +591,8 @@ flow["flows"]["request"]   # data_items, data_sources, data_destinations, event_
   `stricter`, `strictest` and `severity_max` fail closed: an enforcement type
   `ENFORCEMENT_ORDER` does not rank (or none, for a decision) is restrictive, beaten only by a
   restrictive type; `severity_max` ranks an unknown risk level, the literal `unknown`
-  included, as severe as `critical`.
+  included, as severe as `critical`. `strictest([])` (no tier asked) raises
+  `NoTierDecided`, a `ValueError`, never a decision made up for it.
 - Who the flow is for: the anchor's one principal (`AnchorFacts.principal_sub` and
   `principal_roles`, dg's span), as the flow's `accessing_user`; or `people=` (a list of
   `sentry.people.Person` or `{"username", "roles"}`, `roles` a list or a tuple of strings;
