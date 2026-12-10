@@ -341,8 +341,10 @@ with policy_text(digested_policy):                       # else the file at AIAC
 - **It raises, never returns a silent `[]`:** on a policy-source failure, an LLM failure
   after retries (`LLMAccessError`, `LLMCredentialsError`, `UnparseableLLMResponseError`, each
   also a `PolicyRulesBuilderBaseError`), an exhausted audit budget (`MAX_AUDIT_RETRIES = 3`),
-  or a genuine grant/deny contradiction (`PolicyContradictionError`). An approved empty
-  selection is a valid `[]`.
+  or a genuine grant/deny contradiction (`PolicyContradictionError`): one the auditor names,
+  or a candidate both granted and denied in a proposal it approves without naming one, which
+  would otherwise build an ALLOW and a DENY for the same pair. An approved empty selection
+  is a valid `[]`.
 - **Diagnostics.** `sentry.rules_builder.diagnostic.run_role_diagnostic(policy_text, role,
   scopes, ...)` and `run_scope_diagnostic(policy_text, roles, scope, ...)` run the same
   machinery read-only: contradictions are recorded in a `DiagnosticResult`, not raised.

@@ -258,6 +258,11 @@ def _audit(state: _PRBWorking, *, focal: str, candidates: str, direction: str) -
     # real conflict) and fails closed regardless of the audit budget; the raise IS the report.
     if verdict.contradictions:
         raise PolicyContradictionError(focal, verdict.contradictions)
+    if verdict.approved and state["conflict_names"]:
+        # Approved with a candidate both granted and denied, and no contradiction named: the
+        # build would emit an ALLOW and a DENY for it. An overlap the auditor let stand is a
+        # contradiction, raised as one (fail closed); one it deems a generation error, it rejects.
+        raise PolicyContradictionError(focal, _unresolved_overlaps(state["conflict_names"]))
     if verdict.approved:
         return {"approved": True}
     # Ordinary rejection (includes a generation-error overlap the auditor did NOT deem genuine):
@@ -265,6 +270,18 @@ def _audit(state: _PRBWorking, *, focal: str, candidates: str, direction: str) -
     if state["retry_count"] >= MAX_AUDIT_RETRIES:
         raise PolicyRulesBuilderError(f"Auditor rejected after {MAX_AUDIT_RETRIES} retries: {verdict.reason}")
     return {"approved": False, "audit_feedback": verdict.reason, "retry_count": state["retry_count"] + 1}
+
+
+def _unresolved_overlaps(conflict_names: list[str]) -> list[Contradiction]:
+    """The candidates both granted and denied that the auditor approved without naming a
+    contradiction, each once, as contradictions."""
+    return [
+        Contradiction(
+            candidate_name=name,
+            description="granted and denied in one proposal; the auditor approved it without resolving the overlap",
+        )
+        for name in dict.fromkeys(conflict_names)
+    ]
 
 
 def _route(state: _PRBWorking) -> str:

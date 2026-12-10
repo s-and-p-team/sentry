@@ -603,6 +603,40 @@ def test_multiple_contradictions_reported_in_one_raise():
     assert {c.candidate_name for c in exc.value.contradictions} == {"issues", "deploy"}
 
 
+@pytest.mark.parametrize("build", ["role", "scope"])
+def test_an_overlap_the_auditor_approves_without_a_contradiction_is_raised(build):
+    """Review round 7, finding 8: precheck flagged issues in both lists, the auditor approved
+    with no contradiction listed, and the build emitted both an ALLOW and a DENY for it. An
+    overlap left standing is a contradiction: raised, fail closed, no rule set."""
+    role = _role("r-dev", "developer")
+    issues = _scope("s-iss", "issues")
+    if build == "role":
+        proposal = RoleSelection(
+            granted_scope_names=["issues"], denied_scope_names=["issues"], reasoning="may read, must not modify"
+        )
+    else:
+        proposal = ScopeSelection(
+            roles_with_access_names=["developer"],
+            roles_denied_access_names=["developer"],
+            reasoning="may read, must not modify",
+        )
+
+    with ExitStack() as stack:
+        stack.enter_context(patch("sentry.rules_builder.graph.get_policy_source", return_value=_Source()))
+        stack.enter_context(
+            patch(
+                "sentry.rules_builder.graph._structured_call",
+                side_effect=[proposal, AuditVerdict(approved=True, contradictions=[])],
+            )
+        )
+        with pytest.raises(PolicyContradictionError) as exc:
+            build_role_rules(role, [issues]) if build == "role" else build_scope_rules([role], issues)
+
+    expected = "issues" if build == "role" else "developer"
+    assert [c.candidate_name for c in exc.value.contradictions] == [expected]
+    assert "approved it without resolving the overlap" in exc.value.contradictions[0].description
+
+
 # --------------------------------------------------------------------------- #
 # Slice H — a generation-error overlap is NOT a policy finding. The auditor      #
 # rejects the first proposal with contradictions=[] (ordinary rejection); the    #
