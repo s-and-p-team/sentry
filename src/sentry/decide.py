@@ -67,6 +67,7 @@ from sentry.data_rules.opa_input import AnchorFacts, LegEvidence, build_opa_inpu
 from sentry.data_rules.policy_text import caller_verdict
 from sentry.data_rules.written import ComposedPolicy
 from sentry.people import People, Persons, Principal, persons, principal
+from sentry.util.text import is_text
 
 __all__ = [
     "ALLOW",
@@ -193,18 +194,6 @@ def _text_hash(text: str) -> str:
     a lone surrogate as one U+FFFD, a pair given as two code units as its character), so the
     two agree for any text and the hash never raises."""
     return hashlib.sha256(utf8(text)).hexdigest()
-
-
-def _well_formed(text: str) -> bool:
-    """Whether *text* is well-formed Unicode: no surrogate code point, which UTF-8 has no
-    form for. A lone surrogate is refused, and so is a pair given as two code units (the
-    span and the hash read it as its character, but the classifier would read two code
-    units): fail closed."""
-    try:
-        text.encode("utf-8")
-    except UnicodeEncodeError:
-        return False
-    return True
 
 
 def _classifiable_text(arguments: Any, text: str) -> str | None:
@@ -587,7 +576,11 @@ def decide(
                 **call,
             )
         payload_hash = _text_hash(text)
-        if not _well_formed(text):
+        # Well-formed Unicode: no surrogate code point, which UTF-8 has no form for. A lone
+        # surrogate is refused, and so is a pair given as two code units (the span and the
+        # hash read it as its character, but the classifier would read two code units):
+        # fail closed. NUL is text here: the arguments are never stored.
+        if not is_text(text, nul=True):
             # Refused as before, and now recorded: the span carries the text with U+FFFD
             # in place of each lone surrogate, as the payload hash read it.
             log.warning("decide: the arguments are not well-formed Unicode")

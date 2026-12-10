@@ -37,6 +37,7 @@ from sentry.data_rules import catalog
 from sentry.data_rules.opa import _MAX_IDENTIFIER
 from sentry.data_rules.rego import compile_policy, empty_condition_lists, validate_rule
 from sentry.severity import RISK_LEVEL_ORDER
+from sentry.util.text import is_text
 
 log = logging.getLogger(__name__)
 
@@ -309,22 +310,20 @@ def _with_risk_level(rules: list[Any]) -> list[Any]:
 #: writes with a :class:`WriteRefused`, never a database error.
 UNSTORABLE = "holds a character the store cannot keep (NUL, U+0000, or a lone surrogate, U+D800 to U+DFFF)"
 
-_UNSTORABLE = re.compile("[\x00\ud800-\udfff]")
-
 
 def unstorable(value: Any, path: str) -> list[str]:
     """The paths below *path* of every string in *value* (a key or a value, at any depth)
     that holds a character the store cannot keep (:data:`UNSTORABLE`)."""
     if isinstance(value, str):
-        return [path] if _UNSTORABLE.search(value) else []
+        return [] if is_text(value) else [path]
     if isinstance(value, dict):
         out = []
         for key, child in value.items():
-            if isinstance(key, str) and _UNSTORABLE.search(key):
+            if isinstance(key, str) and not is_text(key):
                 out.append(f"{path} (a key)")
             # The path names the key with the characters it cannot keep as "?", so the
             # reason itself is always storable and printable.
-            segment = _UNSTORABLE.sub("?", str(key))[:64]
+            segment = "".join(c if is_text(c) else "?" for c in str(key)[:64])
             out.extend(unstorable(child, f"{path}.{segment}"))
         return out
     if isinstance(value, list):

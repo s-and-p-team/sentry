@@ -198,7 +198,7 @@ exception is met, no rule fires, and OPA answers the fallback rule `0000`.
 | `sentry.decide` | `decide()`, one call that decides a tool call's data | base |
 | `sentry.people`, `sentry.carries`, `sentry.audit` | the principal, the labels in words, the optional audit span | base |
 | `sentry.label_lineage` | the pure nouns that labels between hops rest on | base |
-| `sentry.util` | `secrets` (a secret from a file or the environment), `env` (`env_num`), `logging` (`configure_logging`, `loggable`), `upstream` (transient-failure checks and retry) | base (`upstream`'s retry loop needs `tenacity`) |
+| `sentry.util` | `secrets` (a secret from a file or the environment), `env` (`env_num`), `logging` (`configure_logging`, `loggable`), `text` (`is_text`: a string UTF-8 encodes and the store can hold), `upstream` (transient-failure checks and retry) | base (`upstream`'s retry loop needs `tenacity`) |
 
 ### Vocabulary and models
 

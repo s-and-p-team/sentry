@@ -33,6 +33,7 @@ from typing import Any
 
 import httpx
 
+from sentry.util.text import is_text
 from sentry.util.upstream import attempts, is_transient, retry_after
 
 __all__ = [
@@ -178,18 +179,6 @@ def _retries_failed(
     return error, cause
 
 
-def _is_text(value: Any) -> bool:
-    """A string Postgres TEXT can store: no NUL, and valid UTF-8 (a lone
-    surrogate is not)."""
-    if not isinstance(value, str) or "\x00" in value:
-        return False
-    try:
-        value.encode("utf-8")
-    except UnicodeEncodeError:
-        return False
-    return True
-
-
 # Identifiers (risk_level, enforcement_type, rule ids) are indexed columns of
 # the risk record: a btree entry holds at most ~2.7 kB, so an over-long one
 # fails the record insert after its decision is already cached, and every
@@ -198,17 +187,17 @@ _MAX_IDENTIFIER = 256
 
 
 def _is_identifier(value: Any) -> bool:
-    return _is_text(value) and 0 < len(value) <= _MAX_IDENTIFIER
+    return is_text(value) and 0 < len(value) <= _MAX_IDENTIFIER
 
 
-def _optional_str(result: dict[str, Any], key: str, accept: Callable[[Any], bool] = _is_text) -> str | None:
+def _optional_str(result: dict[str, Any], key: str, accept: Callable[[Any], bool] = is_text) -> str | None:
     value = result.get(key)
     if value is not None and not accept(value):
         raise OpaResponseError(f"OPA result {key!r} must be a string", detail=_brief(result))
     return value
 
 
-def _str_list(result: dict[str, Any], key: str, accept: Callable[[Any], bool] = _is_text) -> list[str]:
+def _str_list(result: dict[str, Any], key: str, accept: Callable[[Any], bool] = is_text) -> list[str]:
     value = result.get(key)
     if value is None:
         return []
@@ -221,7 +210,7 @@ def _explanations(result: dict[str, Any]) -> dict[str, str]:
     value = result.get("rule_explanations")
     if value is None:
         return {}
-    if not isinstance(value, dict) or not all(_is_identifier(k) and _is_text(v) for k, v in value.items()):
+    if not isinstance(value, dict) or not all(_is_identifier(k) and is_text(v) for k, v in value.items()):
         raise OpaResponseError(
             "OPA result 'rule_explanations' must map rule ids to their sentences", detail=_brief(result)
         )
