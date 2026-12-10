@@ -654,3 +654,46 @@ def test_a_one_shot_iterator_filter_is_read_once_for_every_rule(_varied):
     assert _ids(result) == ["FX-CRIT-BLOCK", "FX-LOW-ALLOW"]
     result = catalog.list_rules(source=_VARIED, category=iter(["data_leakage"]))
     assert _ids(result) == ["FX-CRIT-BLOCK", "FX-LOW-ALLOW"]
+
+
+# --- an unhashable catalogue value is unranked and matches no filter (review round 12, finding 4)
+
+
+def test_an_unhashable_catalogue_value_is_unranked_and_matches_no_filter(tmp_path):
+    """list_rules raised TypeError on a list or a dict where the catalogue holds a string: a set
+    filter looked it up, and the sort ranked it. It matches no filter and sorts last."""
+
+    def entry(rid, risk, enforcement, event_type, categories=("t",)):
+        decision = {"risk_level": risk, "enforcement_type": enforcement}
+        return {
+            "rule_id": rid,
+            "rule_categories": list(categories),
+            "rule_decision": decision,
+            "event_type": event_type,
+        }
+
+    rules = [
+        entry(["L"], ["high"], {"x": 1}, ["tool_call"], categories=(["t"], "u")),
+        entry("LOW", "low", "allow", "tool_call"),
+        entry("CRIT", "critical", "block", "tool_call"),
+        entry({"D": 1}, {"r": 1}, ["block"], {"e": 1}),
+    ]
+    path = tmp_path / "rules_source.json"
+    path.write_text(json.dumps({"policy_id": "p", "version": "1", "rules": rules}))
+
+    def ids(**kw):
+        return [r["rule_id"] for r in catalog.list_rules(source=path, **kw)]
+
+    assert ids(risk_level=["high", "low", "critical"]) == ["LOW", "CRIT"]
+    assert ids(enforcement=["block", "allow"]) == ["LOW", "CRIT"]
+    assert ids(event_type=["tool_call"]) == ["LOW", "CRIT"]
+    assert ids(category=["t"]) == ["LOW", "CRIT", {"D": 1}]
+    assert ids(category=["u"]) == [["L"]]
+    assert ids(risk_level="high") == []
+    for descending in (False, True):
+        assert ids(sort_by="risk_level", descending=descending)[2:] == [["L"], {"D": 1}]
+        assert ids(sort_by="enforcement", descending=descending)[2:] == [["L"], {"D": 1}]
+        assert ids(sort_by="rule_id", descending=descending)[2:] == [["L"], {"D": 1}]
+        assert ids(sort_by="event_type", descending=descending) == ["LOW", "CRIT", ["L"], {"D": 1}]
+    assert ids(sort_by="risk_level") == ["CRIT", "LOW", ["L"], {"D": 1}]
+    assert ids(sort_by="rule_id", descending=True) == ["LOW", "CRIT", ["L"], {"D": 1}]

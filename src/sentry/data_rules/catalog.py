@@ -153,22 +153,45 @@ def _accepts(value: Any, criterion: str | frozenset[str] | None) -> bool:
     *value* is among its members, so an empty collection accepts nothing (a caller
     narrowing to zero accepted values gets no rules, not all). Matching is exact and
     case-sensitive: the values are opaque strings.
+
+    A value that is not hashable (a list or a dict in the catalogue) matches no criterion
+    but ``None``: it is never a member of the set, and never a ``TypeError``.
     """
     if criterion is None:
         return True
     if isinstance(criterion, str):
         return value == criterion
-    return value in criterion
+    return _hashable(value) and value in criterion
+
+
+def _hashable(value: Any) -> bool:
+    """Whether *value* can be hashed, so looked up in a set or a rank map."""
+    try:
+        hash(value)
+    except TypeError:
+        return False
+    return True
 
 
 def _sort_key(field: str) -> Callable[[dict[str, Any]], Any]:
     """The ordering key for one sortable field: its severity rank for the ranked fields,
     the value itself otherwise; ``None`` for a missing or unranked value, which
-    :func:`list_rules` keeps after every present one."""
+    :func:`list_rules` keeps after every present one. A value that is not hashable (a
+    list or a dict in the catalogue) is unranked, never a ``TypeError``."""
     if field in _RANKED_FIELDS:
         ranks = rank_map(_RANKED_FIELDS[field])  # the order's ranks, built once
-        return lambda rule: ranks.get(rule.get(field))
-    return lambda rule: rule.get(field)
+
+        def ranked(rule: dict[str, Any]) -> Any:
+            value = rule.get(field)
+            return ranks.get(value) if _hashable(value) else None
+
+        return ranked
+
+    def plain(rule: dict[str, Any]) -> Any:
+        value = rule.get(field)
+        return value if _hashable(value) else None
+
+    return plain
 
 
 def list_rules(
@@ -189,7 +212,8 @@ def list_rules(
     :data:`SORT_KEYS` (an unknown key raises ``ValueError``); ``risk_level`` and
     ``enforcement`` sort most severe first, the rest lexicographically;
     ``descending`` reverses the present values. A missing or unranked value sorts
-    after every present one in both directions. The sort is stable.
+    after every present one in both directions; so does a value that is not hashable,
+    which matches no filter either. The sort is stable.
     """
     if sort_by is not None and sort_by not in SORT_KEYS:
         raise ValueError(f"sort_by must be one of {sorted(SORT_KEYS)}, got {sort_by!r}")
