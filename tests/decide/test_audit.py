@@ -732,3 +732,20 @@ def test_the_request_spans_prefix_is_cut_at_a_pair_boundary(monkeypatch):
         assert whole.startswith(utf8(encoded[0])), [hex(ord(c)) for c in text]
         value = _request_attributes(span)["input.value"]
         assert value == whole[:limit].decode("utf-8", errors="ignore") + ("…[truncated]" if len(whole) > limit else "")
+
+
+# --- review round 13, finding 7: one neutral reason for any surrogate code unit -----------------
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [f"lone {chr(0xD800)} high", f"lone {chr(0xDFFF)} low", f"a pair {chr(0xD83D)}{chr(0xDE00)} as two code units"],
+    ids=["lone-high", "lone-low", "pair"],
+)
+def test_a_lone_surrogate_and_a_pair_as_two_code_units_get_one_accurate_reason(arguments):
+    """The reason said "(a lone surrogate)" for a valid pair given as two code units too."""
+    from sentry.decide import _NOT_WELL_FORMED
+
+    decision = _decide(FakeOpa(), arguments={"body": arguments})
+    assert decision.outcome == UNDECIDED
+    assert decision.reason == _NOT_WELL_FORMED == "the arguments are not well-formed Unicode (surrogate code units)"

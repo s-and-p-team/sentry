@@ -104,6 +104,11 @@ MAX_CLASSIFIABLE_TEXT = 1 << 20
 #: classify with no classifier passes :class:`~sentry.classification.NullDetector` itself.
 NO_CLASSIFIER = "no classifier configured"
 
+#: Why :func:`decide` is :data:`UNDECIDED` for arguments that hold a surrogate code point:
+#: a lone one, or a valid pair given as two code units; both are refused, so the reason
+#: names neither.
+_NOT_WELL_FORMED = "the arguments are not well-formed Unicode (surrogate code units)"
+
 #: The *policy* parameter's default: not given. :func:`decide` and :func:`decide_classified`
 #: no longer read a policy (the fired rules' sentences are OPA's answer's alone); one given,
 #: ``None`` included, is warned of (:data:`POLICY_DEPRECATED`).
@@ -583,9 +588,9 @@ def decide(
         if not is_text(text, nul=True):
             # Refused as before, and now recorded: the span carries the text with U+FFFD
             # in place of each lone surrogate, as the payload hash read it.
-            log.warning("decide: the arguments are not well-formed Unicode")
+            log.warning("decide: %s", _NOT_WELL_FORMED)
             return _with_audit(
-                _undecided(interaction_id, "the arguments are not well-formed Unicode (a lone surrogate)"),
+                _undecided(interaction_id, _NOT_WELL_FORMED),
                 audit,
                 people=everyone,
                 **call,
