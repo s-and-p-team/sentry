@@ -24,8 +24,9 @@ A value in neither is unknown: a reader that must decide treats it as restrictiv
 permissive. Combining (the Rego and its oracle) and the comparisons of
 :mod:`sentry.data_rules.opa_input` (``severity_max``, ``stricter``, ``strictest``) rank it
 :data:`UNKNOWN_ENFORCEMENT_RANK`, after every restrictive type and before every permissive
-one, so a permissive decision never beats it; ``severity_max`` ranks an unknown risk level
-as severe as ``critical``. The rank after ``allow``, ``len(order)``, is only for sorting
+one, so a permissive decision never beats it (:func:`enforcement_rank`, the one statement
+of the rule); ``severity_max`` ranks an unknown risk level as severe as ``critical``
+(:func:`risk_level_rank`). The rank after ``allow``, ``len(order)``, is only for sorting
 (the catalogue's ``list_rules``).
 """
 
@@ -68,6 +69,29 @@ ENFORCEMENT_RANK: dict[str, int] = {value: rank for rank, value in enumerate(ENF
 #: one, so it beats ``notify`` to ``allow`` and loses to ``block`` to ``escalate``.
 UNKNOWN_ENFORCEMENT_RANK: float = len(RESTRICTIVE_ENFORCEMENT) - 0.5
 
+#: The rank a decision gives a risk level outside :data:`RISK_LEVEL_ORDER`: as severe as
+#: ``critical`` (0), after it only so a known critical is kept on the tie.
+UNKNOWN_RISK_LEVEL_RANK: float = 0.5
+
+
+def enforcement_rank(value: object) -> float:
+    """*value*'s rank on :data:`ENFORCEMENT_ORDER` (lower is stricter), failing closed: an
+    enforcement type the order does not rank (unknown, ``""``, ``None``, missing, not a
+    string) is restrictive, :data:`UNKNOWN_ENFORCEMENT_RANK`: stricter than every
+    permissive type, less strict than every restrictive one. The one statement of that
+    rule, read by combining's oracle and :mod:`sentry.data_rules.opa_input`."""
+    rank = ENFORCEMENT_RANK.get(value) if isinstance(value, str) else None
+    return UNKNOWN_ENFORCEMENT_RANK if rank is None else rank
+
+
+def risk_level_rank(value: object) -> float:
+    """*value*'s rank on :data:`RISK_LEVEL_ORDER` (lower is more severe), failing closed: a
+    risk level the order does not rank (or not a string) is as severe as ``critical``,
+    :data:`UNKNOWN_RISK_LEVEL_RANK`."""
+    rank = RISK_LEVEL_RANK.get(value) if isinstance(value, str) else None
+    return UNKNOWN_RISK_LEVEL_RANK if rank is None else rank
+
+
 _RANKS: dict[tuple[str, ...], dict[str, int]] = {
     RISK_LEVEL_ORDER: RISK_LEVEL_RANK,
     ENFORCEMENT_ORDER: ENFORCEMENT_RANK,
@@ -90,5 +114,8 @@ __all__ = [
     "RISK_LEVEL_ORDER",
     "RISK_LEVEL_RANK",
     "UNKNOWN_ENFORCEMENT_RANK",
+    "UNKNOWN_RISK_LEVEL_RANK",
+    "enforcement_rank",
     "rank_map",
+    "risk_level_rank",
 ]

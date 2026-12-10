@@ -36,7 +36,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from sentry.severity import ENFORCEMENT_ORDER, RISK_LEVEL_ORDER, UNKNOWN_ENFORCEMENT_RANK, rank_map
+from sentry.severity import RISK_LEVEL_ORDER, enforcement_rank, rank_map
 
 __all__ = ["combine"]
 
@@ -102,17 +102,6 @@ def _rank(order: tuple[str, ...], value: Any) -> int:
     return rank_map(order).get(value, len(order))
 
 
-def _enforcement_rank(value: Any) -> float:
-    """*value*'s rank on :data:`ENFORCEMENT_ORDER`; an unknown, empty or missing type is
-    restrictive, :data:`~sentry.severity.UNKNOWN_ENFORCEMENT_RANK` (before every permissive
-    type), never after ``allow``."""
-    return (
-        rank_map(ENFORCEMENT_ORDER).get(value, UNKNOWN_ENFORCEMENT_RANK)
-        if isinstance(value, str)
-        else UNKNOWN_ENFORCEMENT_RANK
-    )
-
-
 def _most_restrictive(
     firing_decisions: list[dict[str, Any]],
 ) -> tuple[dict[str, Any], dict[str, Any], str]:
@@ -125,7 +114,7 @@ def _most_restrictive(
     order (including ``None``) ranks least severe, via :func:`_rank`'s
     ``len(order)`` fallback; an enforcement type absent from its order
     (including ``""``, ``None`` and missing) is restrictive, ranking just
-    before the permissive ones (:func:`_enforcement_rank`). Ties break on rule id, lowest first, for a
+    before the permissive ones (:func:`~sentry.severity.enforcement_rank`). Ties break on rule id, lowest first, for a
     deterministic pick rather than an arbitrary one — matching the Rego
     compiler's ``sort([[rank, id], ...])[0]`` construct
     (:mod:`sentry.data_rules.rego`).
@@ -142,7 +131,7 @@ def _most_restrictive(
     )
     ranked_by_enforcement = sorted(
         firing_decisions,
-        key=lambda item: (_enforcement_rank(item[1].get("enforcement_type")), item[0]),
+        key=lambda item: (enforcement_rank(item[1].get("enforcement_type")), item[0]),
     )
     risk_winner_id, risk_winner = ranked_by_risk[0]
     enf_winner_id, enf_winner = ranked_by_enforcement[0]

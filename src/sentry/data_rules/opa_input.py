@@ -24,7 +24,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Final
 
@@ -33,10 +33,11 @@ from sentry.data_rules import destinations, labels
 from sentry.people import People, persons, principal
 from sentry.severity import (
     ENFORCEMENT_ORDER,
-    ENFORCEMENT_RANK,
     RISK_LEVEL_ORDER,
-    UNKNOWN_ENFORCEMENT_RANK,
+    UNKNOWN_RISK_LEVEL_RANK,  # noqa: F401 - still importable here, where it was defined
+    enforcement_rank,
     rank_map,
+    risk_level_rank,
 )
 
 __all__ = [
@@ -122,57 +123,41 @@ class PolicyDecision:
     policy_version: str | None
 
 
-#: The rank :func:`severity_max` gives a risk level :data:`RISK_LEVEL_ORDER` does not rank:
-#: as severe as ``critical`` (0), after it only so a known critical is kept on the tie.
-UNKNOWN_RISK_LEVEL_RANK: Final[float] = 0.5
-
-
-def _unknown_rank(order: tuple[str, ...]) -> float:
-    """The rank :func:`severity_max` gives a value *order* does not rank, failing closed. The
-    order is compared by value, so a list or another tuple of the same values is the same
-    order: on :data:`ENFORCEMENT_ORDER`, restrictive (:data:`UNKNOWN_ENFORCEMENT_RANK`); on
-    :data:`RISK_LEVEL_ORDER`, as severe as ``critical`` (:data:`UNKNOWN_RISK_LEVEL_RANK`); on
-    an order of the caller's own, after every ranked value (no meaning to fail closed to)."""
+def _severity_rank(order: tuple[str, ...]) -> Callable[[Any], float]:
+    """How :func:`severity_max` ranks a value on *order*, failing closed. The order is
+    compared by value, so a list or another tuple of the same values is the same order:
+    on :data:`ENFORCEMENT_ORDER`, :func:`sentry.severity.enforcement_rank` (an unknown type
+    is restrictive); on :data:`RISK_LEVEL_ORDER`, :func:`sentry.severity.risk_level_rank`
+    (an unknown level is as severe as ``critical``); on an order of the caller's own, an
+    unranked value after every ranked one (no meaning to fail closed to). ``None`` is no
+    value, after everything, on any order."""
     if order == ENFORCEMENT_ORDER:
-        return UNKNOWN_ENFORCEMENT_RANK
-    if order == RISK_LEVEL_ORDER:
-        return UNKNOWN_RISK_LEVEL_RANK
-    return len(order)
+        rank = enforcement_rank
+    elif order == RISK_LEVEL_ORDER:
+        rank = risk_level_rank
+    else:
+        ranks = rank_map(order)
 
+        def rank(value: Any) -> float:
+            return ranks.get(value, len(order)) if isinstance(value, str) else len(order)
 
-def _severity_rank(value: Any, order: tuple[str, ...], ranks: dict[str, int], unknown: float) -> float:
-    """*value*'s rank on *order* for :func:`severity_max`: ``None`` is no value, after
-    everything; a value *order* does not rank is *unknown* (:func:`_unknown_rank`)."""
-    if value is None:
-        return len(order) + 1
-    rank = ranks.get(value) if isinstance(value, str) else None
-    return unknown if rank is None else rank
+    return lambda value: len(order) + 1 if value is None else rank(value)
 
 
 def severity_max(a: Any, b: Any, *, order: Sequence[str]) -> Any:
     """The more severe of two values per *order* (most-severe-first), failing closed
-    (:func:`_unknown_rank`): an unknown enforcement type is restrictive, beating every
+    (:func:`_severity_rank`): an unknown enforcement type is restrictive, beating every
     permissive type; an unknown risk level beats every level but ``critical``; ``None``
     is no value and never wins. *order* is compared by value (a list of the same values is
     the same order). Never raises. When both rank the same, returns *a*."""
-    order = tuple(order)
-    ranks = rank_map(order)  # built once per order, never per call
-    unknown = _unknown_rank(order)
-    return a if _severity_rank(a, order, ranks, unknown) <= _severity_rank(b, order, ranks, unknown) else b
-
-
-def _enforcement_rank(enforcement_type: str | None) -> float:
-    """Lower is stricter. An enforcement type :data:`ENFORCEMENT_ORDER` does not rank, or
-    ``None`` (a decision with none), is restrictive: :data:`UNKNOWN_ENFORCEMENT_RANK`,
-    stricter than every permissive type and less strict than every restrictive one."""
-    rank = ENFORCEMENT_RANK.get(enforcement_type) if isinstance(enforcement_type, str) else None
-    return UNKNOWN_ENFORCEMENT_RANK if rank is None else rank
+    rank = _severity_rank(tuple(order))
+    return a if rank(a) <= rank(b) else b
 
 
 def stricter(a: str | None, b: str | None) -> bool:
     """Whether enforcement *a* is strictly stricter than *b* on :data:`ENFORCEMENT_ORDER`
-    (an unknown type or ``None`` is restrictive: :func:`_enforcement_rank`)."""
-    return _enforcement_rank(a) < _enforcement_rank(b)
+    (an unknown type or ``None`` is restrictive: :func:`~sentry.severity.enforcement_rank`)."""
+    return enforcement_rank(a) < enforcement_rank(b)
 
 
 def strictest(decisions: list[PolicyDecision]) -> tuple[PolicyDecision, int]:
@@ -184,10 +169,10 @@ def strictest(decisions: list[PolicyDecision]) -> tuple[PolicyDecision, int]:
     The strictest on :data:`ENFORCEMENT_ORDER` wins; among equally strict decisions
     the highest tier's, so the record carries the full evidence's decision and rules
     whenever no lower tier was stricter. An enforcement type the order does not rank,
-    or none, is restrictive (:func:`_enforcement_rank`): no tier's permissive decision
+    or none, is restrictive (:func:`~sentry.severity.enforcement_rank`): no tier's permissive decision
     (allow, warn, ...) replaces it, a tier's block, redact or escalate does. A block is
     decided at the first tier that blocks; any other decision at the highest tier asked."""
-    best = min(range(len(decisions)), key=lambda k: (_enforcement_rank(decisions[k].enforcement_type), -k))
+    best = min(range(len(decisions)), key=lambda k: (enforcement_rank(decisions[k].enforcement_type), -k))
     if decisions[best].enforcement_type == "block":
         return decisions[best], next(k for k, d in enumerate(decisions) if d.enforcement_type == "block")
     return decisions[best], len(decisions) - 1

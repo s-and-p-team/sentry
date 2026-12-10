@@ -68,11 +68,21 @@ def test_severity_max_and_the_oracle_rank_through_the_module_maps(monkeypatch):
         asked.append(order)
         return real(order)
 
+    ranked = []
+    real_rank = severity.enforcement_rank
+
+    def rank_spy(value):
+        ranked.append(value)
+        return real_rank(value)
+
     monkeypatch.setattr(opa_input, "rank_map", spy)
     monkeypatch.setattr(combining, "rank_map", spy)
+    monkeypatch.setattr(opa_input, "enforcement_rank", rank_spy)
+    monkeypatch.setattr(combining, "enforcement_rank", rank_spy)
     assert opa_input.severity_max("low", "high", order=severity.RISK_LEVEL_ORDER) == "high"
     assert opa_input.severity_max("novel", None, order=severity.RISK_LEVEL_ORDER) == "novel"
     assert opa_input.severity_max("b", "a", order=("a", "b")) == "a"
+    assert opa_input.severity_max("allow", "teleport", order=severity.ENFORCEMENT_ORDER) == "teleport"
     decided = combining.combine(
         [
             ("A", {"risk_level": "low", "enforcement_type": "warn"}),
@@ -81,4 +91,49 @@ def test_severity_max_and_the_oracle_rank_through_the_module_maps(monkeypatch):
         mode="most_restrictive",
     )
     assert decided["risk_level"] == "high" and decided["enforcement_type"] == "block"
-    assert severity.RISK_LEVEL_ORDER in asked and severity.ENFORCEMENT_ORDER in asked
+    assert opa_input.stricter("block", "warn")
+    # The built-in orders rank through severity's maps; the enforcement order, in
+    # severity_max, the oracle and stricter alike, through the one enforcement_rank.
+    assert ("a", "b") in asked and severity.RISK_LEVEL_ORDER in asked
+    assert {"allow", "teleport", "warn", "block"} <= set(ranked)
+
+
+_ODD_VALUES = ["", "teleport", "BLOCK", None, 0, 1.5, True, ("block",), ["block"]]
+
+
+def test_one_enforcement_rank_ranks_as_the_three_it_replaces():
+    """Review round 6, finding 9: "an unknown enforcement type is restrictive" was written
+    three times (combining's, opa_input's _enforcement_rank and _severity_rank); now once,
+    severity.enforcement_rank, with the same results for every value."""
+    from sentry import severity
+    from sentry.data_rules import opa_input
+
+    unknown = severity.UNKNOWN_ENFORCEMENT_RANK
+    order = severity.ENFORCEMENT_ORDER
+    for value in [*order, *severity.RISK_LEVEL_ORDER, *_ODD_VALUES]:
+        old = severity.ENFORCEMENT_RANK.get(value, unknown) if isinstance(value, str) else unknown
+        assert severity.enforcement_rank(value) == old, value
+
+    def old_severity_rank(value, order, unknown):
+        # opa_input._severity_rank before the refactor, on a built-in order.
+        if value is None:
+            return len(order) + 1
+        rank = severity.rank_map(order).get(value) if isinstance(value, str) else None
+        return unknown if rank is None else rank
+
+    for order, unknown_rank in ((order, unknown), (severity.RISK_LEVEL_ORDER, 0.5)):
+        values = [*order, *_ODD_VALUES]
+        for a in values:
+            for b in values:
+                ranked_a = old_severity_rank(a, order, unknown_rank)
+                expected = a if ranked_a <= old_severity_rank(b, order, unknown_rank) else b
+                assert opa_input.severity_max(a, b, order=order) is expected, (order[0], a, b)
+
+
+def test_risk_level_rank_is_as_severe_as_critical_for_an_unknown_level():
+    from sentry import severity
+
+    for value in severity.RISK_LEVEL_ORDER:
+        assert severity.risk_level_rank(value) == severity.RISK_LEVEL_RANK[value]
+    for value in _ODD_VALUES:
+        assert severity.risk_level_rank(value) == severity.UNKNOWN_RISK_LEVEL_RANK == 0.5
