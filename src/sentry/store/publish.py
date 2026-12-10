@@ -42,11 +42,14 @@ class PublishFailed(RuntimeError):
     """The compiled policy's PUT failed. :attr:`refused` is true when OPA refused it (a 4xx:
     it serves what it had); false when it is not known whether OPA took it (a timeout, a
     transport error, a 5xx), and a store puts the stored policy back
-    (:func:`sentry.store.interfaces.clear_refusal`)."""
+    (:func:`sentry.store.interfaces.clear_refusal`). Its message never quotes what OPA
+    answered; :attr:`detail` is the OPA client's (:attr:`sentry.data_rules.opa.OpaError.detail`:
+    OPA's compile error, say), for the caller to log where it chooses."""
 
-    def __init__(self, message: str, *, refused: bool = False) -> None:
+    def __init__(self, message: str, *, refused: bool = False, detail: str | None = None) -> None:
         super().__init__(message)
         self.refused = refused
+        self.detail = detail
 
 
 def publish(
@@ -67,7 +70,7 @@ def publish(
                 rego, policy_id=policy_id
             )
     except OpaError as exc:
-        raise PublishFailed(str(exc), refused=isinstance(exc, OpaPolicyRefused)) from exc
+        raise PublishFailed(str(exc), refused=isinstance(exc, OpaPolicyRefused), detail=exc.detail) from exc
 
 
 def write_and_publish(

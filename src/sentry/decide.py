@@ -59,7 +59,7 @@ from sentry import carries as _carries
 from sentry.audit import AuditSender, serialise_arguments, utf8
 from sentry.classification import Detector, Verdict, classify, detector_model_version, is_projectable
 from sentry.data_rules import destinations
-from sentry.data_rules.opa import OpaClient, OpaError
+from sentry.data_rules.opa import OpaClient
 from sentry.data_rules.opa_input import AnchorFacts, LegEvidence, build_opa_input
 from sentry.data_rules.policy_text import caller_verdict
 from sentry.data_rules.written import ComposedPolicy
@@ -343,9 +343,9 @@ def _decided(
         return _failed(interaction_id, "OPA's input could not be built", exc, labels)
     try:
         answer = opa.evaluate(interaction_id=interaction_id, opa_input=opa_input)
-    except OpaError as exc:
-        return _undecided(interaction_id, f"no decision from OPA ({type(exc).__name__}: {exc})", labels)
-    except Exception as exc:  # noqa: BLE001 - e.g. a value JSON cannot encode, or an invalid URL
+    except Exception as exc:  # noqa: BLE001 - OpaError; or e.g. a value JSON cannot encode, an invalid URL
+        # The exception's type only, never its message or OPA's answer (OpaError.detail),
+        # which may quote the call's data.
         return _failed(interaction_id, "no decision from OPA", exc, labels)
     try:
         return _answered(answer, policy=policy, labels=labels, interaction_id=interaction_id)

@@ -785,3 +785,28 @@ def test_the_model_detectors_generation_is_dgs():
 
     assert ModelDetector.model_version == MODEL_VERSION == 2
     assert detector_model_version(ModelDetector.__new__(ModelDetector)) == 2
+
+
+# --- a reason never quotes OPA's answer (review round 8, finding 4) --------------------------
+
+_ECHO = "jane.doe@example.com"  # what an OPA answer may echo from the call's input
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [{"status": 400}, {"status": 500}, {"result": {"risk_level": 7, "echo": _ECHO}}],
+    ids=["400", "500", "malformed"],
+)
+def test_no_decision_from_opa_states_the_errors_type_never_opas_answer(answer, caplog):
+    """The reason embedded str(OpaError), which quoted up to 300 characters of OPA's body or
+    decision: whatever the input echoed. It is the error's type and a fixed phrase, as
+    _failed's, and so is the log line."""
+    fake = FakeOpa(answer.get("result"))
+    fake.status = answer.get("status", 200)
+    if "status" in answer:
+        fake.result = {"echo": _ECHO}  # the error body OPA sends back
+    with caplog.at_level("DEBUG"):
+        decision = _decide(fake)
+    assert decision.outcome == UNDECIDED
+    assert decision.reason in ("no decision from OPA (OpaRequestError)", "no decision from OPA (OpaResponseError)")
+    assert not any(_ECHO in r.getMessage() for r in caplog.records)

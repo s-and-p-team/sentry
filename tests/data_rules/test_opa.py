@@ -239,6 +239,7 @@ def test_a_rejected_answer_is_quoted_briefly():
     with pytest.raises(OpaResponseError) as info:
         client.evaluate(interaction_id="ix1", opa_input=_opa_input())
     assert len(str(info.value)) < 1_000
+    assert len(info.value.detail) < 1_000  # what OPA answered, kept apart (review round 8), cut too
 
 
 def test_integral_confidence_is_accepted():
@@ -599,3 +600,44 @@ def test_create_opa_client_honors_decision_path_override():
 def test_create_opa_client_honors_timeout_override():
     client = create_opa_client(base_url="http://opa:8181", timeout_seconds=0.5)
     assert client._http_client.timeout == httpx.Timeout(0.5)
+
+
+# --- an error's message never quotes OPA's answer (review round 8, finding 4) ----------------
+
+_ECHO = "jane.doe@example.com"
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "error"),
+    [
+        (400, f"bad input {_ECHO}", OpaRequestError),
+        (200, json.dumps({"result": {"risk_level": 7, "echo": _ECHO}}), OpaResponseError),
+        (200, json.dumps({"echo": _ECHO}), OpaResponseError),
+        (200, json.dumps({"result": {"risk_level": "high", "confidence": 9, "echo": _ECHO}}), OpaResponseError),
+    ],
+    ids=["status", "risk_level", "no-result", "confidence"],
+)
+def test_an_errors_message_never_quotes_opas_answer_its_detail_does(status, body, error):
+    """The messages quoted up to 300 characters of OPA's body or decision, which may echo the
+    call's input, and a message reaches a decision's reason and the caller's logs. The answer
+    is the error's detail, for a caller that chooses where to log it."""
+    client = _client(lambda request: httpx.Response(status, text=body), max_retries=0)
+    with pytest.raises(error) as raised:
+        client.evaluate(interaction_id="ix1", opa_input=_opa_input())
+    assert _ECHO not in str(raised.value)
+    assert _ECHO in raised.value.detail
+
+
+def test_a_retried_failures_detail_is_kept_out_of_its_message():
+    client = _client(lambda request: httpx.Response(503, text=f"busy {_ECHO}"), max_retries=1)
+    with pytest.raises(OpaRequestError, match="after 2 attempt") as raised:
+        client.evaluate(interaction_id="ix1", opa_input=_opa_input())
+    assert _ECHO not in str(raised.value) and _ECHO in raised.value.detail
+
+
+@pytest.mark.parametrize("status", [400, 500])
+def test_a_policy_puts_failure_never_quotes_opas_answer(status):
+    client = _client(lambda request: httpx.Response(status, text=f"rego_parse_error near {_ECHO}"))
+    with pytest.raises(OpaRequestError) as raised:
+        client.put_policy("package x")
+    assert _ECHO not in str(raised.value) and _ECHO in raised.value.detail

@@ -625,7 +625,11 @@ DAM's 6 s gate wait; `create_opa_client(deadline_seconds=...)`): each attempt's 
 capped to the time left, and a retry that would start past the deadline is not made, so
 the last failure is raised (`decide()`: undecided). Any other status (a 400) raises
 `OpaRequestError` at once, and an answer it cannot parse raises `OpaResponseError`, both
-without a retry. Every failure is an `OpaError`. Build an
+without a retry. Every failure is an `OpaError`. Its message never quotes what OPA
+answered (a body or a decision may echo the call's input): that is `OpaError.detail`, cut
+to 300 characters, for the caller to log where the call's data may go (and
+`PublishFailed.detail`, for a policy PUT). `decide()`'s reason names the error's type only.
+Build an
 `OpaClient(http_client=..., decision_path=..., max_retries=...)` directly to bring your own
 `httpx.Client`.
 

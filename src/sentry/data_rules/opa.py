@@ -72,7 +72,17 @@ DEFAULT_MAX_WAIT_SECONDS: float = 1
 
 
 class OpaError(Exception):
-    """Base class for every error this client raises."""
+    """Base class for every error this client raises.
+
+    Its message (``str(exc)``) never quotes what OPA answered: a response body, or a
+    decision, may echo the call's input, and the message reaches a decision's reason, a
+    :class:`~sentry.store.PublishFailed` and the caller's logs. What OPA answered, cut to
+    300 characters, is :attr:`detail` (``None`` when there is none), for a caller to log
+    where the call's data may go (at debug, say)."""
+
+    def __init__(self, message: str, *, detail: str | None = None) -> None:
+        super().__init__(message)
+        self.detail = detail
 
 
 class OpaTimeoutError(OpaError):
@@ -116,12 +126,21 @@ class OpaDecision:
     rule_explanations: dict[str, str] = dataclasses.field(default_factory=dict)
 
 
-_SHOWN = 300  # characters of a rejected answer quoted in the error (logged every wake)
+_SHOWN = 300  # characters of what OPA answered kept as an error's detail, never in its message
 
 
 def _brief(value: Any) -> str:
     text = repr(value)
     return text if len(text) <= _SHOWN else f"{text[:_SHOWN]}… ({len(text)} chars)"
+
+
+def _detail(exc: BaseException | None) -> str | None:
+    """What *exc* says, as an :class:`OpaError`'s :attr:`~OpaError.detail`: its own detail
+    for an OpaError, else its message cut as :func:`_brief` cuts (an httpx error's message
+    may quote the bytes OPA sent)."""
+    if exc is None:
+        return None
+    return exc.detail if isinstance(exc, OpaError) else _brief(str(exc))
 
 
 def _is_text(value: Any) -> bool:
@@ -150,7 +169,7 @@ def _is_identifier(value: Any) -> bool:
 def _optional_str(result: dict[str, Any], key: str, accept: Callable[[Any], bool] = _is_text) -> str | None:
     value = result.get(key)
     if value is not None and not accept(value):
-        raise OpaResponseError(f"OPA result {key!r} must be a string: {_brief(result)}")
+        raise OpaResponseError(f"OPA result {key!r} must be a string", detail=_brief(result))
     return value
 
 
@@ -159,7 +178,7 @@ def _str_list(result: dict[str, Any], key: str, accept: Callable[[Any], bool] = 
     if value is None:
         return []
     if not isinstance(value, list) or not all(accept(v) for v in value):
-        raise OpaResponseError(f"OPA result {key!r} must be a list of strings: {_brief(result)}")
+        raise OpaResponseError(f"OPA result {key!r} must be a list of strings", detail=_brief(result))
     return list(value)
 
 
@@ -168,7 +187,9 @@ def _explanations(result: dict[str, Any]) -> dict[str, str]:
     if value is None:
         return {}
     if not isinstance(value, dict) or not all(_is_identifier(k) and _is_text(v) for k, v in value.items()):
-        raise OpaResponseError(f"OPA result 'rule_explanations' must map rule ids to their sentences: {_brief(result)}")
+        raise OpaResponseError(
+            "OPA result 'rule_explanations' must map rule ids to their sentences", detail=_brief(result)
+        )
     return dict(value)
 
 
@@ -177,7 +198,7 @@ def _confidence(result: dict[str, Any]) -> float | None:
     if value is None:
         return None
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 1:
-        raise OpaResponseError(f"OPA result 'confidence' must be a number in [0, 1]: {_brief(result)}")
+        raise OpaResponseError("OPA result 'confidence' must be a number in [0, 1]", detail=_brief(result))
     return float(value)
 
 
@@ -198,14 +219,14 @@ def _parse_decision(body: Any) -> OpaDecision:
     integer: JSON has one number type."""
     result = body.get("result") if isinstance(body, dict) else None
     if not isinstance(result, dict):
-        raise OpaResponseError(f"OPA response missing 'result' object: {_brief(body)}")
+        raise OpaResponseError("OPA response missing 'result' object", detail=_brief(body))
     risk_level = result.get("risk_level")
     if risk_level is None:
-        raise OpaResponseError(f"OPA result missing required 'risk_level': {_brief(result)}")
+        raise OpaResponseError("OPA result missing required 'risk_level'", detail=_brief(result))
     if not _is_identifier(risk_level):
         raise OpaResponseError(
-            f"OPA result 'risk_level' must be a non-empty string of at most "
-            f"{_MAX_IDENTIFIER} characters: {_brief(result)}"
+            f"OPA result 'risk_level' must be a non-empty string of at most {_MAX_IDENTIFIER} characters",
+            detail=_brief(result),
         )
     return OpaDecision(
         risk_level=risk_level,
@@ -349,12 +370,14 @@ class OpaClient:
                 continue
             except httpx.HTTPError as exc:
                 if not (isinstance(exc, httpx.TransportError) or is_transient(exc)):
-                    raise OpaRequestError(f"OPA request failed: {exc}") from exc
+                    raise OpaRequestError(
+                        f"OPA request failed ({type(exc).__name__})", detail=_brief(str(exc))
+                    ) from exc
                 last_request_error = last_failure = exc
                 continue
 
             if response.status_code // 100 != 2:
-                error = OpaRequestError(f"OPA returned status {response.status_code}: {_brief(response.text)}")
+                error = OpaRequestError(f"OPA returned status {response.status_code}", detail=_brief(response.text))
                 status = httpx.HTTPStatusError(str(error), request=response.request, response=response)
                 if not is_transient(status):
                     raise error
@@ -369,7 +392,9 @@ class OpaClient:
 
         if last_timeout is not None:
             raise OpaTimeoutError(f"OPA did not respond after {tries} attempt(s){at_deadline}") from last_timeout
-        raise OpaRequestError(f"OPA request failed after {tries} attempt(s){at_deadline}") from last_request_error
+        raise OpaRequestError(
+            f"OPA request failed after {tries} attempt(s){at_deadline}", detail=_detail(last_request_error)
+        ) from last_request_error
 
     def put_policy(self, rego: str, *, policy_id: str = DEFAULT_POLICY_ID) -> None:
         """PUT *rego* as the policy *policy_id* (OPA's policy API), once, with no retry:
@@ -383,13 +408,15 @@ class OpaClient:
                 f"/v1/policies/{policy_id}", content=rego.encode(), headers={"Content-Type": "text/plain"}
             )
         except httpx.TimeoutException as exc:
-            raise OpaTimeoutError(f"OPA did not respond to the policy PUT: {exc}") from exc
+            raise OpaTimeoutError(
+                f"OPA did not respond to the policy PUT ({type(exc).__name__})", detail=_brief(str(exc))
+            ) from exc
         except httpx.HTTPError as exc:
-            raise OpaRequestError(f"OPA could not be reached: {exc}") from exc
+            raise OpaRequestError(f"OPA could not be reached ({type(exc).__name__})", detail=_brief(str(exc))) from exc
         if response.status_code // 100 == 4:
-            raise OpaPolicyRefused(f"OPA refused the policy ({response.status_code}): {response.text[:500]}")
+            raise OpaPolicyRefused(f"OPA refused the policy ({response.status_code})", detail=_brief(response.text))
         if response.status_code != 200:
-            raise OpaRequestError(f"OPA did not take the policy ({response.status_code}): {response.text[:500]}")
+            raise OpaRequestError(f"OPA did not take the policy ({response.status_code})", detail=_brief(response.text))
 
 
 def create_opa_client(

@@ -453,3 +453,11 @@ def test_the_memory_store_keeps_nothing_it_cannot_copy_and_publishes_nothing(mon
     monkeypatch.undo()
     assert seen == []
     assert store.stored(ORGANISATION).policy["version"] == "v1"
+
+
+def test_a_publish_failure_never_quotes_opas_answer_its_detail_does(rule_store):
+    """Review round 8, finding 4: PublishFailed carried str(OpaError), OPA's body in it."""
+    with pytest.raises(PublishFailed) as failed:
+        write_and_publish(rule_store, write(rule()), scope_kind=ORGANISATION, opa=_mock_opa(400, []))
+    assert "rego_parse_error" not in str(failed.value)
+    assert "rego_parse_error" in failed.value.detail
