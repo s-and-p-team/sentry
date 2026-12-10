@@ -355,12 +355,22 @@ def _decided(
 
 def _sentences(answer: Any, policy: ComposedPolicy) -> tuple[str, ...]:
     """The sentences of *answer*'s fired rules, in their order, each once: OPA's own
-    (``rule_explanations``), from the policy it serves; for a fired rule it gives none, the
-    one *policy* holds (:meth:`ComposedPolicy.sentences`: none for a shipped rule). Read from
-    *policy* alone, they were stale once another replica's write renumbered the rule ids."""
+    (``rule_explanations``), from the policy it serves. For a fired rule it gives none, the
+    one *policy* holds (:meth:`ComposedPolicy.sentences`: none for a shipped rule), but only
+    when OPA serves *policy* itself (``answer.policy_version`` is *policy*'s composed
+    version); otherwise that rule has no sentence. Read from another policy, they were stale
+    once another replica's write renumbered the rule ids. A block with no sentence is the
+    caller's to word, as a shipped rule's is."""
     said = answer.rule_explanations
-    found = (said[k] if k in said else next(iter(policy.sentences([k])), None) for k in answer.triggered_rules)
-    return tuple(dict.fromkeys(text for text in found if text))
+
+    def sentence(key: str) -> str | None:
+        if key in said:
+            return said[key]
+        if answer.policy_version is None or answer.policy_version != policy.policy.get("version"):
+            return None
+        return next(iter(policy.sentences([key])), None)
+
+    return tuple(dict.fromkeys(text for text in map(sentence, answer.triggered_rules) if text))
 
 
 def _answered(answer: Any, *, policy: ComposedPolicy, labels: tuple[str, ...], interaction_id: str) -> Decision:

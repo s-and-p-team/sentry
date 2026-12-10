@@ -733,7 +733,9 @@ It runs five steps:
 4. map the fired rules to their sentences from OPA's answer (`rule_explanations`, from the
    policy OPA serves, so another replica's write never makes them stale); a fired rule the
    answer states none for (a policy compiled before it did) is looked up in *policy*
-   (`ComposedPolicy.sentences`);
+   (`ComposedPolicy.sentences`) only when the answer's `policy_version` is *policy*'s
+   composed version; from any other policy it has no sentence, and a block with none is
+   the caller's to word, as a shipped rule's is;
 5. apply the caller's rule (`caller_verdict`).
 
 The `Decision`:

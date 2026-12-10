@@ -70,6 +70,8 @@ def _policy() -> written.ComposedPolicy:
 
 
 POLICY = _policy()
+# The version OPA states when it serves POLICY itself (the compiled policy_version).
+VERSION = POLICY.policy["version"]
 
 
 def _decide(fake: FakeOpa, arguments=EMAIL, **overrides) -> Decision:
@@ -301,7 +303,14 @@ def test_an_interaction_id_is_generated_unless_given():
 
 
 def test_a_block_quotes_the_sentences_and_says_what_the_data_carries():
-    fake = FakeOpa({"risk_level": "high", "enforcement_type": "block", "triggered_rules": ["org/R1", "DG-001"]})
+    fake = FakeOpa(
+        {
+            "risk_level": "high",
+            "enforcement_type": "block",
+            "triggered_rules": ["org/R1", "DG-001"],
+            "policy_version": VERSION,
+        }
+    )
     decision = _decide(fake)
     assert decision == Decision(
         outcome=BLOCK,
@@ -327,7 +336,14 @@ def test_a_block_quotes_the_sentences_and_says_what_the_data_carries():
     ],
 )
 def test_an_outcome_this_version_does_not_carry_out_is_refused_with_a_note(outcome, note):
-    fake = FakeOpa({"risk_level": "medium", "enforcement_type": outcome, "triggered_rules": ["agent/qa-signoff/R1"]})
+    fake = FakeOpa(
+        {
+            "risk_level": "medium",
+            "enforcement_type": outcome,
+            "triggered_rules": ["agent/qa-signoff/R1"],
+            "policy_version": VERSION,
+        }
+    )
     decision = _decide(fake)
     assert decision.outcome == BLOCK
     assert decision.verdict == {"verdict": "block", "note": note, "quotes": [AGENT_SENTENCE]}
@@ -336,7 +352,14 @@ def test_an_outcome_this_version_does_not_carry_out_is_refused_with_a_note(outco
 
 @pytest.mark.parametrize("outcome", ["quarantine", "anonymize", "encrypt"])
 def test_another_restrictive_outcome_is_refused_with_a_note(outcome):
-    fake = FakeOpa({"risk_level": "high", "enforcement_type": outcome, "triggered_rules": ["agent/qa-signoff/R1"]})
+    fake = FakeOpa(
+        {
+            "risk_level": "high",
+            "enforcement_type": outcome,
+            "triggered_rules": ["agent/qa-signoff/R1"],
+            "policy_version": VERSION,
+        }
+    )
     decision = _decide(fake)
     assert decision.outcome == BLOCK and not decision.allowed
     assert decision.verdict == {"verdict": "block", "note": f"the policy asks to {outcome}", "quotes": [AGENT_SENTENCE]}
@@ -378,12 +401,39 @@ def test_the_sentences_are_opas_not_a_stale_local_policy():
             "enforcement_type": "block",
             "triggered_rules": ["DG-001", "agent/qa-signoff/R1", "org/R1"],
             "rule_explanations": {"org/R1": theirs},
+            "policy_version": VERSION,
         }
     )
     decision = _decide(fake)
-    # org/R1 is OPA's; agent/qa-signoff/R1 (none in the answer: an older policy) is the local one.
+    # org/R1 is OPA's; agent/qa-signoff/R1 (none in the answer: an older compiler) is the
+    # local one, read because OPA serves this very policy.
     assert decision.sentences == (AGENT_SENTENCE, theirs)
     assert decision.verdict["verdict"] == "block" and sorted(decision.verdict["quotes"]) == sorted(decision.sentences)
+
+
+@pytest.mark.parametrize("version", [None, "Security policy@v0", VERSION + "x"])
+def test_a_fired_rule_opa_gives_no_sentence_for_has_none_from_another_policy(version):
+    """Review round 8, finding 2: for a fired rule OPA's answer gave no sentence for, the
+    local ComposedPolicy's was read whatever policy OPA served, bringing the stale sentence
+    back. It is read only when OPA's policy_version is the local policy's; otherwise that
+    rule has no sentence, and a block with none is the caller's to word, as a shipped one's."""
+    theirs = "Another replica's org/R1: never post a phone number."
+    answer = {
+        "risk_level": "high",
+        "enforcement_type": "block",
+        "triggered_rules": ["agent/qa-signoff/R1", "org/R1"],
+        "rule_explanations": {"org/R1": theirs},
+    }
+    if version is not None:
+        answer["policy_version"] = version
+    decision = _decide(FakeOpa(answer))
+    assert decision.sentences == (theirs,)
+    assert decision.outcome == BLOCK and decision.verdict == {"verdict": "block", "quotes": [theirs]}
+
+    answer = {**answer, "triggered_rules": ["agent/qa-signoff/R1"], "rule_explanations": {}}
+    decision = _decide(FakeOpa(answer))
+    assert decision.outcome == BLOCK and decision.sentences == ()
+    assert decision.verdict == {"verdict": "block", "quotes": []}
 
 
 def test_a_block_by_a_rule_no_sentence_states_has_no_sentence():
@@ -582,10 +632,14 @@ def test_a_programming_error_building_the_input_is_undecided_and_logged_with_its
 
 def test_sentences_that_cannot_be_mapped_are_undecided():
     class Broken:
+        policy = {"version": VERSION}
+
         def sentences(self, triggered_rules):
             raise KeyError("org/R1")
 
-    fake = FakeOpa({"risk_level": "high", "enforcement_type": "allow", "triggered_rules": ["org/R1"]})
+    fake = FakeOpa(
+        {"risk_level": "high", "enforcement_type": "allow", "triggered_rules": ["org/R1"], "policy_version": VERSION}
+    )
     decision = _decide(fake, policy=Broken())
     assert decision.outcome == UNDECIDED
     assert decision.reason == "OPA's decision could not be mapped to its sentences (KeyError)"
