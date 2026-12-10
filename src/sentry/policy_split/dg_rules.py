@@ -11,7 +11,8 @@ subset of dg's fields a rule from text may use (lab-data-governance ``docs/polic
   a trust (``TRUSTED``, ``UNTRUSTED``);
 - ``event_type``, so that a sentence meaning a catalogue rule can write that rule whole;
 - ``processing_agents``: an agent's policy's own agent, from its scope, and no other;
-- ``unless``: the realm roles, or the agents, the rule does not apply to;
+- ``unless``: the realm roles, or the agents, the rule does not apply to (never, in an agent's policy,
+  its own agent: the rule would never fire);
 - ``rule_decision.enforcement_type``: what the policy asks for (``OUTCOMES``).
 
 Each value is checked against the enum of dg's schema it comes from (``DgVocabulary``), never
@@ -173,7 +174,8 @@ def errors_of(
 ) -> list[str]:
     """Why a written rule is not one dg takes, empty when it is: against dg's schema (``$defs/rule``),
     the contract's subset of its fields and outcomes, the values of dg's enums, the scope (an agent's
-    rule names that agent alone) and the agents and roles given (``unless`` names only those)."""
+    rule names that agent alone, and never exempts it in ``unless``) and the agents and roles given
+    (``unless`` names only those)."""
     errors: list[str] = []
     extra = sorted(set(rule) - RULE_FIELDS)
     if extra:
@@ -276,6 +278,12 @@ def errors_of(
             ):
                 if name in unless:
                     _in(unless[name], sorted(known), f"unless.{name}", errors, of=of)
+            exempt = unless.get("processing_agents")
+            if own_agents and isinstance(exempt, list) and set(exempt) & set(own_agents):
+                # An agent's rule is that agent's: exempting it, the rule would never fire.
+                errors.append(
+                    f"unless.processing_agents: an agent's policy's rule never exempts its own agent ({own_agents})"
+                )
 
     decision = rule.get("rule_decision")
     outcome = decision.get("enforcement_type") if isinstance(decision, dict) else None

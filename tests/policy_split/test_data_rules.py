@@ -570,3 +570,28 @@ def test_the_46_scenarios_placed_as_expected_report_no_sentence_as_not_split():
         with patch(_SEAM, return_value=_ideal_answer(s)):
             found = split(s["text"], operations, agents, roles, scope=s["scope"])
         assert not [u for u in found.unclear if u.reason.startswith("not split")], (s["id"], found.unclear)
+
+
+# --- an agent's rule never exempts its own agent (review of the aiac and dg PRs, B5) -----------
+
+BOT = "Phone numbers must be masked unless the bot sends them."
+
+
+def test_an_agents_rule_exempting_its_own_agent_is_refused_and_reported():
+    """The bot's own policy: a rule exempting the bot would never fire. Asked once more, still
+    exempting it, the sentence is reported in unclear."""
+    masked = DataRule(text=BOT, entity_types=["PHONE"], unless_agents=["support-bot"], outcome="mask")
+    with fake_llm(masked, retries=[DataRetry(data_rules=[masked])]) as seam:
+        found = split(BOT, {}, {"support-bot": "The support agent."}, ROLES, CATALOGUE, VOCABULARY,
+                      agent_scope("support-bot"))  # fmt: skip
+    assert found.data_rules == []
+    (reported,) = found.unclear
+    assert reported.text == BOT and reported.reason.startswith("not a rule dg takes: ")
+    assert "never exempts its own agent" in reported.reason
+    ((_, human),) = calls(seam, DataRetry)
+    assert "never exempts its own agent" in human.content
+
+
+def test_an_organisations_rule_may_still_exempt_an_agent():
+    rule = one(emails(unless_agents=["support-bot"]))
+    assert errors_of(rule, VOCABULARY, agents=AGENTS) == []
