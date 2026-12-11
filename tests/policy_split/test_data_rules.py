@@ -570,15 +570,17 @@ def test_a_rule_for_one_of_two_identical_sentences_places_one_of_them():
     [
         (f"{LEVELS}\nBe kind.\n{LEVELS}", [LEVELS]),  # the second, after another statement: placed by no rule
         (f"{LEVELS}\n## Vendors\n{LEVELS}", ["Vendors", LEVELS]),  # after a heading, too
-        (f"{LEVELS}\n{LEVELS}", []),  # #19: repeated straight after: what the rules say of the first, it says
-        (f"- {LEVELS}\n\n- {LEVELS} {LEVELS}", []),
+        (f"{LEVELS}\n{LEVELS}", [LEVELS]),  # on the next line: a list's indent may change its context
+        (f"- {LEVELS}\n\n- {LEVELS}", [LEVELS]),
+        (f"{LEVELS} {LEVELS}", []),  # #19: repeated on its line, straight after: what the rules say of the first
+        (f"Be kind. {LEVELS}  {LEVELS} {LEVELS}", []),
     ],
 )
 def test_several_rules_of_one_sentence_place_it_once_and_its_repetition(policy, reported):
     """The two rules of one sentence place one occurrence of it. #19: one repeated straight after
-    it, with nothing between them but a list marker or a blank, says what it says where it is: it
-    is placed with it. One after anything else may be read in another context (another heading, a
-    sentence naming a destination): it is still reported."""
+    it on the same line, with only spaces between them, says what it says where it is: it is placed
+    with it. One anywhere else may be read in another context (another heading, a list item under
+    another, a sentence naming a destination): it is still reported."""
     levels = [
         DataRule(text=LEVELS, classification_levels=[level], destination_categories=["external"], outcome="block")
         for level in ("CONFIDENTIAL", "RESTRICTED")
@@ -948,3 +950,22 @@ def test_closing_hashes_are_cut_only_at_the_statements_own_end(policy, statement
     with fake_llm(unclear=[Unclear(text="Overview.", reason="r"), Unclear(text="Rules.", reason="r")]):
         found = split(policy, *FACTS)
     assert [u.text for u in found.unclear if u.reason.startswith("not split")] == [statement]
+
+
+X_SECRETS = "Contractors must not push secrets."
+
+
+@pytest.mark.parametrize(
+    ("policy", "lead_in"),
+    [
+        (f"- On GitHub:\n  - {X_SECRETS}\n- {X_SECRETS}", "On GitHub:"),
+        (f"When using GitHub:\n- {X_SECRETS}\n\n{X_SECRETS}", "When using GitHub:"),
+        (f"1. GitHub\n   1. {X_SECRETS}\n2. {X_SECRETS}", "GitHub"),
+    ],
+)
+def test_a_copy_on_another_line_is_reported_its_context_may_differ(policy, lead_in):
+    """Review of #19: a copy on the next list item, or after a blank line, was placed with the one
+    before it, though the first was under "On GitHub:" and the second is not."""
+    with fake_llm(pii(X_SECRETS), unclear=[Unclear(text=lead_in, reason="names no rule")]):
+        found = split(policy, *FACTS)
+    assert [u.text for u in found.unclear if u.reason.startswith("not split")] == [X_SECRETS]

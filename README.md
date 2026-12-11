@@ -315,9 +315,9 @@ mine = split(agent_text, own_operations, {"support-bot": agents["support-bot"]},
   one occurrence (one no other text covered, when there is one), and several rules of one
   text (role rules of one clause, one per operation; data rules of one sentence) place it once,
   so rules for one of two identical sentences place only one: the other may be read in another context (another
-  heading, a sentence naming a destination). A statement repeated straight after itself, with
-  nothing but blanks or markers between, is in the same context and is placed with the one
-  before it. The report adds to the split, never removes a rule.
+  heading, a sentence naming a destination). A statement repeated straight after itself on the
+  same line, with only spaces between, is in the same context and is placed with the one before
+  it; a copy on another line (the next list item, after a blank line) may not be, and is not. The report adds to the split, never removes a rule.
   An `already_allowed` entry that is not verbatim is left out; one that is a clause, not a
   whole sentence, is carried but covers nothing.
 - **A grant names what it allows.** An empty `operations` or `agents` means "every". A grant
