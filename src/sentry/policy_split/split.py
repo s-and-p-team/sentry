@@ -159,10 +159,16 @@ _TITLE_WORDS = frozenset(
     {"policy", "policies", "security", "rule", "rules", "guideline", "guidelines", "standard", "standards"}
     | {"overview", "introduction", "intro", "summary", "scope", "purpose", "background", "definitions"}
     | {"glossary", "appendix", "section", "part", "chapter", "contents", "notes", "general", "version"}
-    | {"revision", "history", "changelog", "company", "organisation", "organization", "acceptable", "use"}
-    | {"usage", "governance", "compliance", "agent", "agents", "the", "of", "and", "for", "our", "a", "an"}
+    | {"revision", "history", "changelog", "company", "organisation", "organization", "acceptable"}
+    | {"usage", "governance", "compliance", "agent", "agents", "the", "of", "and", "our", "a", "an"}
 )
 _TITLE_LENGTH = 4
+# A title's characters: letters (a hyphen only inside a word), spaces and ``:().,``; a number only
+# as its leading section number ("Section 2: Scope"; "2." and "2)" are markers, left out already).
+# A symbol or another number may say no or none ("🚫 Agents", "Agents — 0"): then no title.
+_TITLE_SHAPE = re.compile(
+    r"(?:(?:section|part|chapter)[ \t]+\d+[.:)]?[ \t]+)?(?:[^\W\d_]+(?:-[^\W\d_]+)*|[ \t:().,])*", re.IGNORECASE
+)
 # What may join two clauses that are each placed: left over, they say nothing on their own.
 _CONNECTIVES = frozenset({"and", "but", "or", "so", "also", "then", "while", "whereas", "yet", "however"})
 
@@ -206,10 +212,12 @@ def _content(policy: str, start: int, end: int) -> Iterator[tuple[int, int]]:
 
 def _title(policy: str, start: int, end: int) -> bool:
     """Whether the statement ``policy[start:end]`` is a heading that only names its section: a few
-    words, each of :data:`_TITLE_WORDS` (numbers aside). Not reported when placed nowhere; any heading
-    that may state a rule is, as any other statement."""
+    words, each of :data:`_TITLE_WORDS`, of :data:`_TITLE_SHAPE` (a leading section number aside).
+    Not reported when placed nowhere; any heading that may state a rule is, as any other statement."""
+    if not (_on_heading(policy, start) and _TITLE_SHAPE.fullmatch(policy, start, end)):
+        return False
     words = [w for w in _WORD.findall(policy, start, end) if not w.isdigit()]
-    return _on_heading(policy, start) and len(words) <= _TITLE_LENGTH and {w.lower() for w in words} <= _TITLE_WORDS
+    return len(words) <= _TITLE_LENGTH and {w.lower() for w in words} <= _TITLE_WORDS
 
 
 def _on_heading(policy: str, position: int) -> bool:

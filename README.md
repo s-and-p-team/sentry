@@ -306,9 +306,11 @@ mine = split(agent_text, own_operations, {"support-bot": agents["support-bot"]},
   and a heading is one without its `#` markers, opening and closing, or a list marker after
   them (`## 1) `), since it may state a rule; a data rule may quote it so. A heading that only
   names its section, of at most four words each from a short list of title words such as
-  `policy`, `security`, `overview` or `scope` (numbers aside: `# Security policy`,
-  `## 1) Overview`), is a title and none: any other word, a modal, a verb, data or a
-  destination, and the heading is a statement) that no kept role rule, data rule, `unclear`, `unmatched` or
+  `policy`, `security`, `overview` or `scope`, and of letters, spaces and `:().,` alone, a
+  number only as its leading section number (`# Security policy`, `## 1) Overview`,
+  `## Section 2: Scope`), is a title and none: any other word, a modal, a verb, data, a
+  destination, a symbol (`# 🚫 Agents`) or another number (`# Agents — 0`), and the heading is
+  a statement) that no kept role rule, data rule, `unclear`, `unmatched` or
   `already_allowed` entry covers is reported in `unclear` as `not split`. So is one covered
   only in part, when a word other than a connective ("and", "but") is left over: a compound
   sentence whose second clause the model dropped is reported whole. Each text placed covers

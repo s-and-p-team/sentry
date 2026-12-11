@@ -893,9 +893,9 @@ def test_a_heading_with_a_second_marker_or_closing_hashes_is_its_statement_and_q
         # #19: a heading of a few words that only name a section states no rule: not reported.
         ("# Security policy", []),
         ("## 1) Overview", []),
-        ("# Acceptable use policy ##", []),
+        ("# Agents policy ##", []),
         ("## Section 2: Scope", []),
-        ("# Rules for agents (version 3)", []),
+        ("# Security rules (general), agents", []),
         # A heading that may state a rule is: a modal or negation, a verb, data or a destination,
         # any word not known to name a section, or more than a few words.
         ("# Security policy: never post PII", ["Security policy: never post PII"]),
@@ -906,6 +906,7 @@ def test_a_heading_with_a_second_marker_or_closing_hashes_is_its_statement_and_q
         ("# Email policy", ["Email policy"]),
         ("# GitHub", ["GitHub"]),
         ("# Tester-only policy", ["Tester-only policy"]),
+        ("# Non-agent policy", ["Non-agent policy"]),
         ("# Security policy for the agents and the company", ["Security policy for the agents and the company"]),
         ("# セキュリティポリシー", ["セキュリティポリシー"]),
         # Only a heading is a title: a line of the same words is a statement like any other.
@@ -969,3 +970,27 @@ def test_a_copy_on_another_line_is_reported_its_context_may_differ(policy, lead_
     with fake_llm(pii(X_SECRETS), unclear=[Unclear(text=lead_in, reason="names no rule")]):
         found = split(policy, *FACTS)
     assert [u.text for u in found.unclear if u.reason.startswith("not split")] == [X_SECRETS]
+
+
+@pytest.mark.parametrize(
+    "heading",
+    [
+        "# 🚫 Agents",
+        "# Agents ❌",
+        "# Agents: ✗",
+        "# ⛔ Agent use",
+        "# ¬ Agents",
+        "# Agents: -",
+        "# 0 agents",
+        "# Agents — 0",
+        "# Rules (version 3)",
+        "# Agents for company use",
+        "# Use agents",
+    ],
+)
+def test_a_heading_of_title_words_with_a_symbol_or_a_number_is_reported(heading):
+    """Review of #19: a symbol or a number may say no or none ("🚫 Agents", "Agents — 0"), and "use"
+    or "for" may make a rule of title words: such a heading is no title, and is reported."""
+    with fake_llm():
+        found = split(heading, *FACTS)
+    assert [u.text for u in found.unclear] == [heading.removeprefix("# ")]
