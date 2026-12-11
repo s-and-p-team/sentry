@@ -215,10 +215,12 @@ def _on_heading(policy: str, position: int) -> bool:
 
 
 def _covering(found: Split, policy: str) -> Iterator[str]:
-    """The texts of the policy the split placed: its kept role rules, its data rules' sentences
-    (each once: several rules of one sentence place it once), its reports (unclear, unmatched
-    without the reason it was refused for) and the whole sentences allowed anyway."""
-    yield from (r.text for r in found.role_rules)
+    """The texts of the policy the split placed: its kept role rules' clauses and its data rules'
+    sentences (each once: several rules of one clause or sentence, one per operation or kind of
+    data, place it once, since which occurrence each was written for cannot be told), its reports
+    (unclear, unmatched without the reason it was refused for) and the whole sentences allowed
+    anyway."""
+    yield from dict.fromkeys(r.text for r in found.role_rules)
     yield from dict.fromkeys(r.get("source_text") or "" for r in found.data_rules)
     yield from (u.text for u in found.unclear)
     for entry in found.unmatched:

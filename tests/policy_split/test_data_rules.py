@@ -560,8 +560,8 @@ def test_a_rule_for_one_of_two_identical_sentences_places_one_of_them():
     reported = [u.text for u in found.unclear if u.text != "Billing agent" and u.text != "Support agent"]
     assert reported == ["Only finance may run refunds."]
     with patch(_SEAM, return_value=Draft(role_rules=[billing, billing])):
-        assert [u.text for u in split(policy, *FACTS).unclear] == ["Billing agent", "Support agent"], (
-            "two rules place both; the headings say no rule and are reported"
+        assert [u.text for u in split(policy, *FACTS).unclear] == ["Billing agent", "Support agent", billing.text], (
+            "#19: two rules of one text place one occurrence: which each was written for cannot be told"
         )
 
 
@@ -915,3 +915,21 @@ def test_a_heading_that_only_names_a_section_is_not_reported_one_that_may_state_
     with fake_llm():
         found = split(policy, *FACTS)
     assert [u.text for u in found.unclear] == reported
+
+
+def test_several_role_rules_of_one_clause_place_one_occurrence_of_it():
+    """#19: each role rule placed an occurrence, so two rules of one clause (one per operation) placed
+    the support agent's identical sentence too, and it was enforced as nothing and not reported."""
+    from sentry.policy_split import RoleRule
+
+    policy = "## Billing agent\nOnly finance may run refunds.\n## Support agent\nOnly finance may run refunds."
+    operations = {"refunds.run": "Run a refund.", "refunds.approve": "Approve a refund."}
+    rules = [
+        RoleRule(text="Only finance may run refunds.", kind="restrict", operations=[op], roles=["tester"])
+        for op in operations
+    ]
+    with patch(_SEAM, return_value=Draft(role_rules=rules)):
+        found = split(policy, operations, AGENTS, ROLES, CATALOGUE, VOCABULARY)
+    assert found.role_rules == rules, "both kept: the report adds, never removes"
+    reported = [u.text for u in found.unclear if u.reason.startswith("not split")]
+    assert reported == ["Billing agent", "Support agent", "Only finance may run refunds."]
