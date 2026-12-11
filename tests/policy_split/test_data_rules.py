@@ -933,3 +933,18 @@ def test_several_role_rules_of_one_clause_place_one_occurrence_of_it():
     assert found.role_rules == rules, "both kept: the report adds, never removes"
     reported = [u.text for u in found.unclear if u.reason.startswith("not split")]
     assert reported == ["Billing agent", "Support agent", "Only finance may run refunds."]
+
+
+@pytest.mark.parametrize(
+    ("policy", "statement"),
+    [
+        ("# Overview. Agents ##\nmust never send PII.", "Agents ##\nmust never send PII."),
+        ("# Rules. Contractors #\nmust not send PII to GitHub.", "Contractors #\nmust not send PII to GitHub."),
+    ],
+)
+def test_closing_hashes_are_cut_only_at_the_statements_own_end(policy, statement):
+    """Review of #19: the closing "#"s were cut wherever they were in a statement begun on a heading,
+    so one going on to the next line lost its restriction, and nothing reported it."""
+    with fake_llm(unclear=[Unclear(text="Overview.", reason="r"), Unclear(text="Rules.", reason="r")]):
+        found = split(policy, *FACTS)
+    assert [u.text for u in found.unclear if u.reason.startswith("not split")] == [statement]

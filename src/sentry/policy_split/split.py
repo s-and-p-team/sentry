@@ -144,9 +144,11 @@ def _allowed(entry: str, policy: str) -> str | None:
 _CLOSERS = "\"')\\]」』）】"
 _BREAK = re.compile(rf"[.!?…][{_CLOSERS}]*(?=\s)|[。！？][{_CLOSERS}]*|\n")
 # A list marker, or a heading's markers and then a list marker, at a statement's start ("## 1) "):
-# not part of what it says. Nor are a heading's closing ``#``s (``_CLOSING``, at the line's end).
+# not part of what it says. Nor are a heading's closing ``#``s (``_CLOSING``, at the line's end,
+# and ``_CLOSING_TAIL``, at the end of the statement that ends there).
 _MARKER = re.compile(r"\s*(?:#+(?=\s|\Z)\s*)?(?:(?:[-*•]|\d+[.)])(?=\s|\Z))?\s*")
 _CLOSING = re.compile(r"[ \t]+#+[ \t]*(?:\n|\Z)")
+_CLOSING_TAIL = re.compile(r"[ \t]+#+\Z")
 # A line that is a heading, or that starts a list item (matched at the line's start).
 _HEADING = re.compile(r"\s*#+(?=\s|\Z)")
 _NEW_LINE_STARTS = re.compile(r"[ \t]*(?:#+|[-*•]|\d+[.)])(?=\s|\Z)|[ \t]*(?:\n|\Z)")
@@ -189,13 +191,14 @@ def _ends(policy: str, start: int, end: int, *, at_line_end: bool) -> bool:
 
 def _content(policy: str, start: int, end: int) -> Iterator[tuple[int, int]]:
     """The piece ``policy[start:end]`` without its list marker, or a heading's ``#`` markers (its
-    closing ones too), and its trailing blanks; nothing for a piece with no word. A heading is a
-    statement like any other: it may state a rule."""
+    closing ones too, only when the piece ends on the heading's line, at them), and its trailing
+    blanks; nothing for a piece with no word. A heading is a statement like any other: it may state
+    a rule."""
     piece = policy[start:end]
     begin = start + _MARKER.match(piece).end()
     stop = start + len(piece.rstrip())
-    if begin < stop and _on_heading(policy, begin):
-        closing = _CLOSING.search(policy, begin, stop)
+    if begin < stop and _on_heading(policy, stop):
+        closing = _CLOSING_TAIL.search(policy, begin, stop)
         stop = closing.start() if closing else stop
     if begin < stop and _WORD.search(policy, begin, stop):
         yield begin, stop
