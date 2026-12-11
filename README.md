@@ -314,10 +314,11 @@ mine = split(agent_text, own_operations, {"support-bot": agents["support-bot"]},
   `already_allowed` entry covers is reported in `unclear` as `not split`. So is one covered
   only in part, when a word other than a connective ("and", "but") is left over: a compound
   sentence whose second clause the model dropped is reported whole. Each text placed covers
-  one occurrence (one no other text covered, when there is one), and one text placed
-  several times, anywhere in the split (role rules of one clause, one per operation; data rules
-  of one sentence; a rule kept and its sibling in `unmatched` or `unclear`), places it once,
-  so rules for one of two identical sentences place only one: the other may be read in another context (another
+  one occurrence: one another text covered, when it overlaps one (two texts of one clause, such
+  as `X.` and `X`, or `X` and `and X`), else one no other text covered. One text placed several
+  times, anywhere in the split (role rules of one clause, one per operation; data rules of one
+  sentence; a rule kept and its sibling in `unmatched` or `unclear`; its final stop aside),
+  places it once, so rules for one of two identical sentences place only one: the other may be read in another context (another
   heading, a sentence naming a destination). A statement repeated straight after itself on the
   same line, with only spaces between, is in the same context and is placed with the one before
   it; a copy on another line (the next list item, after a blank line) may not be, and is not. The report adds to the split, never removes a rule.

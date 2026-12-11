@@ -225,6 +225,10 @@ def _on_heading(policy: str, position: int) -> bool:
     return _HEADING.match(policy, policy.rfind("\n", 0, position) + 1) is not None
 
 
+# A text's final stops and closers, and what follows them: not part of which text it is.
+_STOPS_AT_END = re.compile(rf"[\s.!?…。！？;:,{_CLOSERS}]*\Z")
+
+
 def _covering(found: Split, policy: str) -> Iterator[str]:
     """The texts of the policy the split placed: its kept role rules' clauses, its data rules'
     sentences, its reports (unclear, unmatched without the reason it was refused for) and the whole
@@ -245,7 +249,7 @@ def _covering(found: Split, policy: str) -> Iterator[str]:
     ]
     seen: set[str] = set()
     for text in texts:
-        if (key := " ".join(text.split())) not in seen:
+        if (key := _STOPS_AT_END.sub("", " ".join(text.split()))) not in seen:
             seen.add(key)
             yield text
 
@@ -255,20 +259,25 @@ def _not_split(policy: str, found: Split) -> list[Unclear]:
     over that is not a connective), reported once with :data:`NOT_SPLIT`: a sentence the model left
     out is never silently lost. A heading that only names its section (:func:`_title`) is none.
 
-    Each text the split placed places one occurrence of it in the policy, one no other text placed
-    when there is one: a rule for one of two identical sentences never places both, since the other
-    may be read in another context (under another heading, after a sentence naming a destination).
-    But a statement repeated straight after itself on the same line, with only spaces between them,
-    is in the same context: it is placed when the one before it is. On another line it may not be
-    (a list item under another, a lead-in before a blank line): it is placed by its own text."""
+    Each text the split placed places one occurrence of it in the policy: one another text placed,
+    when it overlaps one (two texts of one clause never place two copies), else one no other text
+    placed when there is one: a rule for one of two identical sentences never places both, since
+    the other may be read in another context (under another heading, after a sentence naming a
+    destination). But a statement repeated straight after itself on the same line, with only spaces
+    between them, is in the same context: it is placed when the one before it is. On another line it
+    may not be (a list item under another, a lead-in before a blank line): it is placed by its own
+    text."""
     covered = bytearray(len(policy))
     claimed: list[tuple[int, int]] = []
     for text in _covering(found, policy):
         spans = list(_verbatim_spans(text, policy))
         if not spans:
             continue
-        free = [(s, e) for s, e in spans if not any(s < ce and cs < e for cs, ce in claimed)]
-        start, end = (free or spans)[0]
+        # An occurrence another text claimed, when this one overlaps it (two texts of one clause:
+        # "X." and "X", "X" and "only X"); else one no other text claimed; else the first.
+        taken = [(s, e) for s, e in spans if any(s < ce and cs < e for cs, ce in claimed)]
+        free = [span for span in spans if span not in taken]
+        start, end = (taken or free or spans)[0]
         claimed.append((start, end))
         covered[start:end] = b"\x01" * (end - start)
     out: dict[str, Unclear] = {}

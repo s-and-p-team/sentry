@@ -1014,3 +1014,31 @@ def test_one_text_in_several_places_of_the_split_places_one_occurrence_of_it():
     assert found.unmatched == ["Only finance may run refunds."]
     reported = [u.text for u in found.unclear if u.reason.startswith("not split")]
     assert reported == ["Billing agent", "Support agent", "Only finance may run refunds."]
+
+
+@pytest.mark.parametrize(
+    ("sentence", "kept", "sibling"),
+    [
+        ("Only finance may run refunds.", "Only finance may run refunds.", "Only finance may run refunds"),
+        ("Only finance may run refunds.", "Only finance may run refunds", "Only finance may run refunds."),
+        ("(Only finance may run refunds.)", "(Only finance may run refunds.)", "(Only finance may run refunds."),
+        ("(Only finance may run refunds.)", "(Only finance may run refunds", "(Only finance may run refunds.)"),
+        ("And only finance may run refunds.", "And only finance may run refunds.", "only finance may run refunds."),
+    ],
+)
+def test_two_texts_of_one_clause_never_place_two_copies(sentence, kept, sibling):
+    """Review of #19: a sibling differing from the kept rule only by its stop, its closer or a
+    connective was another text, and took the free copy: the support agent's sentence was placed,
+    enforced as nothing and not reported. A text overlapping a copy another text placed takes it."""
+    from sentry.policy_split import RoleRule
+
+    policy = f"## Billing agent\n{sentence}\n## Support agent\n{sentence}"
+    rules = [
+        RoleRule(text=text, kind="restrict", operations=[op], roles=["tester"])
+        for text, op in ((kept, "refunds.run"), (sibling, "refunds.bogus"))
+    ]
+    with patch(_SEAM, return_value=Draft(role_rules=rules)):
+        found = split(policy, {"refunds.run": "Run a refund."}, AGENTS, ROLES, CATALOGUE, VOCABULARY)
+    assert [r.text for r in found.role_rules] == [kept] and found.unmatched == [sibling]
+    reported = [u.text for u in found.unclear if u.reason.startswith("not split")]
+    assert reported == ["Billing agent", "Support agent", sentence]
