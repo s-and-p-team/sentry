@@ -986,6 +986,12 @@ def test_a_copy_on_another_line_is_reported_its_context_may_differ(policy, lead_
         "# Rules (version 3)",
         "# Agents for company use",
         "# Use agents",
+        # Review round 2 of #19: digits that are "\w" but not "\d" ("²", "⁰", "⓪").
+        "# Agents ⁰",
+        "# Agents: ⓪",
+        "# Agents-⓪",
+        "# Section ² Agents",
+        "# Section ٢ Agents",
     ],
 )
 def test_a_heading_of_title_words_with_a_symbol_or_a_number_is_reported(heading):

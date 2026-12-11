@@ -166,9 +166,9 @@ _TITLE_LENGTH = 4
 # A title's characters: letters (a hyphen only inside a word), spaces and ``:().,``; a number only
 # as its leading section number ("Section 2: Scope"; "2." and "2)" are markers, left out already).
 # A symbol or another number may say no or none ("🚫 Agents", "Agents — 0"): then no title.
-_TITLE_SHAPE = re.compile(
-    r"(?:(?:section|part|chapter)[ \t]+\d+[.:)]?[ \t]+)?(?:[^\W\d_]+(?:-[^\W\d_]+)*|[ \t:().,])*", re.IGNORECASE
-)
+# Letters are ``str.isalpha`` (not ``\w``, which takes "²", "⁰" and "⓪"), the number ASCII.
+_TITLE_NUMBER = re.compile(r"(?:section|part|chapter)[ \t]+[0-9]+[.:)]?[ \t]+", re.IGNORECASE)
+_TITLE_SEPARATORS = re.compile(r"[ \t:().,]+")
 # What may join two clauses that are each placed: left over, they say nothing on their own.
 _CONNECTIVES = frozenset({"and", "but", "or", "so", "also", "then", "while", "whereas", "yet", "however"})
 
@@ -212,12 +212,18 @@ def _content(policy: str, start: int, end: int) -> Iterator[tuple[int, int]]:
 
 def _title(policy: str, start: int, end: int) -> bool:
     """Whether the statement ``policy[start:end]`` is a heading that only names its section: a few
-    words, each of :data:`_TITLE_WORDS`, of :data:`_TITLE_SHAPE` (a leading section number aside).
+    words, each of :data:`_TITLE_WORDS` and of letters alone, between spaces and ``:().,`` (a
+    leading section number aside, ``_TITLE_NUMBER``).
     Not reported when placed nowhere; any heading that may state a rule is, as any other statement."""
-    if not (_on_heading(policy, start) and _TITLE_SHAPE.fullmatch(policy, start, end)):
+    if not _on_heading(policy, start):
         return False
-    words = [w for w in _WORD.findall(policy, start, end) if not w.isdigit()]
-    return len(words) <= _TITLE_LENGTH and {w.lower() for w in words} <= _TITLE_WORDS
+    number = _TITLE_NUMBER.match(policy, start, end)
+    words = [w for w in _TITLE_SEPARATORS.split(policy[number.end() if number else start : end]) if w]
+    return (
+        len(words) <= _TITLE_LENGTH
+        and all(part.isalpha() for w in words for part in w.split("-"))
+        and {w.lower() for w in words} <= _TITLE_WORDS
+    )
 
 
 def _on_heading(policy: str, position: int) -> bool:
