@@ -869,7 +869,7 @@ def test_a_statement_after_a_list_marker_in_the_middle_of_a_line_is_quoted_whole
     "heading",
     [
         "## 1) Contractors must not send PII to GitHub",
-        "# 2. Contractors must not send PII to GitHub",
+        "# - Contractors must not send PII to GitHub",
         "## Contractors must not send PII to GitHub ##",
         "### 3) Contractors must not send PII to GitHub #",
     ],
