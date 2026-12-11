@@ -1176,3 +1176,21 @@ def test_a_text_not_in_the_policy_never_stands_for_one_that_is():
         found = split(SLACK, *FACTS)
     assert found.unmatched == [SLACK]
     assert found.unclear == [Unclear(text=f"{SLACK[:-1]};", reason="r")], "no not split report"
+
+
+def test_the_statements_are_read_once_per_policy_however_many_quotes_are_checked():
+    """Review round 3 of #19: each quote ending at a heading's closing "#"s read every statement of
+    the policy again."""
+    import importlib
+
+    module = importlib.import_module("sentry.policy_split.split")
+
+    headings = [f"## {t} must not be sent to GitHub ##" for t in ("PII", "Emails", "Phones", "Cards")]
+    quotes = [h.removeprefix("## ").removesuffix(" ##") for h in headings]
+    with (
+        fake_llm(*(pii(q) for q in quotes)),
+        patch.object(module, "_statement_spans", wraps=module._statement_spans) as spans,
+    ):
+        found = split("\n".join(headings), *FACTS)
+    assert [r["source_text"] for r in found.data_rules] == quotes and found.unclear == []
+    assert spans.call_count <= 2, "once for the quotes, once for the report"

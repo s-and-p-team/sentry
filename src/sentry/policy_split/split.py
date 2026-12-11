@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Collection, Iterator, Mapping
+from functools import lru_cache
 from typing import Any, TypeVar
 
 from langchain_core.messages import BaseMessage
@@ -185,6 +186,12 @@ def _statement_spans(policy: str) -> Iterator[tuple[int, int]]:
         yield from _content(policy, start, end)
         start = end
     yield from _content(policy, start, len(policy))
+
+
+@lru_cache(maxsize=8)
+def _statements(policy: str) -> frozenset[tuple[int, int]]:
+    """The statements' spans (:func:`_statement_spans`), read once per policy for the quote check."""
+    return frozenset(_statement_spans(policy))
 
 
 def _ends(policy: str, start: int, end: int, *, at_line_end: bool) -> bool:
@@ -370,7 +377,7 @@ def _whole_at(policy: str, start: int, end: int) -> str | None:
     if _CLOSING.match(after) and _on_heading(policy, end):
         # Before a heading's closing #s only when the statement ends there (``_content``'s
         # ``_CLOSING_TAIL``), not when it goes on to the next line.
-        return found if (start, end) in set(_statement_spans(policy)) else None
+        return found if (start, end) in _statements(policy) else None
     return found if not after.strip() or after[: len(after) - len(after.lstrip())].count("\n") else None
 
 
