@@ -250,11 +250,13 @@ def _verbatim(clause: str, policy: str) -> str | None:
     return policy[span[0] : span[1]] if span else None
 
 
-# Where a sentence of the policy may begin: the policy's start, after a sentence's end, or at the
-# start of a line (after a list marker, or a heading's markers); and where it may end.
-# The stops are the statements' (``_BREAK``): ``.!?…`` before whitespace, and the full-width
-# ``。！？`` with or without it; each with the quotes and brackets it closes (``_CLOSERS``).
-_STARTS = re.compile(rf"(?:(?:\A|\n)\s*(?:(?:[-*•]|\d+[.)]|#+)\s+)?|[.!?…][{_CLOSERS}]*\s+|[。！？][{_CLOSERS}]*\s*)\Z")
+# Where a sentence of the policy may begin: the policy's start, the start of a line, or after a
+# sentence's end; each after the markers the statements leave out there (``_MARKER``): a list
+# marker, or a heading's markers. And where it may end. The stops are the statements' (``_BREAK``):
+# ``.!?…`` before whitespace, and the full-width ``。！？`` with or without it; each with the quotes
+# and brackets it closes (``_CLOSERS``).
+_MARKS = r"(?:(?:[-*•]|\d+[.)]|#+)\s+)?"
+_STARTS = re.compile(rf"(?:(?:\A|\n)\s*|[.!?…][{_CLOSERS}]*\s+|[。！？][{_CLOSERS}]*\s*){_MARKS}\Z")
 _ENDS_WITH_STOP = re.compile(rf"[.!?…。！？][{_CLOSERS}]*\Z")
 _ENDS_WITH_WIDE_STOP = re.compile(rf"[。！？][{_CLOSERS}]*\Z")
 

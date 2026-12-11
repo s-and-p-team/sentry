@@ -815,3 +815,24 @@ def test_a_closing_bracket_after_a_full_width_stop_belongs_to_the_statement_it_c
         found = split(closed + ADMINS_JA, *FACTS)
     assert [r["source_text"] for r in found.data_rules] == [closed] and seam.call_count == 1
     assert [u.text for u in found.unclear] == [ADMINS_JA]
+
+
+CONTRACTORS = "Contractors must not send PII to GitHub."
+
+
+@pytest.mark.parametrize(
+    ("intro", "marker"),
+    [
+        ("Two rules apply.", " 2) "),
+        ("Two rules apply.", " - "),
+        ("Two rules apply.", " ## "),
+        ("二つの規則がある。", "2) "),
+    ],
+)
+def test_a_statement_after_a_list_marker_in_the_middle_of_a_line_is_quoted_whole(intro, marker):
+    """#19: the statements left the marker out after a stop, but the quote check took one only at a
+    line's start, so the statement the split reports could not be quoted."""
+    with fake_llm(pii(CONTRACTORS), already_allowed=[intro], quotes=[CONTRACTORS]) as seam:
+        found = split(intro + marker + CONTRACTORS, *FACTS)
+    assert [r["source_text"] for r in found.data_rules] == [CONTRACTORS] and seam.call_count == 1
+    assert found.unclear == []
