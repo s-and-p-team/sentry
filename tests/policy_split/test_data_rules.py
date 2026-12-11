@@ -836,3 +836,25 @@ def test_a_statement_after_a_list_marker_in_the_middle_of_a_line_is_quoted_whole
         found = split(intro + marker + CONTRACTORS, *FACTS)
     assert [r["source_text"] for r in found.data_rules] == [CONTRACTORS] and seam.call_count == 1
     assert found.unclear == []
+
+
+@pytest.mark.parametrize(
+    "heading",
+    [
+        "## 1) Contractors must not send PII to GitHub",
+        "# 2. Contractors must not send PII to GitHub",
+        "## Contractors must not send PII to GitHub ##",
+        "### 3) Contractors must not send PII to GitHub #",
+    ],
+)
+def test_a_heading_with_a_second_marker_or_closing_hashes_is_its_statement_and_quoted_whole(heading):
+    """#19: the statement kept the "1) " or the closing "##", and the quote check did not take the
+    heading's words, as a model quotes them, as whole."""
+    statement = "Contractors must not send PII to GitHub"
+    policy = f"{heading}\nTesters may read issues."
+    with fake_llm():
+        assert [u.text for u in split(policy, *FACTS).unclear] == [statement, "Testers may read issues."]
+    with fake_llm(pii(statement), quotes=[statement]) as seam:
+        found = split(policy, *FACTS)
+    assert [r["source_text"] for r in found.data_rules] == [statement] and seam.call_count == 1
+    assert [u.text for u in found.unclear] == ["Testers may read issues."]

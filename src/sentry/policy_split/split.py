@@ -143,8 +143,10 @@ def _allowed(entry: str, policy: str) -> str | None:
 # bracket after a stop, ASCII or full-width, belongs to the statement it closes.
 _CLOSERS = "\"')\\]」』）】"
 _BREAK = re.compile(rf"[.!?…][{_CLOSERS}]*(?=\s)|[。！？][{_CLOSERS}]*|\n")
-# A list marker, or a heading's, at a statement's start: not part of what it says.
-_MARKER = re.compile(r"\s*(?:(?:[-*•]|\d+[.)]|#+)(?=\s|\Z))?\s*")
+# A list marker, or a heading's markers and then a list marker, at a statement's start ("## 1) "):
+# not part of what it says. Nor are a heading's closing ``#``s (``_CLOSING``, at the line's end).
+_MARKER = re.compile(r"\s*(?:#+(?=\s|\Z)\s*)?(?:(?:[-*•]|\d+[.)])(?=\s|\Z))?\s*")
+_CLOSING = re.compile(r"[ \t]+#+[ \t]*(?:\n|\Z)")
 # A line that is a heading, or that starts a list item (matched at the line's start).
 _HEADING = re.compile(r"\s*#+(?=\s|\Z)")
 _NEW_LINE_STARTS = re.compile(r"[ \t]*(?:#+|[-*•]|\d+[.)])(?=\s|\Z)|[ \t]*(?:\n|\Z)")
@@ -175,14 +177,22 @@ def _ends(policy: str, start: int, end: int, *, at_line_end: bool) -> bool:
 
 
 def _content(policy: str, start: int, end: int) -> Iterator[tuple[int, int]]:
-    """The piece ``policy[start:end]`` without its list marker, or a heading's ``#`` markers, and its
-    trailing blanks; nothing for a piece with no word. A heading is a statement like any other: it
-    may state a rule."""
+    """The piece ``policy[start:end]`` without its list marker, or a heading's ``#`` markers (its
+    closing ones too), and its trailing blanks; nothing for a piece with no word. A heading is a
+    statement like any other: it may state a rule."""
     piece = policy[start:end]
     begin = start + _MARKER.match(piece).end()
     stop = start + len(piece.rstrip())
+    if begin < stop and _on_heading(policy, begin):
+        closing = _CLOSING.search(policy, begin, stop)
+        stop = closing.start() if closing else stop
     if begin < stop and _WORD.search(policy, begin, stop):
         yield begin, stop
+
+
+def _on_heading(policy: str, position: int) -> bool:
+    """Whether the line *position* is on is a heading."""
+    return _HEADING.match(policy, policy.rfind("\n", 0, position) + 1) is not None
 
 
 def _covering(found: Split, policy: str) -> Iterator[str]:
@@ -255,7 +265,7 @@ def _verbatim(clause: str, policy: str) -> str | None:
 # marker, or a heading's markers. And where it may end. The stops are the statements' (``_BREAK``):
 # ``.!?…`` before whitespace, and the full-width ``。！？`` with or without it; each with the quotes
 # and brackets it closes (``_CLOSERS``).
-_MARKS = r"(?:(?:[-*•]|\d+[.)]|#+)\s+)?"
+_MARKS = r"(?:#+\s+)?(?:(?:[-*•]|\d+[.)])\s+)?"
 _STARTS = re.compile(rf"(?:(?:\A|\n)\s*|[.!?…][{_CLOSERS}]*\s+|[。！？][{_CLOSERS}]*\s*){_MARKS}\Z")
 _ENDS_WITH_STOP = re.compile(rf"[.!?…。！？][{_CLOSERS}]*\Z")
 _ENDS_WITH_WIDE_STOP = re.compile(rf"[。！？][{_CLOSERS}]*\Z")
@@ -275,12 +285,15 @@ def _full_sentence(clause: str, policy: str) -> str | None:
 
 
 def _whole_at(policy: str, start: int, end: int) -> str | None:
-    """``policy[start:end]`` when it is a whole sentence of *policy* there (:func:`_full_sentence`)."""
+    """``policy[start:end]`` when it is a whole sentence of *policy* there (:func:`_full_sentence`): a
+    heading's too, without its closing ``#``s."""
     before, found, after = policy[:start], policy[start:end], policy[end:]
     if not _STARTS.search(before):
         return None
     if _ENDS_WITH_STOP.search(found):
         return found if not after or after[0].isspace() or _ENDS_WITH_WIDE_STOP.search(found) else None
+    if _CLOSING.match(after) and _on_heading(policy, end):
+        return found
     return found if not after.strip() or after[: len(after) - len(after.lstrip())].count("\n") else None
 
 
