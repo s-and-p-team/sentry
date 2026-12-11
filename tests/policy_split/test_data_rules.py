@@ -994,3 +994,23 @@ def test_a_heading_of_title_words_with_a_symbol_or_a_number_is_reported(heading)
     with fake_llm():
         found = split(heading, *FACTS)
     assert [u.text for u in found.unclear] == [heading.removeprefix("# ")]
+
+
+def test_one_text_in_several_places_of_the_split_places_one_occurrence_of_it():
+    """Review of #19: each bucket placed its own occurrence, so a kept role rule and its sibling
+    refused for an operation not given (unmatched), both of the billing sentence, placed the support
+    agent's identical sentence too."""
+    from sentry.policy_split import RoleRule
+
+    policy = "## Billing agent\nOnly finance may run refunds.\n## Support agent\nOnly finance may run refunds."
+    operations = {"refunds.run": "Run a refund."}
+    rules = [
+        RoleRule(text="Only finance may run refunds.", kind="restrict", operations=[op], roles=["tester"])
+        for op in ("refunds.run", "refunds.bogus")
+    ]
+    with patch(_SEAM, return_value=Draft(role_rules=rules)):
+        found = split(policy, operations, AGENTS, ROLES, CATALOGUE, VOCABULARY)
+    assert [r.operations for r in found.role_rules] == [["refunds.run"]]
+    assert found.unmatched == ["Only finance may run refunds."]
+    reported = [u.text for u in found.unclear if u.reason.startswith("not split")]
+    assert reported == ["Billing agent", "Support agent", "Only finance may run refunds."]

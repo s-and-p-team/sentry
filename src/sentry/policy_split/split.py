@@ -226,19 +226,28 @@ def _on_heading(policy: str, position: int) -> bool:
 
 
 def _covering(found: Split, policy: str) -> Iterator[str]:
-    """The texts of the policy the split placed: its kept role rules' clauses and its data rules'
-    sentences (each once: several rules of one clause or sentence, one per operation or kind of
-    data, place it once, since which occurrence each was written for cannot be told), its reports
-    (unclear, unmatched without the reason it was refused for) and the whole sentences allowed
-    anyway."""
-    yield from dict.fromkeys(r.text for r in found.role_rules)
-    yield from dict.fromkeys(r.get("source_text") or "" for r in found.data_rules)
-    yield from (u.text for u in found.unclear)
+    """The texts of the policy the split placed: its kept role rules' clauses, its data rules'
+    sentences, its reports (unclear, unmatched without the reason it was refused for) and the whole
+    sentences allowed anyway. Each text once, whitespace aside, wherever it is in the split: several
+    rules or entries of one text (one rule per operation or kind of data, a rule kept and its sibling
+    refused) place one occurrence of it, since which occurrence each was written for cannot be told."""
+    unmatched = []
     for entry in found.unmatched:
         for reason in (NOT_VERBATIM, KIND_UNCLEAR, GRANT_NAMES_NOTHING):
             entry = entry.removeprefix(f"{reason}: ")
-        yield entry
-    yield from (a for a in found.already_allowed if _full_sentence(a, policy) is not None)
+        unmatched.append(entry)
+    texts = [
+        *(r.text for r in found.role_rules),
+        *(r.get("source_text") or "" for r in found.data_rules),
+        *(u.text for u in found.unclear),
+        *unmatched,
+        *(a for a in found.already_allowed if _full_sentence(a, policy) is not None),
+    ]
+    seen: set[str] = set()
+    for text in texts:
+        if (key := " ".join(text.split())) not in seen:
+            seen.add(key)
+            yield text
 
 
 def _not_split(policy: str, found: Split) -> list[Unclear]:
