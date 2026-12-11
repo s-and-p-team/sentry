@@ -236,14 +236,14 @@ _STOPS_AT_END = re.compile(rf"[\s.!?…。！？;:,{_CLOSERS}]*\Z")
 
 
 def _covering(found: Split, policy: str) -> list[str]:
-    """The texts of the policy the split placed: its kept role rules' clauses, its
+    """The texts of the policy the split placed, verbatim in it: its kept role rules' clauses, its
     data rules' sentences, its reports (unclear, unmatched without the reason it was refused for)
     and the whole sentences allowed anyway.
 
     - Each text once, whitespace and final stops aside, wherever it is in the split: several rules
       or entries of one text (one rule per operation or kind of data, a rule kept and its sibling
       refused) place one occurrence of it, since which occurrence each was written for cannot be
-      told.
+      told. Only a verbatim text counts, so one that is not never stands for one that is.
     - Longest first (in the split's order among texts of one length): a text is claimed before any
       text it contains, so the shorter takes the copy the longer placed (:func:`_not_split`), never
       another section's."""
@@ -262,7 +262,7 @@ def _covering(found: Split, policy: str) -> list[str]:
     out: dict[str, str] = {}
     for text in texts:
         key = _STOPS_AT_END.sub("", " ".join(text.split()))
-        if key not in out:
+        if key not in out and _verbatim_span(text, policy) is not None:
             out[key] = text
     return sorted(out.values(), key=lambda text: -len(" ".join(text.split())))
 

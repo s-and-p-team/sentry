@@ -320,7 +320,8 @@ mine = split(agent_text, own_operations, {"support-bot": agents["support-bot"]},
   in two halves) cover one copy, whichever order the split gives them in (checked over random
   policies with repeated statements). One text placed several times, anywhere in the split
   (role rules of one clause, one per operation; data rules of one sentence; a rule kept and its
-  sibling in `unmatched` or `unclear`; whitespace and its final stop aside), places it once. So rules for one of two
+  sibling in `unmatched` or `unclear`; whitespace and its final stop aside), places it once; a
+  text that is not verbatim places nothing and stands for no other. So rules for one of two
   identical sentences place only one: the other may be read in another context (another
   heading, a sentence naming a destination). A statement repeated straight after itself on the
   same line, with only spaces between, is in the same context and is placed with the one before

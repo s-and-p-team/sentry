@@ -1163,3 +1163,16 @@ def test_texts_written_for_some_statements_never_place_more_of_them(seed):
         if len(unreported) > placed:
             found_wider.append((policy, texts))
     assert found_wider == []
+
+
+def test_a_text_not_in_the_policy_never_stands_for_one_that_is():
+    """Review round 3 of #19: a report not in the policy ("... Slack;", the model's words) took the
+    dedup key of a role rule's verbatim clause ("... Slack.", refused for a role not given), which
+    then placed nothing: the sentence was reported though the split placed it."""
+    from sentry.policy_split import RoleRule
+
+    role = RoleRule(text=SLACK, kind="restrict", agents=["support-bot"], roles=["auditor"])
+    with patch(_SEAM, return_value=Draft(role_rules=[role], unclear=[Unclear(text=f"{SLACK[:-1]};", reason="r")])):
+        found = split(SLACK, *FACTS)
+    assert found.unmatched == [SLACK]
+    assert found.unclear == [Unclear(text=f"{SLACK[:-1]};", reason="r")], "no not split report"
