@@ -304,7 +304,11 @@ mine = split(agent_text, own_operations, {"support-bot": agents["support-bot"]},
 - **Every sentence is placed.** A statement of the policy (a sentence, or a line; a heading,
   a list item and a blank line always start a new one; a list marker or a blank line is none,
   and a heading is one without its `#` markers, opening and closing, or a list marker after
-  them (`## 1) `), since it may state a rule; a data rule may quote it so) that no kept role rule, data rule, `unclear`, `unmatched` or
+  them (`## 1) `), since it may state a rule; a data rule may quote it so. A heading that only
+  names its section, of at most four words each from a short list of title words such as
+  `policy`, `security`, `overview` or `scope` (numbers aside: `# Security policy`,
+  `## 1) Overview`), is a title and none: any other word, a modal, a verb, data or a
+  destination, and the heading is a statement) that no kept role rule, data rule, `unclear`, `unmatched` or
   `already_allowed` entry covers is reported in `unclear` as `not split`. So is one covered
   only in part, when a word other than a connective ("and", "but") is left over: a compound
   sentence whose second clause the model dropped is reported whole. Each text placed covers

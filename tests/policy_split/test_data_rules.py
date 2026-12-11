@@ -652,7 +652,7 @@ def test_list_markers_and_blank_lines_are_not_reported_and_headings_are_reported
     with fake_llm(emails(), pii_to_github(), levels):
         found = split(policy, *FACTS)
     assert len(found.data_rules) == 3
-    assert [u.text for u in found.unclear] == ["Security policy", "Data"], "a heading may state a rule"
+    assert [u.text for u in found.unclear] == ["Data"], "a heading may state a rule; a title (#19) does not"
 
 
 @pytest.mark.parametrize(
@@ -883,3 +883,35 @@ def test_a_heading_with_a_second_marker_or_closing_hashes_is_its_statement_and_q
         found = split(policy, *FACTS)
     assert [r["source_text"] for r in found.data_rules] == [statement] and seam.call_count == 1
     assert [u.text for u in found.unclear] == ["Testers may read issues."]
+
+
+@pytest.mark.parametrize(
+    ("policy", "reported"),
+    [
+        # #19: a heading of a few words that only name a section states no rule: not reported.
+        ("# Security policy", []),
+        ("## 1) Overview", []),
+        ("# Acceptable use policy ##", []),
+        ("## Section 2: Scope", []),
+        ("# Rules for agents (version 3)", []),
+        # A heading that may state a rule is: a modal or negation, a verb, data or a destination,
+        # any word not known to name a section, or more than a few words.
+        ("# Security policy: never post PII", ["Security policy: never post PII"]),
+        ("# Admins merge", ["Admins merge"]),
+        ("# Only testers", ["Only testers"]),
+        ("# Never", ["Never"]),
+        ("# Data", ["Data"]),
+        ("# Email policy", ["Email policy"]),
+        ("# GitHub", ["GitHub"]),
+        ("# Tester-only policy", ["Tester-only policy"]),
+        ("# Security policy for the agents and the company", ["Security policy for the agents and the company"]),
+        ("# セキュリティポリシー", ["セキュリティポリシー"]),
+        # Only a heading is a title: a line of the same words is a statement like any other.
+        ("Security policy", ["Security policy"]),
+        ("Testers may read issues. Security policy", ["Testers may read issues.", "Security policy"]),
+    ],
+)
+def test_a_heading_that_only_names_a_section_is_not_reported_one_that_may_state_a_rule_is(policy, reported):
+    with fake_llm():
+        found = split(policy, *FACTS)
+    assert [u.text for u in found.unclear] == reported

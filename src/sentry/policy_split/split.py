@@ -150,6 +150,17 @@ _CLOSING = re.compile(r"[ \t]+#+[ \t]*(?:\n|\Z)")
 # A line that is a heading, or that starts a list item (matched at the line's start).
 _HEADING = re.compile(r"\s*#+(?=\s|\Z)")
 _NEW_LINE_STARTS = re.compile(r"[ \t]*(?:#+|[-*•]|\d+[.)])(?=\s|\Z)|[ \t]*(?:\n|\Z)")
+# The words of a heading that only names its section (a title: "Security policy", "1) Overview"):
+# none is a modal, a negation, a verb, data or a destination, so a heading of these alone, of a
+# few words (``_TITLE_LENGTH``), states no rule. Any other word, and the heading may state one.
+_TITLE_WORDS = frozenset(
+    {"policy", "policies", "security", "rule", "rules", "guideline", "guidelines", "standard", "standards"}
+    | {"overview", "introduction", "intro", "summary", "scope", "purpose", "background", "definitions"}
+    | {"glossary", "appendix", "section", "part", "chapter", "contents", "notes", "general", "version"}
+    | {"revision", "history", "changelog", "company", "organisation", "organization", "acceptable", "use"}
+    | {"usage", "governance", "compliance", "agent", "agents", "the", "of", "and", "for", "our", "a", "an"}
+)
+_TITLE_LENGTH = 4
 # What may join two clauses that are each placed: left over, they say nothing on their own.
 _CONNECTIVES = frozenset({"and", "but", "or", "so", "also", "then", "while", "whereas", "yet", "however"})
 
@@ -190,6 +201,14 @@ def _content(policy: str, start: int, end: int) -> Iterator[tuple[int, int]]:
         yield begin, stop
 
 
+def _title(policy: str, start: int, end: int) -> bool:
+    """Whether the statement ``policy[start:end]`` is a heading that only names its section: a few
+    words, each of :data:`_TITLE_WORDS` (numbers aside). Not reported when placed nowhere; any heading
+    that may state a rule is, as any other statement."""
+    words = [w for w in _WORD.findall(policy, start, end) if not w.isdigit()]
+    return _on_heading(policy, start) and len(words) <= _TITLE_LENGTH and {w.lower() for w in words} <= _TITLE_WORDS
+
+
 def _on_heading(policy: str, position: int) -> bool:
     """Whether the line *position* is on is a heading."""
     return _HEADING.match(policy, policy.rfind("\n", 0, position) + 1) is not None
@@ -212,12 +231,13 @@ def _covering(found: Split, policy: str) -> Iterator[str]:
 def _not_split(policy: str, found: Split) -> list[Unclear]:
     """Each statement of the policy the split placed nowhere, or placed only in part (a word left
     over that is not a connective), reported once with :data:`NOT_SPLIT`: a sentence the model left
-    out is never silently lost. Each text the split placed places one occurrence of it in the
-    policy, one no other text placed when there is one: a rule for one of two identical sentences
-    never places both, since the other may be read in another context (under another heading, after
-    a sentence naming a destination). But a statement repeated straight after itself, with nothing
-    between them but blanks and markers (:data:`_MARKER`), is in the same context: it is placed when
-    the one before it is."""
+    out is never silently lost. A heading that only names its section (:func:`_title`) is none.
+
+    Each text the split placed places one occurrence of it in the policy, one no other text placed
+    when there is one: a rule for one of two identical sentences never places both, since the other
+    may be read in another context (under another heading, after a sentence naming a destination).
+    But a statement repeated straight after itself, with nothing between them but blanks and
+    markers (:data:`_MARKER`), is in the same context: it is placed when the one before it is."""
     covered = bytearray(len(policy))
     claimed: list[tuple[int, int]] = []
     for text in _covering(found, policy):
@@ -232,7 +252,7 @@ def _not_split(policy: str, found: Split) -> list[Unclear]:
     previous: tuple[list[str], int, bool] | None = None  # its words, its end, whether it is placed
     for start, end in _statement_spans(policy):
         rest = "".join(" " if covered[i] else policy[i] for i in range(start, end))
-        placed = not any(w.lower() not in _CONNECTIVES for w in _WORD.findall(rest))
+        placed = not any(w.lower() not in _CONNECTIVES for w in _WORD.findall(rest)) or _title(policy, start, end)
         words = policy[start:end].split()
         if not placed and previous is not None:
             placed = previous[2] and previous[0] == words and _MARKER.fullmatch(policy, previous[1], start) is not None
