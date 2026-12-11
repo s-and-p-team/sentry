@@ -360,7 +360,9 @@ def _whole_at(policy: str, start: int, end: int) -> str | None:
     if _ENDS_WITH_STOP.search(found):
         return found if not after or after[0].isspace() or _ENDS_WITH_WIDE_STOP.search(found) else None
     if _CLOSING.match(after) and _on_heading(policy, end):
-        return found
+        # Before a heading's closing #s only when the statement ends there (``_content``'s
+        # ``_CLOSING_TAIL``), not when it goes on to the next line.
+        return found if (start, end) in set(_statement_spans(policy)) else None
     return found if not after.strip() or after[: len(after) - len(after.lstrip())].count("\n") else None
 
 

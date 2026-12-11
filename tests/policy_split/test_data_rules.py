@@ -1048,3 +1048,18 @@ def test_two_texts_of_one_clause_never_place_two_copies(sentence, kept, sibling)
     assert [r.text for r in found.role_rules] == [kept] and found.unmatched == [sibling]
     reported = [u.text for u in found.unclear if u.reason.startswith("not split")]
     assert reported == ["Billing agent", "Support agent", sentence]
+
+
+def test_a_quote_ending_at_closing_hashes_the_statement_goes_on_past_is_not_whole():
+    """Review round 2 of #19: the quote check took the words before a heading's closing "#" as a
+    whole sentence though the statement goes on to the next line ("unless approved."), so the two
+    disagreed. The whole statement is quoted whole; its first line alone is refused."""
+    policy = "# Rules. Contractors must not push secrets #\nunless approved."
+    part, whole = "Contractors must not push secrets", "Contractors must not push secrets #\nunless approved."
+    with fake_llm(pii(part), quotes=[part], unclear=[Unclear(text="Rules.", reason="r")]):
+        found = split(policy, *FACTS)
+    assert found.data_rules == []
+    assert [u.reason.split(":")[0] for u in found.unclear if u.text == part] == ["not quoted verbatim"]
+    with fake_llm(pii(whole), unclear=[Unclear(text="Rules.", reason="r")]) as seam:
+        found = split(policy, *FACTS)
+    assert [r["source_text"] for r in found.data_rules] == [whole] and seam.call_count == 1
