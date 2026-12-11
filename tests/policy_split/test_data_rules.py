@@ -783,3 +783,35 @@ def test_a_sentence_ending_in_a_full_width_stop_is_whole_with_no_space_after():
     with fake_llm(rule) as seam:
         found = split(f"{sentence}Testers may read issues.", *FACTS)
     assert [r["source_text"] for r in found.data_rules] == [sentence] and seam.call_count == 1
+
+
+# --- the statements and the quote check agree (#19) ---------------------------------------------
+
+ADMINS_JA = "管理者は個人データをGitHubに送ってはならない。"
+
+
+def pii(text: str) -> DataRule:
+    return DataRule(text=text, regulatory_tags=["PII"], destination_types=["github"], outcome="block")
+
+
+@pytest.mark.parametrize(
+    "closed",
+    [
+        "「契約者は送ってはならない。」",
+        "『契約者は送ってはならない！』",
+        "（契約者は送ってはならない？）",
+        "【契約者は送ってはならない。】",
+        "(契約者は送ってはならない。)",
+        '"契約者は送ってはならない。"',
+    ],
+)
+def test_a_closing_bracket_after_a_full_width_stop_belongs_to_the_statement_it_closes(closed):
+    """#19: the bracket started the next statement, so neither sentence could be quoted whole."""
+    with fake_llm(pii(ADMINS_JA)) as seam:
+        found = split(closed + ADMINS_JA, *FACTS)
+    assert [r["source_text"] for r in found.data_rules] == [ADMINS_JA] and seam.call_count == 1
+    assert found.unclear == [Unclear(text=closed, reason="not split: the split placed it nowhere")]
+    with fake_llm(pii(closed)) as seam:
+        found = split(closed + ADMINS_JA, *FACTS)
+    assert [r["source_text"] for r in found.data_rules] == [closed] and seam.call_count == 1
+    assert [u.text for u in found.unclear] == [ADMINS_JA]

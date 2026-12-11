@@ -139,8 +139,10 @@ def _allowed(entry: str, policy: str) -> str | None:
 # Where a statement of the policy may end: after its final punctuation, or at a line's end; either
 # only when what follows does not go on in lower case (an abbreviation, a line wrapped mid-sentence),
 # but always before a heading, a list item or a blank line, and at a heading's own line end. A
-# heading is reported like any other statement the split placed nowhere.
-_BREAK = re.compile(r"[.!?…][\"')\]]*(?=\s)|[。！？]|\n")
+# heading is reported like any other statement the split placed nowhere. A closing quote or
+# bracket after a stop, ASCII or full-width, belongs to the statement it closes.
+_CLOSERS = "\"')\\]」』）】"
+_BREAK = re.compile(rf"[.!?…][{_CLOSERS}]*(?=\s)|[。！？][{_CLOSERS}]*|\n")
 # A list marker, or a heading's, at a statement's start: not part of what it says.
 _MARKER = re.compile(r"\s*(?:(?:[-*•]|\d+[.)]|#+)(?=\s|\Z))?\s*")
 # A line that is a heading, or that starts a list item (matched at the line's start).
@@ -251,10 +253,10 @@ def _verbatim(clause: str, policy: str) -> str | None:
 # Where a sentence of the policy may begin: the policy's start, after a sentence's end, or at the
 # start of a line (after a list marker, or a heading's markers); and where it may end.
 # The stops are the statements' (``_BREAK``): ``.!?…`` before whitespace, and the full-width
-# ``。！？`` with or without it.
-_STARTS = re.compile(r"(?:(?:\A|\n)\s*(?:(?:[-*•]|\d+[.)]|#+)\s+)?|[.!?…][\"')\]]*\s+|[。！？][\"')\]]*\s*)\Z")
-_ENDS_WITH_STOP = re.compile(r"[.!?…。！？][\"')\]]*\Z")
-_ENDS_WITH_WIDE_STOP = re.compile(r"[。！？][\"')\]]*\Z")
+# ``。！？`` with or without it; each with the quotes and brackets it closes (``_CLOSERS``).
+_STARTS = re.compile(rf"(?:(?:\A|\n)\s*(?:(?:[-*•]|\d+[.)]|#+)\s+)?|[.!?…][{_CLOSERS}]*\s+|[。！？][{_CLOSERS}]*\s*)\Z")
+_ENDS_WITH_STOP = re.compile(rf"[.!?…。！？][{_CLOSERS}]*\Z")
+_ENDS_WITH_WIDE_STOP = re.compile(rf"[。！？][{_CLOSERS}]*\Z")
 
 
 def _full_sentence(clause: str, policy: str) -> str | None:
