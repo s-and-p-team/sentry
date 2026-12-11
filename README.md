@@ -314,14 +314,18 @@ mine = split(agent_text, own_operations, {"support-bot": agents["support-bot"]},
   `already_allowed` entry covers is reported in `unclear` as `not split`. So is one covered
   only in part, when a word other than a connective ("and", "but") is left over: a compound
   sentence whose second clause the model dropped is reported whole. Each text placed covers
-  one occurrence: one another text covered, when it overlaps one (two texts of one clause, such
-  as `X.` and `X`, or `X` and `and X`), else one no other text covered. One text placed several
-  times, anywhere in the split (role rules of one clause, one per operation; data rules of one
-  sentence; a rule kept and its sibling in `unmatched` or `unclear`; its final stop aside),
-  places it once, so rules for one of two identical sentences place only one: the other may be read in another context (another
+  one occurrence. The texts are taken longest first, and each takes an occurrence another text
+  covered when it overlaps one, else one no other text covered: so a text and the texts inside it
+  (`X.` and `X`, `X` and `and X`, a sentence and the same sentence after its context, a clause
+  in two halves) cover one copy, whichever order the split gives them in (checked over random
+  policies with repeated statements). One text placed several times, anywhere in the split
+  (role rules of one clause, one per operation; data rules of one sentence; a rule kept and its
+  sibling in `unmatched` or `unclear`; whitespace and its final stop aside), places it once. So rules for one of two
+  identical sentences place only one: the other may be read in another context (another
   heading, a sentence naming a destination). A statement repeated straight after itself on the
   same line, with only spaces between, is in the same context and is placed with the one before
-  it; a copy on another line (the next list item, after a blank line) may not be, and is not. The report adds to the split, never removes a rule.
+  it; a copy on another line (the next list item, after a blank line) may not be, and is not.
+  The report adds to the split, never removes a rule.
   An `already_allowed` entry that is not verbatim is left out; one that is a clause, not a
   whole sentence, is carried but covers nothing.
 - **A grant names what it allows.** An empty `operations` or `agents` means "every". A grant

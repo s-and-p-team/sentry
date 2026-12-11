@@ -235,12 +235,18 @@ def _on_heading(policy: str, position: int) -> bool:
 _STOPS_AT_END = re.compile(rf"[\s.!?…。！？;:,{_CLOSERS}]*\Z")
 
 
-def _covering(found: Split, policy: str) -> Iterator[str]:
-    """The texts of the policy the split placed: its kept role rules' clauses, its data rules'
-    sentences, its reports (unclear, unmatched without the reason it was refused for) and the whole
-    sentences allowed anyway. Each text once, whitespace aside, wherever it is in the split: several
-    rules or entries of one text (one rule per operation or kind of data, a rule kept and its sibling
-    refused) place one occurrence of it, since which occurrence each was written for cannot be told."""
+def _covering(found: Split, policy: str) -> list[str]:
+    """The texts of the policy the split placed: its kept role rules' clauses, its
+    data rules' sentences, its reports (unclear, unmatched without the reason it was refused for)
+    and the whole sentences allowed anyway.
+
+    - Each text once, whitespace and final stops aside, wherever it is in the split: several rules
+      or entries of one text (one rule per operation or kind of data, a rule kept and its sibling
+      refused) place one occurrence of it, since which occurrence each was written for cannot be
+      told.
+    - Longest first (in the split's order among texts of one length): a text is claimed before any
+      text it contains, so the shorter takes the copy the longer placed (:func:`_not_split`), never
+      another section's."""
     unmatched = []
     for entry in found.unmatched:
         for reason in (NOT_VERBATIM, KIND_UNCLEAR, GRANT_NAMES_NOTHING):
@@ -253,11 +259,12 @@ def _covering(found: Split, policy: str) -> Iterator[str]:
         *unmatched,
         *(a for a in found.already_allowed if _full_sentence(a, policy) is not None),
     ]
-    seen: set[str] = set()
+    out: dict[str, str] = {}
     for text in texts:
-        if (key := _STOPS_AT_END.sub("", " ".join(text.split()))) not in seen:
-            seen.add(key)
-            yield text
+        key = _STOPS_AT_END.sub("", " ".join(text.split()))
+        if key not in out:
+            out[key] = text
+    return sorted(out.values(), key=lambda text: -len(" ".join(text.split())))
 
 
 def _not_split(policy: str, found: Split) -> list[Unclear]:
@@ -265,14 +272,15 @@ def _not_split(policy: str, found: Split) -> list[Unclear]:
     over that is not a connective), reported once with :data:`NOT_SPLIT`: a sentence the model left
     out is never silently lost. A heading that only names its section (:func:`_title`) is none.
 
-    Each text the split placed places one occurrence of it in the policy: one another text placed,
-    when it overlaps one (two texts of one clause never place two copies), else one no other text
-    placed when there is one: a rule for one of two identical sentences never places both, since
-    the other may be read in another context (under another heading, after a sentence naming a
-    destination). But a statement repeated straight after itself on the same line, with only spaces
-    between them, is in the same context: it is placed when the one before it is. On another line it
-    may not be (a list item under another, a lead-in before a blank line): it is placed by its own
-    text."""
+    Each text the split placed places one occurrence of it in the policy, taken longest first
+    (:func:`_covering`): one another text placed, when it overlaps one, else one no other text
+    placed when there is one, else the first. So a text and the texts inside it place one copy,
+    whatever order the split gives them in. A rule for one of two identical sentences never places
+    both, since the other may be read in another context (under another heading, after a sentence
+    naming a destination). But a statement repeated straight after itself on the same line, with
+    only spaces between them, is in the same context: it is placed when the one before it is. On
+    another line it may not be (a list item under another, a lead-in before a blank line): it is
+    placed by its own text."""
     covered = bytearray(len(policy))
     claimed: list[tuple[int, int]] = []
     for text in _covering(found, policy):

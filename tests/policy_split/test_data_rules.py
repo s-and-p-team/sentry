@@ -1063,3 +1063,103 @@ def test_a_quote_ending_at_closing_hashes_the_statement_goes_on_past_is_not_whol
     with fake_llm(pii(whole), unclear=[Unclear(text="Rules.", reason="r")]) as seam:
         found = split(policy, *FACTS)
     assert [r["source_text"] for r in found.data_rules] == [whole] and seam.call_count == 1
+
+
+SLACK = "Agents must not send PII to Slack."
+DOCS = f"Only the docs team is covered here. {SLACK}"
+
+
+@pytest.mark.parametrize("longest_first", [False, True])
+def test_a_text_and_one_containing_it_place_one_copy_whichever_comes_first(longest_first):
+    """Review round 3 of #19: the shorter text, claimed first, took the Everyone section's copy, and
+    the longer then took the docs team's as free: the Everyone copy was placed by a rule of the docs
+    team's sentence, enforced as nothing and not reported. Texts are claimed longest first."""
+    policy = f"## Everyone\n{SLACK}\n\n## Docs team\n{DOCS}"
+    rules = (pii(DOCS), pii(SLACK)) if longest_first else (pii(SLACK), pii(DOCS))
+    headings = [Unclear(text="Everyone", reason="r"), Unclear(text="Docs team", reason="r")]
+    with fake_llm(*rules, unclear=headings):
+        found = split(policy, *FACTS)
+    assert [u.text for u in found.unclear if u.reason.startswith("not split")] == [SLACK]
+
+
+def _random_placement(rng) -> tuple[str, list[str], int]:
+    """A random policy of a few statements, some repeated in other lines, and the texts a split
+    could place some of them with: a statement whole, without its stop, two statements of a line,
+    or split in two; and pieces of it. And how many statements those texts are for."""
+    from sentry.policy_split.split import _statement_spans
+
+    words = "agents must not send PII to Slack bots log and".split()
+
+    def statement():
+        text = " ".join(rng.choice(words) for _ in range(rng.randint(2, 4)))
+        return text[0].upper() + text[1:] + rng.choice([".", ".", "!"])
+
+    pool = [statement() for _ in range(rng.randint(1, 3))]
+    lines = []
+    for _ in range(rng.randint(1, 4)):
+        line: list[str] = []
+        for _ in range(rng.randint(1, 3)):
+            chosen = rng.choice(pool)
+            if not line or line[-1] != chosen:
+                line.append(chosen)
+        lines.append(rng.choice(["", "- ", "# "]) + " ".join(line))
+    policy = "\n".join(lines)
+    spans = list(_statement_spans(policy))
+    placed = sorted(rng.sample(range(len(spans)), rng.randint(0, len(spans))))
+    texts: list[str] = []
+    for i in placed:
+        text = policy[spans[i][0] : spans[i][1]]
+        ws, r = text.split(), rng.random()
+        if r < 0.3 or len(ws) < 2:
+            texts.append(text)
+        elif r < 0.5:
+            texts.append(text.rstrip(".!"))
+        elif r < 0.7 and i + 1 in placed and spans[i + 1][0] - spans[i][1] <= 1:
+            texts.append(policy[spans[i][0] : spans[i + 1][1]])
+        else:
+            cut = rng.randint(1, len(ws) - 1)
+            texts += [" ".join(ws[:cut]), " ".join(ws[cut:])]
+        for _ in range(rng.randint(0, 2)):
+            a = rng.randrange(len(ws))
+            texts.append(" ".join(ws[a : rng.randint(a + 1, len(ws))]) + rng.choice(["", ".", ",", ";", ":"]))
+    rng.shuffle(texts)
+    return policy, texts, len(placed)
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_texts_written_for_some_statements_never_place_more_of_them(seed):
+    """Review round 3 of #19: random policies with repeated statements, and the texts of a split
+    placing some of them (whole, without the stop, two at once, in parts, and pieces of each), in a
+    random order, as unclear entries or data rules: the statements left unreported (a title or
+    connectives alone aside) are never more than those the texts were written for. Every copy more
+    would be one placed by another's texts, enforced as nothing and not reported."""
+    import random
+
+    from sentry.policy_split.split import _CONNECTIVES, _WORD, _statement_spans, _title
+
+    rng = random.Random(seed)
+    found_wider = []
+    for _ in range(1000):
+        policy, texts, placed = _random_placement(rng)
+        as_rules = {t: rng.random() < 0.5 for t in texts}
+        draft = Draft(
+            data_rules=[DataRule(text=t, regulatory_tags=["PII"], outcome="block") for t in texts if as_rules[t]],
+            unclear=[Unclear(text=t, reason="r") for t in texts if not as_rules[t]],
+        )
+
+        def answer(messages, schema=Draft, *, settings=None, draft=draft):
+            return draft if schema is Draft else Quote(text="not in the policy")
+
+        with patch(_SEAM, side_effect=answer):
+            found = split(policy, *FACTS)
+        reported = {u.text for u in found.unclear if u.reason.startswith("not split")}
+        unreported = [
+            (s, e)
+            for s, e in _statement_spans(policy)
+            if policy[s:e] not in reported
+            and not _title(policy, s, e)
+            and any(w.lower() not in _CONNECTIVES for w in _WORD.findall(policy, s, e))
+        ]
+        if len(unreported) > placed:
+            found_wider.append((policy, texts))
+    assert found_wider == []
