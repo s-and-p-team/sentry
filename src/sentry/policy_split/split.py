@@ -214,7 +214,10 @@ def _not_split(policy: str, found: Split) -> list[Unclear]:
     over that is not a connective), reported once with :data:`NOT_SPLIT`: a sentence the model left
     out is never silently lost. Each text the split placed places one occurrence of it in the
     policy, one no other text placed when there is one: a rule for one of two identical sentences
-    never places both."""
+    never places both, since the other may be read in another context (under another heading, after
+    a sentence naming a destination). But a statement repeated straight after itself, with nothing
+    between them but blanks and markers (:data:`_MARKER`), is in the same context: it is placed when
+    the one before it is."""
     covered = bytearray(len(policy))
     claimed: list[tuple[int, int]] = []
     for text in _covering(found, policy):
@@ -226,9 +229,15 @@ def _not_split(policy: str, found: Split) -> list[Unclear]:
         claimed.append((start, end))
         covered[start:end] = b"\x01" * (end - start)
     out: dict[str, Unclear] = {}
+    previous: tuple[list[str], int, bool] | None = None  # its words, its end, whether it is placed
     for start, end in _statement_spans(policy):
         rest = "".join(" " if covered[i] else policy[i] for i in range(start, end))
-        if any(w.lower() not in _CONNECTIVES for w in _WORD.findall(rest)):
+        placed = not any(w.lower() not in _CONNECTIVES for w in _WORD.findall(rest))
+        words = policy[start:end].split()
+        if not placed and previous is not None:
+            placed = previous[2] and previous[0] == words and _MARKER.fullmatch(policy, previous[1], start) is not None
+        previous = (words, end, placed)
+        if not placed:
             where = "part of it" if any(covered[start:end]) else "it"
             text = policy[start:end]
             out.setdefault(text, Unclear(text=text, reason=f"{NOT_SPLIT}: the split placed {where} nowhere"))

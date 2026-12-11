@@ -565,16 +565,41 @@ def test_a_rule_for_one_of_two_identical_sentences_places_one_of_them():
         )
 
 
-def test_several_rules_of_one_sentence_place_it_once():
-    policy = f"{LEVELS}\n{LEVELS}"
+@pytest.mark.parametrize(
+    ("policy", "reported"),
+    [
+        (f"{LEVELS}\nBe kind.\n{LEVELS}", [LEVELS]),  # the second, after another statement: placed by no rule
+        (f"{LEVELS}\n## Vendors\n{LEVELS}", ["Vendors", LEVELS]),  # after a heading, too
+        (f"{LEVELS}\n{LEVELS}", []),  # #19: repeated straight after: what the rules say of the first, it says
+        (f"- {LEVELS}\n\n- {LEVELS} {LEVELS}", []),
+    ],
+)
+def test_several_rules_of_one_sentence_place_it_once_and_its_repetition(policy, reported):
+    """The two rules of one sentence place one occurrence of it. #19: one repeated straight after
+    it, with nothing between them but a list marker or a blank, says what it says where it is: it
+    is placed with it. One after anything else may be read in another context (another heading, a
+    sentence naming a destination): it is still reported."""
     levels = [
         DataRule(text=LEVELS, classification_levels=[level], destination_categories=["external"], outcome="block")
         for level in ("CONFIDENTIAL", "RESTRICTED")
     ]
-    with fake_llm(*levels):
+    with fake_llm(*levels, unclear=[Unclear(text="Be kind.", reason="no rule")]):
         found = split(policy, *FACTS)
     assert len(found.data_rules) == 2
-    assert [u.text for u in found.unclear] == [LEVELS], "the second sentence is placed by no rule"
+    assert [u.text for u in found.unclear if u.reason.startswith("not split")] == reported
+
+
+def test_a_repetition_of_a_sentence_placed_in_part_is_reported_with_it():
+    sentence = "Only testers close an issue, and only developers may reopen one."
+    from sentry.policy_split import RoleRule
+
+    close = RoleRule(
+        text="Only testers close an issue", kind="restrict", operations=["GitHub.issue_write.close"], roles=["tester"]
+    )
+    with patch(_SEAM, return_value=Draft(role_rules=[close])):
+        found = split(f"{sentence} {sentence}", {"GitHub.issue_write.close": "close"}, AGENTS, ROLES, CATALOGUE,
+                      VOCABULARY)  # fmt: skip
+    assert found.unclear == [Unclear(text=sentence, reason="not split: the split placed part of it nowhere")]
 
 
 @pytest.mark.parametrize(

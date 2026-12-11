@@ -309,7 +309,10 @@ mine = split(agent_text, own_operations, {"support-bot": agents["support-bot"]},
   only in part, when a word other than a connective ("and", "but") is left over: a compound
   sentence whose second clause the model dropped is reported whole. Each text placed covers
   one occurrence (one no other text covered, when there is one), so a rule for one of two
-  identical sentences places only one. The report adds to the split, never removes a rule.
+  identical sentences places only one: the other may be read in another context (another
+  heading, a sentence naming a destination). A statement repeated straight after itself, with
+  nothing but blanks or markers between, is in the same context and is placed with the one
+  before it. The report adds to the split, never removes a rule.
   An `already_allowed` entry that is not verbatim is left out; one that is a clause, not a
   whole sentence, is carried but covers nothing.
 - **A grant names what it allows.** An empty `operations` or `agents` means "every". A grant
