@@ -270,12 +270,14 @@ def _not_split(policy: str, found: Split) -> list[Unclear]:
     only names its section (:func:`_title`) is none.
 
     A statement is placed when one text the split placed covers all it says (its words but
-    connectives, and its symbols, each whole): texts covering parts of it never add up. And only
-    where the text is unambiguous: where its words occur exactly once, whatever the blanks between
-    them (:func:`_occurrences`, a superset of the places the model's own text may be read at). A
-    text that occurs twice or more covers nothing, since which copy it was written for cannot be
-    told, and a copy may be read in another context (under another heading, after a sentence
-    naming a destination): a sentence the policy repeats is reported.
+    connectives, and its symbols, each whole), or when texts lying each wholly inside it do, each
+    word or symbol whole inside one of them (the clauses of a compound sentence, a rule each): a
+    text crossing into another statement never adds to them. And only where a text is
+    unambiguous: where its words occur exactly once, whatever the blanks between them
+    (:func:`_occurrences`, a superset of the places the model's own text may be read at). A text
+    that occurs twice or more covers nothing, since which copy it was written for cannot be told,
+    and a copy may be read in another context (under another heading, after a sentence naming a
+    destination): a sentence the policy repeats is reported.
 
     A kept text (a rule, a sentence allowed anyway) places only the statement it starts in: one
     rule for several statements enforces what it says, not each of them, so each further statement
@@ -299,10 +301,13 @@ def _not_split(policy: str, found: Split) -> list[Unclear]:
         whole = [only for s, e, only in placings if s <= says[0][0] and says[-1][1] <= e]
         if any(only is None or only == i for only in whole):
             continue
+        inside = [(s, e) for s, e, _ in placings if start <= s and e <= end]
+        if all(any(s <= us and ue <= e for s, e in inside) for us, ue in says):
+            continue
         if whole:
             where = "quoted together with another statement by one rule; placed nowhere on its own"
         elif all(all(covered[s:e]) for s, e in says):
-            where = "placed only in pieces, by several texts; no one text covers it"
+            where = "placed only in pieces; neither one text nor texts inside it cover it whole"
         else:
             where = "the split placed part of it nowhere" if any(covered[start:end]) else "the split placed it nowhere"
         text = policy[start:end]

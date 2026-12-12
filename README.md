@@ -313,10 +313,12 @@ mine = split(agent_text, own_operations, {"support-bot": agents["support-bot"]},
   destination, a symbol (`# 🚫 Agents`) or another number (`# Agents — 0`), and the heading is
   a statement) that no one kept role rule, data rule, `unclear`, `unmatched` or
   `already_allowed` entry covers whole is reported in `unclear` as `not split`.
-  - **One text, whole.** A statement is placed only when a single text covers all it says:
-    each of its words but connectives ("and", "but"), and each symbol (`✗`, `🚫`, `&`), whole.
-    Texts covering parts of it never add up, so a compound sentence whose second clause the
-    model dropped is reported, and so is one split into clauses by two rules (both kept).
+  - **Covered whole.** A statement is placed only when all it says, each of its words but
+    connectives ("and", "but") and each symbol (`✗`, `🚫`, `&`), is covered whole: by one text,
+    or by texts each lying wholly inside the statement (its clauses, a rule each), each word
+    whole inside one of them. A text crossing into another statement never adds to them, so the
+    tail of one rule and the head of another never place the statement between them; and a
+    compound sentence whose second clause the model dropped is reported.
   - **Unambiguous.** A text covers the policy only where its words occur exactly once, whatever
     the blanks between them. One whose words occur twice or more covers nothing, since which
     copy it was written for cannot be told and a copy may be read in another context (another

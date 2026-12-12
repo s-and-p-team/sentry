@@ -576,10 +576,9 @@ def test_a_clause_no_rule_covers_reports_its_sentence():
     assert found.unclear == [Unclear(text=sentence, reason="not split: the split placed part of it nowhere")]
 
 
-def test_two_clauses_placed_by_two_rules_keep_both_and_report_their_sentence():
-    """Review round 5 of #19: texts covering parts of a statement no longer add up (pieces of two
-    rules could cover a restriction neither enforces), so a sentence split into clauses is reported,
-    noise accepted: both rules are kept."""
+def test_two_clauses_placed_by_two_rules_inside_one_statement_add_up_and_nothing_is_reported():
+    """Pieces lying each wholly inside one statement add up (the prompt's clauses of a compound
+    sentence, a rule each); round 5 of #19 keeps pieces crossing into another statement apart."""
     from sentry.policy_split import RoleRule
 
     sentence = "Only testers close an issue, and the QA sign-off agent is used by testers only."
@@ -590,10 +589,7 @@ def test_two_clauses_placed_by_two_rules_keep_both_and_report_their_sentence():
     ]  # fmt: skip
     with patch(_SEAM, return_value=Draft(role_rules=rules)):
         found = split(sentence, {"c": "close"}, AGENTS, ROLES, CATALOGUE, VOCABULARY)
-    assert found.role_rules == rules
-    assert found.unclear == [
-        Unclear(text=sentence, reason="not split: placed only in pieces, by several texts; no one text covers it")
-    ]
+    assert found.role_rules == rules and found.unclear == []
 
 
 def test_list_markers_and_blank_lines_are_not_reported_and_headings_are_reported_without_markers():
@@ -1156,8 +1152,13 @@ def _random_policy_and_quotes(rng) -> tuple[str, list[tuple[int, int]]]:
     quotes = []
     for _ in range(rng.randint(1, 6)) if spans else ():
         i, r = rng.randrange(len(spans)), rng.random()
-        if r < 0.25:
+        if r < 0.2:
             start, end = spans[i]
+        elif r < 0.35:  # a statement in clauses: consecutive pieces of its words
+            cuts = [k + 1 for k in range(*spans[i]) if policy[k] == " "]
+            edges = [spans[i][0], *sorted(rng.sample(cuts, min(len(cuts), rng.randint(1, 2)))), spans[i][1]]
+            quotes += [(a, b) for a, b in zip(edges, edges[1:]) if policy[a:b].strip()]
+            continue
         elif r < 0.45 and i + 1 < len(spans):
             start, end = spans[i][0], spans[i + 1][1]
         else:
@@ -1167,16 +1168,22 @@ def _random_policy_and_quotes(rng) -> tuple[str, list[tuple[int, int]]]:
             start, end = sorted(rng.sample(bounds, 2)) if len(bounds) > 1 else (low, high)
         if policy[start:end].strip():
             quotes.append((start, end))
-    return policy, quotes
+    # Each place without its blanks around it: where the split's text of it lies.
+    return policy, [
+        (s + len(policy[s:e]) - len(policy[s:e].lstrip()), e - len(policy[s:e]) + len(policy[s:e].rstrip()))
+        for s, e in quotes
+    ]
 
 
 @pytest.mark.parametrize("seed", range(5))
 def test_no_copy_of_a_statement_is_placed_by_texts_quoting_another(seed):
     """Review rounds 4 and 5 of #19, by construction: random policies with repeated statements, and
-    the split's texts each quoting one place of it, as kept role rules or as reports, in a random
-    order. Each copy of a statement is reported (a title aside) unless one text's own place covers
-    all it says, and, for a kept rule, the statement is the one the rule starts in: none is placed
-    by a text quoting another copy, by pieces of several texts, or by a rule for another statement."""
+    the split's texts each quoting one place of it (clauses of a statement among them), as kept
+    role rules or as reports, in a random order. Each copy of a statement is reported (a title
+    aside) unless one text's own place covers all it says, and, for a kept rule, the statement is
+    the one the rule starts in; or the places of texts lying wholly inside it cover each word of it
+    whole. None is placed by a text quoting another copy, by pieces crossing into it, or by a rule
+    for another statement."""
     import random
 
     from sentry.policy_split import RoleRule
@@ -1209,7 +1216,7 @@ def test_no_copy_of_a_statement_is_placed_by_texts_quoting_another(seed):
                 and says[-1][1] <= e
                 and (not kept or next(j for j, (_, stop) in enumerate(statements) if stop > s) == i)
                 for s, e, kept in quotes
-            )
+            ) or all(any(start <= s <= us and ue <= e <= end for s, e, _ in quotes) for us, ue in says)
             if not placed:
                 misses.append((policy, quotes, policy[start:end]))
     assert misses == []
@@ -1239,7 +1246,7 @@ def test_pieces_of_two_texts_never_add_up_to_a_statement():
     draft = Draft(role_rules=[grant("Agents may read the wiki. Agents must not post"),
                               grant("secrets to GitHub. Agents may open tickets")])  # fmt: skip
     assert not_split(f"{WIKI} {POST} {TICKETS}", draft) == [
-        (POST, "placed only in pieces, by several texts; no one text covers it"),
+        (POST, "placed only in pieces; neither one text nor texts inside it cover it whole"),
         (TICKETS, SPANNED),
     ]
 
@@ -1280,3 +1287,17 @@ def test_a_symbol_is_said_and_must_be_covered(symbol):
         (policy, "the split placed part of it nowhere")
     ]
     assert not_split(policy, Draft(role_rules=[grant(policy)])) == []
+
+
+def test_a_piece_crossing_into_a_neighbouring_statement_never_adds_to_one_inside():
+    """Round 5 of #19, kept with in-statement pieces: one piece inside the restriction and one
+    crossing into it from the sentence before leave it reported, though together they cover it."""
+    draft = Draft(role_rules=[grant("Agents may read the wiki. Agents must not post"), grant("secrets to GitHub.")])
+    assert not_split(f"{WIKI} {POST}", draft) == [
+        (POST, "placed only in pieces; neither one text nor texts inside it cover it whole")
+    ]
+
+
+def test_a_word_split_between_two_pieces_inside_a_statement_is_not_covered():
+    draft = Draft(role_rules=[grant("Agents must not post secrets to Git"), grant("Hub.")])
+    assert [t for t, _ in not_split(POST, draft)] == [POST]
