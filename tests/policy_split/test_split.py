@@ -222,7 +222,9 @@ def test_a_clause_that_is_not_verbatim_is_asked_for_again_and_the_verbatim_retry
     paraphrase = CLOSE.model_copy(update={"text": "Issues may be closed only by testers"})
     with fake_llm(paraphrase, QA, quotes=["Only testers close an issue"]) as seam:
         found = split(COMPOUND, *FACTS)
-    assert found.role_rules == [CLOSE, QA] and found.unmatched == [] and found.unclear == []
+    assert found.role_rules == [CLOSE, QA] and found.unmatched == []
+    # #19, review round 5: two clauses' texts do not add up to their sentence, which is reported.
+    assert [(u.text, u.reason.split(":")[0]) for u in found.unclear] == [(COMPOUND, "not split")]
     # One retry, for that rule alone, handed the policy and the text that was not verbatim.
     (retry,) = retries(seam)
     system, human = retry

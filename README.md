@@ -311,20 +311,24 @@ mine = split(agent_text, own_operations, {"support-bot": agents["support-bot"]},
   number only as its leading section number, in ASCII digits (`# Security policy`, `## 1) Overview`,
   `## Section 2: Scope`), is a title and none: any other word, a modal, a verb, data, a
   destination, a symbol (`# 🚫 Agents`) or another number (`# Agents — 0`), and the heading is
-  a statement) that no kept role rule, data rule, `unclear`, `unmatched` or
-  `already_allowed` entry covers is reported in `unclear` as `not split`. So is one covered
-  only in part, when a word other than a connective ("and", "but") is left over: a compound
-  sentence whose second clause the model dropped is reported whole. A text placed covers
-  the policy only where it is unambiguous: where its words occur exactly once, whatever the
-  blanks between them. A text whose words occur twice or more covers nothing, since which copy
-  it was written for cannot be told and a copy may be read in another context (another heading,
-  a list item under a lead-in, a sentence naming a destination). So a sentence the policy
-  repeats is reported, the copy its rules were written for too, unless each copy is quoted
-  unambiguously (with a sentence around it that the policy has once). A statement is placed
-  when every word of it but connectives is covered so.
-  The report adds to the split, never removes a rule.
-  An `already_allowed` entry that is not verbatim is left out; one that is a clause, not a
-  whole sentence, is carried but covers nothing.
+  a statement) that no one kept role rule, data rule, `unclear`, `unmatched` or
+  `already_allowed` entry covers whole is reported in `unclear` as `not split`.
+  - **One text, whole.** A statement is placed only when a single text covers all it says:
+    each of its words but connectives ("and", "but"), and each symbol (`✗`, `🚫`, `&`), whole.
+    Texts covering parts of it never add up, so a compound sentence whose second clause the
+    model dropped is reported, and so is one split into clauses by two rules (both kept).
+  - **Unambiguous.** A text covers the policy only where its words occur exactly once, whatever
+    the blanks between them. One whose words occur twice or more covers nothing, since which
+    copy it was written for cannot be told and a copy may be read in another context (another
+    heading, a list item under a lead-in, a sentence naming a destination). So a sentence the
+    policy repeats is reported, the copy its rules were written for too.
+  - **A rule places one statement.** A kept role rule, data rule or `already_allowed` entry
+    places only the statement its text starts in: one that quotes more than one statement
+    reports each further one (`quoted together with another statement by one rule`). A report
+    (`unclear`, `unmatched`) places all it spans: its text is shown.
+  - The report adds to the split, never removes a rule. An `already_allowed` entry that is
+    not verbatim is left out; one that is a clause, not a whole sentence, is carried but covers
+    nothing.
 - **A grant names what it allows.** An empty `operations` or `agents` means "every". A grant
   whose operations and agents each cover every one given (empty, or listing each of two or
   more given; naming the only one given is naming it) would open

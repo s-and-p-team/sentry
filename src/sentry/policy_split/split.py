@@ -238,46 +238,75 @@ def _on_heading(policy: str, position: int) -> bool:
     return _HEADING.match(policy, policy.rfind("\n", 0, position) + 1) is not None
 
 
-def _covering(found: Split, policy: str) -> Iterator[str]:
-    """The texts of the policy the split placed: its kept role rules' clauses, its data rules'
-    sentences, its reports (unclear, unmatched without the reason it was refused for) and the whole
-    sentences allowed anyway."""
-    yield from (r.text for r in found.role_rules)
-    yield from (r.get("source_text") or "" for r in found.data_rules)
-    yield from (u.text for u in found.unclear)
+def _covering(found: Split, policy: str) -> Iterator[tuple[str, bool]]:
+    """The texts of the policy the split placed, each with whether it is kept output (a rule, or a
+    sentence allowed anyway) rather than a report: its kept role rules' clauses, its data rules'
+    sentences, the whole sentences allowed anyway; its reports (unclear, unmatched without the
+    reason it was refused for)."""
+    yield from ((r.text, True) for r in found.role_rules)
+    yield from ((r.get("source_text") or "", True) for r in found.data_rules)
+    yield from ((a, True) for a in found.already_allowed if _full_sentence(a, policy) is not None)
+    yield from ((u.text, False) for u in found.unclear)
     for entry in found.unmatched:
         for reason in (NOT_VERBATIM, KIND_UNCLEAR, GRANT_NAMES_NOTHING):
             entry = entry.removeprefix(f"{reason}: ")
-        yield entry
-    yield from (a for a in found.already_allowed if _full_sentence(a, policy) is not None)
+        yield entry, False
+
+
+# What a statement says, to be placed: its words but connectives, and every symbol ("✗", "🚫",
+# "&", "%"): a character that is no blank, no word's and no plain punctuation.
+_PLAIN = "\\.,;:!?'\"()\\[\\]{}\\-–—/…。！？「」『』（）【】"
+_SAYS = re.compile(rf"\w+|[^\s\w{_PLAIN}]")
+
+
+def _says(policy: str, start: int, end: int) -> list[tuple[int, int]]:
+    """The spans of what ``policy[start:end]`` says (:data:`_SAYS`), connectives aside."""
+    return [m.span() for m in _SAYS.finditer(policy, start, end) if m.group().lower() not in _CONNECTIVES]
 
 
 def _not_split(policy: str, found: Split) -> list[Unclear]:
-    """Each statement of the policy the split placed nowhere, or placed only in part (a word left
-    over that is not a connective), reported once with :data:`NOT_SPLIT`: a sentence the model left
-    out is never silently lost. A heading that only names its section (:func:`_title`) is none.
+    """Each statement of the policy the split placed nowhere, or placed only in part, reported once
+    with :data:`NOT_SPLIT`: a sentence the model left out is never silently lost. A heading that
+    only names its section (:func:`_title`) is none.
 
-    A text the split placed covers the policy only where it is unambiguous: where its words occur
-    exactly once, whatever the blanks between them (:func:`_occurrences`, a superset of the places
-    the model's own text may be read at: the texts placed are mostly the policy's own characters at
-    one of them). One that occurs twice or more covers nothing, since which copy it
-    was written for cannot be told, and a copy may be read in another context (under another
-    heading, after a sentence naming a destination). A statement is placed when every word of it
-    but connectives is covered so. A sentence the policy repeats is therefore reported unless each
-    copy is quoted unambiguously (with a sentence around it that the policy has once, say)."""
+    A statement is placed when one text the split placed covers all it says (its words but
+    connectives, and its symbols, each whole): texts covering parts of it never add up. And only
+    where the text is unambiguous: where its words occur exactly once, whatever the blanks between
+    them (:func:`_occurrences`, a superset of the places the model's own text may be read at). A
+    text that occurs twice or more covers nothing, since which copy it was written for cannot be
+    told, and a copy may be read in another context (under another heading, after a sentence
+    naming a destination): a sentence the policy repeats is reported.
+
+    A kept text (a rule, a sentence allowed anyway) places only the statement it starts in: one
+    rule for several statements enforces what it says, not each of them, so each further statement
+    it spans is reported. A report (unclear, unmatched) places all it spans: its text is shown."""
+    statements = list(_statement_spans(policy))
+    placings: list[tuple[int, int, int | None]] = []  # a text's span, and the one statement it may place
     covered = bytearray(len(policy))
-    for text in _covering(found, policy):
+    for text, kept in _covering(found, policy):
         spans = list(_occurrences(text, policy))
-        if len(spans) == 1:
-            ((start, end),) = spans
-            covered[start:end] = b"\x01" * (end - start)
+        if len(spans) != 1:
+            continue
+        ((start, end),) = spans
+        covered[start:end] = b"\x01" * (end - start)
+        first = next((i for i, (_, stop) in enumerate(statements) if stop > start), None)
+        placings.append((start, end, first if kept else None))
     out: dict[str, Unclear] = {}
-    for start, end in _statement_spans(policy):
-        rest = "".join(" " if covered[i] else policy[i] for i in range(start, end))
-        if any(w.lower() not in _CONNECTIVES for w in _WORD.findall(rest)) and not _title(policy, start, end):
-            where = "part of it" if any(covered[start:end]) else "it"
-            text = policy[start:end]
-            out.setdefault(text, Unclear(text=text, reason=f"{NOT_SPLIT}: the split placed {where} nowhere"))
+    for i, (start, end) in enumerate(statements):
+        says = _says(policy, start, end)
+        if not says or _title(policy, start, end):
+            continue
+        whole = [only for s, e, only in placings if s <= says[0][0] and says[-1][1] <= e]
+        if any(only is None or only == i for only in whole):
+            continue
+        if whole:
+            where = "quoted together with another statement by one rule; placed nowhere on its own"
+        elif all(all(covered[s:e]) for s, e in says):
+            where = "placed only in pieces, by several texts; no one text covers it"
+        else:
+            where = "the split placed part of it nowhere" if any(covered[start:end]) else "the split placed it nowhere"
+        text = policy[start:end]
+        out.setdefault(text, Unclear(text=text, reason=f"{NOT_SPLIT}: {where}"))
     return list(out.values())
 
 
