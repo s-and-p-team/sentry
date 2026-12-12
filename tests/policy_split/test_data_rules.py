@@ -826,7 +826,7 @@ def test_a_marker_after_a_stop_is_content_so_a_quote_leaving_it_out_is_not_whole
         "## 1) Contractors must not send PII to GitHub",
         "# - Contractors must not send PII to GitHub",
         "## Contractors must not send PII to GitHub ##",
-        "### 3) Contractors must not send PII to GitHub #",
+        "### 1) Contractors must not send PII to GitHub #",
     ],
 )
 def test_a_heading_with_a_second_marker_or_closing_hashes_is_its_statement_and_quoted_whole(heading):
@@ -1148,7 +1148,7 @@ def _random_policy_and_quotes(rng) -> tuple[str, list[tuple[int, int]]]:
     from sentry.policy_split.split import _statement_spans
 
     words = "agents must not send PII to Slack bots log and but only docs can't non-EU evil.com -send !log +x".split()
-    words += ["-", "!", "[ ]", "—", "write-"]
+    words += ["-", "!", "[ ]", "—", "write-", "?", "logs?"]
 
     def statement():
         text = " ".join(rng.choice(words) for _ in range(rng.randint(2, 5)))
@@ -1205,7 +1205,7 @@ def test_no_copy_of_a_statement_is_placed_by_texts_quoting_another(seed):
 
     connectives = {"and", "or", "so", "also", "then"}
     opening, separators = set("\"'‘“([{「『（【〔〈《*"), set(".,;:…。，、；：")
-    trailing = separators | set("?？\"'’”)]}」』）】〕〉》*")
+    trailing = separators | set("\"'’”)]}」』）】〕〉》*")
 
     def says(policy, start, end):
         """The test's own units: runs between blanks, opening quotes and brackets and "*" trimmed
@@ -1226,27 +1226,51 @@ def test_no_copy_of_a_statement_is_placed_by_texts_quoting_another(seed):
                 out.append((start + m.start() + a, start + m.start() + b))
         return out
 
-    def plus_block(lines, at):
-        """Whether line *at* is in a run of list lines one of which is a "+" item."""
-        listed = [bool(re.match(r"[ \t]*([-*•+]|\d+[.)])", line)) for line in lines]
-        low, high = at, at
-        while low > 0 and listed[low - 1]:
-            low -= 1
-        while high + 1 < len(lines) and listed[high + 1]:
-            high += 1
-        return any(line.lstrip().startswith("+") for line in lines[low : high + 1])
+    def bullets(policy):
+        """The test's own markers, per policy: is any line a "+" one (then no "-" is a bullet), and
+        which lines' numbers count 1, 2, 3... from 1 (per indent in a run of list lines; per level
+        over the numbered headings)."""
+        lines = policy.split("\n")
+        signs = any(line.lstrip().startswith("+") for line in lines)
+        counted, run = set(), []
+        for at, line in enumerate([*lines, "end"]):
+            if re.match(r"[ \t]*\d+[.)](\s|$)", line):
+                run.append(at)
+            elif line.strip() and line[0] not in " \t":
+                levels, good = {}, True
+                for k in run:
+                    indent = len(lines[k]) - len(lines[k].lstrip())
+                    levels = {i: n for i, n in levels.items() if i <= indent}
+                    number = int(re.match(r"[ \t]*(\d+)", lines[k]).group(1))
+                    good = good and number == levels.get(indent, 1)
+                    levels[indent] = number + 1
+                counted |= set(run) if good else set()
+                run = []
+        levels, numbered, good = {}, [], True
+        for at, line in enumerate(lines):
+            if heading := re.match(r"[ \t]*(#+)(?:[ \t]+|$)", line):
+                level = len(heading.group(1))
+                levels = {lv: n for lv, n in levels.items() if lv <= level}
+                if number := re.match(r"[ \t]*#+[ \t]+(\d+)[.)](\s|$)", line):
+                    good = good and int(number.group(1)) == levels.get(level, 1)
+                    levels[level] = int(number.group(1)) + 1
+                    numbered.append(at)
+        return signs, counted | (set(numbered) if good else set())
 
     def content_start(policy, previous_end, start):
         """Where the statement at *start* begins by the test's own marker rule: what lies before
         it since the statement before is content, but blanks, and at a line's start a heading's
-        "#"s and a bullet ("-", "*", "•", "1.", "0)" and a blank), not "-" in a "+" list."""
+        "#"s and a bullet ("-", "*", "•", or a counted number, and a blank); no "-" when the
+        policy has a "+" line."""
         gap = policy[previous_end:start]
         if "\n" not in gap and previous_end:
             return previous_end + len(gap) - len(gap.lstrip())
         line_start = previous_end + gap.rfind("\n") + 1 if "\n" in gap else 0
         marks = re.match(r"[ \t]*(#+[ \t]+)?(([-*•]|\d+[.)])[ \t]+)?", policy[line_start:start])
-        lines, at = policy.split("\n"), policy.count("\n", 0, line_start)
-        if marks.group(3) == "-" and plus_block(lines, at):
+        signs, counted = bullets(policy)
+        at = policy.count("\n", 0, line_start)
+        mark = marks.group(3) or ""
+        if (mark == "-" and signs) or (mark[:1].isdigit() and at not in counted):
             marks = re.match(r"[ \t]*(#+[ \t]+)?", policy[line_start:start])
         return min(start, line_start + marks.end())
 
@@ -1576,3 +1600,61 @@ def test_a_line_of_mixed_marks_is_no_horizontal_rule(line):
     assert [
         t for t, _ in not_split(f"Agents may read logs.\n{line}", Draft(role_rules=[grant("Agents may read logs.")]))
     ] == [line.removeprefix("- ")]
+
+
+# --- markers decided once per policy: signs, enumerations (round 10) --------------------------
+
+
+@pytest.mark.parametrize(
+    "policy",
+    [
+        "Testers:\n\n+ read\n\n- delete",
+        "Testers:\n+ read the wiki,\n  which is public\n- delete logs",
+        "Testers:\n+ read\nAlso:\n- delete",
+        "Testers:\n+read\n- delete",  # "+" with no blank: still a sign
+        "Testers:\n+ read\n1. review\n- delete",  # a numbered line does not end the policy's signs
+    ],
+)
+def test_a_policy_with_a_plus_line_writes_signs_so_every_dash_is_content(policy):
+    """Review round 10 of #19: the "+" item only made "-" content within its block, so a blank
+    line, a continuation or a lead-in between them made "- delete" a bullet again."""
+    lines = [line.strip() for line in policy.split("\n") if line.strip()]
+    pieces = [line.removeprefix("- ").removeprefix("1. ") for line in lines]
+    reported = [t for t, _ in not_split(policy, Draft(role_rules=[grant(p) for p in pieces]))]
+    assert [t for t in reported if "delete" in t] == [next(t for t in lines if "delete" in t)]
+
+
+@pytest.mark.parametrize(
+    ("policy", "pieces", "reported"),
+    [
+        ("Copies an agent may keep:\n0) secrets\n5) logs", ["Copies an agent may keep", "secrets", "logs"],
+         ["0) secrets", "5) logs"]),
+        ("Days to keep:\n0. secrets", ["Days to keep:", "secrets"], ["0. secrets"]),
+        ("Days to keep:\n1. secrets\n3. logs", ["Days to keep:", "secrets", "logs"], ["1. secrets", "3. logs"]),
+        ("Steps:\n1. read\n\n2. review\n3. merge", ["Steps:", "read", "review", "merge"], []),
+        ("Steps:\n1. read\n   1. logs\n   2. wiki\n2. merge", ["Steps:", "read", "logs", "wiki", "merge"], []),
+    ],
+)  # fmt: skip
+def test_a_number_is_a_bullet_only_in_an_enumeration(policy, pieces, reported):
+    """Review round 10 of #19: "0) secrets" or "5) logs" may be a count, not an item's number. A
+    number is left out only in a run counting 1, 2, 3... from 1 (at each indent)."""
+    assert [t for t, _ in not_split(policy, Draft(role_rules=[grant(p) for p in pieces]))] == reported
+
+
+def test_a_hash_with_no_blank_after_it_is_content():
+    policy = "Agents may post:\n#nofilter"
+    assert [t for t, _ in not_split(policy, Draft(role_rules=[grant("Agents may post:"), grant("nofilter")]))] == [
+        "#nofilter"
+    ]
+
+
+def test_the_markers_are_decided_once_per_policy():
+    """Review round 10 of #19: deciding each line's markers scanned the policy again (8 s for 4000
+    lines). The bound is generous: about 0.05 s here."""
+    import time
+
+    policy = "\n".join(f"- agents must not read file{i}." for i in range(4000))
+    with fake_llm():
+        started = time.perf_counter()
+        found = split(policy, *FACTS)
+    assert time.perf_counter() - started < 2 and len(found.unclear) == 4000

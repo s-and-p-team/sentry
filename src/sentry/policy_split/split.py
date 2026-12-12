@@ -152,7 +152,6 @@ _BREAK = re.compile(rf"[.!?…][{_CLOSERS}]*(?=\s)|[。！？][{_CLOSERS}]*|\n")
 # line's end, and ``_CLOSING_TAIL``, at the end of the statement that ends there).
 _HEADING_MARKS = re.compile(r"#+(?:[ \t]+|(?=\n)|\Z)")
 _BULLET = re.compile(r"(?:[-*•]|\d+[.)])[ \t]+(?=[^\s])")
-_LIST_LINE = re.compile(r"[ \t]*(?:[-*•+]|\d+[.)])")
 _PLUS_LINE = re.compile(r"[ \t]*\+")
 _CLOSING = re.compile(r"[ \t]+#+[ \t]*(?:\n|\Z)")
 _CLOSING_TAIL = re.compile(r"[ \t]+#+\Z")
@@ -237,32 +236,92 @@ def _content(policy: str, start: int, end: int) -> Iterator[tuple[int, int]]:
 
 def _line_marks(policy: str, line_start: int) -> list[int]:
     """Where a statement beginning the line at *line_start* may begin: at its first character but
-    blanks, after a heading's ``#`` markers, and after a list marker (``_BULLET``) there, in order.
-    A "-" is no bullet in a list block with a "+" item (:func:`_in_plus_block`)."""
-    line_end = policy.find("\n", line_start)
-    line_end = len(policy) if line_end < 0 else line_end
-    position = line_start + len(policy[line_start:line_end]) - len(policy[line_start:line_end].lstrip())
-    marks = [position]
-    if heading := _HEADING_MARKS.match(policy, position, line_end):
-        position = heading.end()
-        marks.append(position)
-    bullet = _BULLET.match(policy, position, line_end)
-    if bullet and not (policy[position] == "-" and _in_plus_block(policy, line_start)):
-        marks.append(bullet.end())
-    return marks
+    blanks, after a heading's ``#`` markers, and after a list marker (``_BULLET``) there, in order
+    (:func:`_markup`, decided once per policy)."""
+    return _markup(policy)[line_start]
 
 
-def _in_plus_block(policy: str, line_start: int) -> bool:
-    """Whether the line at *line_start* is in a block of consecutive list lines one of which is a
-    "+" item ("+ read", "+read")."""
+@lru_cache(maxsize=8)
+def _markup(policy: str) -> dict[int, list[int]]:
+    """For each line's start, where a statement beginning it may begin (:func:`_line_marks`). A list
+    marker counts only as a bullet, decided for the whole policy:
+
+    - a "- " is no bullet when any line of the policy starts with "+" ("+ read", "+read"): the
+      policy writes signs, and "- delete" means "not delete";
+    - a number ("1.", "2)") is a bullet only in an enumeration: the numbered lines of a run (one
+      that a line at no indent but no number ends; blank lines and indented ones do not) count 1,
+      2, 3... from 1 at each indent, restarting under a shallower one; after a heading's "#"s,
+      when the policy's numbered headings count so at each level (:func:`_enumerated_headings`).
+      "0) secrets", "5) logs", a lone "0." are content."""
     lines = policy.split("\n")
-    at = policy.count("\n", 0, line_start)
-    low = high = at
-    while low > 0 and _LIST_LINE.match(lines[low - 1]):
-        low -= 1
-    while high + 1 < len(lines) and _LIST_LINE.match(lines[high + 1]):
-        high += 1
-    return any(_PLUS_LINE.match(line) for line in lines[low : high + 1])
+    starts = [0]
+    for line in lines[:-1]:
+        starts.append(starts[-1] + len(line) + 1)
+    signs = any(_PLUS_LINE.match(line) for line in lines)
+    enumerated = _enumerated(lines) | _enumerated_headings(lines)
+    out: dict[int, list[int]] = {}
+    for at, (line, line_start) in enumerate(zip(lines, starts)):
+        position = line_start + len(line) - len(line.lstrip())
+        marks = [position]
+        if heading := _HEADING_MARKS.match(policy, position, line_start + len(line)):
+            position = heading.end()
+            marks.append(position)
+        bullet = _BULLET.match(policy, position, line_start + len(line))
+        if bullet and not (policy[position] == "-" and signs) and (policy[position] in "-*•" or at in enumerated):
+            marks.append(bullet.end())
+        out[line_start] = marks
+    return out
+
+
+_NUMBERED = re.compile(r"([ \t]*)(\d+)[.)](?=\s|\Z)")
+
+
+def _enumerated(lines: list[str]) -> set[int]:
+    """The indexes of the numbered lines that are an enumeration's (:func:`_markup`)."""
+    out: set[int] = set()
+    run: list[int] = []
+    for at, line in enumerate([*lines, "\x00"]):
+        if _NUMBERED.match(line):
+            run.append(at)
+        elif line.strip() and not line[:1].isspace():
+            if _counts(lines, run):
+                out.update(run)
+            run = []
+    return out
+
+
+_NUMBERED_HEADING = re.compile(r"[ \t]*(#+)[ \t]+(\d+)[.)](?=\s|\Z)")
+
+
+def _enumerated_headings(lines: list[str]) -> set[int]:
+    """The indexes of the numbered headings ("## 1) Scope"), when every numbered heading of the
+    policy counts 1, 2, 3... from 1 at its level, restarting under a shallower heading; else none."""
+    expected: dict[int, int] = {}
+    numbered: list[int] = []
+    for at, line in enumerate(lines):
+        if not (heading := _HEADING.match(line)):
+            continue
+        level = heading.group().strip().count("#")
+        expected = {lv: n for lv, n in expected.items() if lv <= level}
+        if found := _NUMBERED_HEADING.match(line):
+            if int(found.group(2)) != expected.get(level, 1):
+                return set()
+            expected[level] = int(found.group(2)) + 1
+            numbered.append(at)
+    return set(numbered)
+
+
+def _counts(lines: list[str], run: list[int]) -> bool:
+    """Whether the numbered lines *run* count 1, 2, 3... from 1 at each indent."""
+    expected: dict[int, int] = {}
+    for at in run:
+        found = _NUMBERED.match(lines[at])
+        indent, number = len(found.group(1).expandtabs()), int(found.group(2))
+        expected = {i: n for i, n in expected.items() if i <= indent}
+        if number != expected.get(indent, 1):
+            return False
+        expected[indent] = number + 1
+    return True
 
 
 def _title(policy: str, start: int, end: int) -> bool:

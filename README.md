@@ -307,8 +307,11 @@ mine = split(agent_text, own_operations, {"support-bot": agents["support-bot"]},
 - **Every sentence is placed.** A statement of the policy (a sentence, or a line; a heading,
   a list item and a blank line always start a new one; a blank line is none, and a list
   marker is left out only at a line's start, before something on its line: one after a stop
-  (`Agents may read all files. - secrets.`), one alone on its line, and a `- ` in a list block
-  with a `+` item (`+ read` / `- delete`, a sign) are content; a heading is one without its
+  (`Agents may read all files. - secrets.`) and one alone on its line are content. Bullets are
+  decided once per policy: when any line starts with `+` (`+ read`, `+read`), the policy
+  writes signs and no `- ` is a bullet (`- delete` means "not delete"); and a number (`1.`,
+  `2)`) is a bullet only in an enumeration, numbered lines counting 1, 2, 3… from 1 at each
+  indent (headings' numbers likewise, at each level), so `0) secrets` or `5) logs` is content; a heading is one without its
   `#` markers, opening and closing, or a list marker after them (`## 1) `), since it may state
   a rule; a data rule may quote it so. A heading that only
   names its section, of at most four words each from a short list of title words such as
