@@ -547,63 +547,6 @@ def test_a_heading_a_list_item_or_a_blank_line_always_starts_a_statement(policy,
     assert all(u.reason == "not split: the split placed it nowhere" for u in found.unclear)
 
 
-def test_a_rule_for_one_of_two_identical_sentences_places_one_of_them():
-    """Review round 1: one covering text covered every occurrence, so the support agent's sentence
-    was placed by the billing agent's rule."""
-    from sentry.policy_split import RoleRule
-
-    policy = "## Billing agent\nOnly finance may run refunds.\n## Support agent\nOnly finance may run refunds."
-    billing = RoleRule(text="Only finance may run refunds.", kind="restrict", agents=["support-bot"], roles=["tester"])
-    with patch(_SEAM, return_value=Draft(role_rules=[billing])):
-        found = split(policy, *FACTS)
-    assert found.role_rules == [billing]
-    reported = [u.text for u in found.unclear if u.text != "Billing agent" and u.text != "Support agent"]
-    assert reported == ["Only finance may run refunds."]
-    with patch(_SEAM, return_value=Draft(role_rules=[billing, billing])):
-        assert [u.text for u in split(policy, *FACTS).unclear] == ["Billing agent", "Support agent", billing.text], (
-            "#19: two rules of one text place one occurrence: which each was written for cannot be told"
-        )
-
-
-@pytest.mark.parametrize(
-    ("policy", "reported"),
-    [
-        (f"{LEVELS}\nBe kind.\n{LEVELS}", [LEVELS]),  # the second, after another statement: placed by no rule
-        (f"{LEVELS}\n## Vendors\n{LEVELS}", ["Vendors", LEVELS]),  # after a heading, too
-        (f"{LEVELS}\n{LEVELS}", [LEVELS]),  # on the next line: a list's indent may change its context
-        (f"- {LEVELS}\n\n- {LEVELS}", [LEVELS]),
-        (f"{LEVELS} {LEVELS}", []),  # #19: repeated on its line, straight after: what the rules say of the first
-        (f"Be kind. {LEVELS}  {LEVELS} {LEVELS}", []),
-    ],
-)
-def test_several_rules_of_one_sentence_place_it_once_and_its_repetition(policy, reported):
-    """The two rules of one sentence place one occurrence of it. #19: one repeated straight after
-    it on the same line, with only spaces between them, says what it says where it is: it is placed
-    with it. One anywhere else may be read in another context (another heading, a list item under
-    another, a sentence naming a destination): it is still reported."""
-    levels = [
-        DataRule(text=LEVELS, classification_levels=[level], destination_categories=["external"], outcome="block")
-        for level in ("CONFIDENTIAL", "RESTRICTED")
-    ]
-    with fake_llm(*levels, unclear=[Unclear(text="Be kind.", reason="no rule")]):
-        found = split(policy, *FACTS)
-    assert len(found.data_rules) == 2
-    assert [u.text for u in found.unclear if u.reason.startswith("not split")] == reported
-
-
-def test_a_repetition_of_a_sentence_placed_in_part_is_reported_with_it():
-    sentence = "Only testers close an issue, and only developers may reopen one."
-    from sentry.policy_split import RoleRule
-
-    close = RoleRule(
-        text="Only testers close an issue", kind="restrict", operations=["GitHub.issue_write.close"], roles=["tester"]
-    )
-    with patch(_SEAM, return_value=Draft(role_rules=[close])):
-        found = split(f"{sentence} {sentence}", {"GitHub.issue_write.close": "close"}, AGENTS, ROLES, CATALOGUE,
-                      VOCABULARY)  # fmt: skip
-    assert found.unclear == [Unclear(text=sentence, reason="not split: the split placed part of it nowhere")]
-
-
 @pytest.mark.parametrize(
     "allowed",
     [
@@ -920,24 +863,6 @@ def test_a_heading_that_only_names_a_section_is_not_reported_one_that_may_state_
     assert [u.text for u in found.unclear] == reported
 
 
-def test_several_role_rules_of_one_clause_place_one_occurrence_of_it():
-    """#19: each role rule placed an occurrence, so two rules of one clause (one per operation) placed
-    the support agent's identical sentence too, and it was enforced as nothing and not reported."""
-    from sentry.policy_split import RoleRule
-
-    policy = "## Billing agent\nOnly finance may run refunds.\n## Support agent\nOnly finance may run refunds."
-    operations = {"refunds.run": "Run a refund.", "refunds.approve": "Approve a refund."}
-    rules = [
-        RoleRule(text="Only finance may run refunds.", kind="restrict", operations=[op], roles=["tester"])
-        for op in operations
-    ]
-    with patch(_SEAM, return_value=Draft(role_rules=rules)):
-        found = split(policy, operations, AGENTS, ROLES, CATALOGUE, VOCABULARY)
-    assert found.role_rules == rules, "both kept: the report adds, never removes"
-    reported = [u.text for u in found.unclear if u.reason.startswith("not split")]
-    assert reported == ["Billing agent", "Support agent", "Only finance may run refunds."]
-
-
 @pytest.mark.parametrize(
     ("policy", "statement"),
     [
@@ -951,25 +876,6 @@ def test_closing_hashes_are_cut_only_at_the_statements_own_end(policy, statement
     with fake_llm(unclear=[Unclear(text="Overview.", reason="r"), Unclear(text="Rules.", reason="r")]):
         found = split(policy, *FACTS)
     assert [u.text for u in found.unclear if u.reason.startswith("not split")] == [statement]
-
-
-X_SECRETS = "Contractors must not push secrets."
-
-
-@pytest.mark.parametrize(
-    ("policy", "lead_in"),
-    [
-        (f"- On GitHub:\n  - {X_SECRETS}\n- {X_SECRETS}", "On GitHub:"),
-        (f"When using GitHub:\n- {X_SECRETS}\n\n{X_SECRETS}", "When using GitHub:"),
-        (f"1. GitHub\n   1. {X_SECRETS}\n2. {X_SECRETS}", "GitHub"),
-    ],
-)
-def test_a_copy_on_another_line_is_reported_its_context_may_differ(policy, lead_in):
-    """Review of #19: a copy on the next list item, or after a blank line, was placed with the one
-    before it, though the first was under "On GitHub:" and the second is not."""
-    with fake_llm(pii(X_SECRETS), unclear=[Unclear(text=lead_in, reason="names no rule")]):
-        found = split(policy, *FACTS)
-    assert [u.text for u in found.unclear if u.reason.startswith("not split")] == [X_SECRETS]
 
 
 @pytest.mark.parametrize(
@@ -1002,54 +908,6 @@ def test_a_heading_of_title_words_with_a_symbol_or_a_number_is_reported(heading)
     assert [u.text for u in found.unclear] == [heading.removeprefix("# ")]
 
 
-def test_one_text_in_several_places_of_the_split_places_one_occurrence_of_it():
-    """Review of #19: each bucket placed its own occurrence, so a kept role rule and its sibling
-    refused for an operation not given (unmatched), both of the billing sentence, placed the support
-    agent's identical sentence too."""
-    from sentry.policy_split import RoleRule
-
-    policy = "## Billing agent\nOnly finance may run refunds.\n## Support agent\nOnly finance may run refunds."
-    operations = {"refunds.run": "Run a refund."}
-    rules = [
-        RoleRule(text="Only finance may run refunds.", kind="restrict", operations=[op], roles=["tester"])
-        for op in ("refunds.run", "refunds.bogus")
-    ]
-    with patch(_SEAM, return_value=Draft(role_rules=rules)):
-        found = split(policy, operations, AGENTS, ROLES, CATALOGUE, VOCABULARY)
-    assert [r.operations for r in found.role_rules] == [["refunds.run"]]
-    assert found.unmatched == ["Only finance may run refunds."]
-    reported = [u.text for u in found.unclear if u.reason.startswith("not split")]
-    assert reported == ["Billing agent", "Support agent", "Only finance may run refunds."]
-
-
-@pytest.mark.parametrize(
-    ("sentence", "kept", "sibling"),
-    [
-        ("Only finance may run refunds.", "Only finance may run refunds.", "Only finance may run refunds"),
-        ("Only finance may run refunds.", "Only finance may run refunds", "Only finance may run refunds."),
-        ("(Only finance may run refunds.)", "(Only finance may run refunds.)", "(Only finance may run refunds."),
-        ("(Only finance may run refunds.)", "(Only finance may run refunds", "(Only finance may run refunds.)"),
-        ("And only finance may run refunds.", "And only finance may run refunds.", "only finance may run refunds."),
-    ],
-)
-def test_two_texts_of_one_clause_never_place_two_copies(sentence, kept, sibling):
-    """Review of #19: a sibling differing from the kept rule only by its stop, its closer or a
-    connective was another text, and took the free copy: the support agent's sentence was placed,
-    enforced as nothing and not reported. A text overlapping a copy another text placed takes it."""
-    from sentry.policy_split import RoleRule
-
-    policy = f"## Billing agent\n{sentence}\n## Support agent\n{sentence}"
-    rules = [
-        RoleRule(text=text, kind="restrict", operations=[op], roles=["tester"])
-        for text, op in ((kept, "refunds.run"), (sibling, "refunds.bogus"))
-    ]
-    with patch(_SEAM, return_value=Draft(role_rules=rules)):
-        found = split(policy, {"refunds.run": "Run a refund."}, AGENTS, ROLES, CATALOGUE, VOCABULARY)
-    assert [r.text for r in found.role_rules] == [kept] and found.unmatched == [sibling]
-    reported = [u.text for u in found.unclear if u.reason.startswith("not split")]
-    assert reported == ["Billing agent", "Support agent", sentence]
-
-
 def test_a_quote_ending_at_closing_hashes_the_statement_goes_on_past_is_not_whole():
     """Review round 2 of #19: the quote check took the words before a heading's closing "#" as a
     whole sentence though the statement goes on to the next line ("unless approved."), so the two
@@ -1069,106 +927,10 @@ SLACK = "Agents must not send PII to Slack."
 DOCS = f"Only the docs team is covered here. {SLACK}"
 
 
-@pytest.mark.parametrize("longest_first", [False, True])
-def test_a_text_and_one_containing_it_place_one_copy_whichever_comes_first(longest_first):
-    """Review round 3 of #19: the shorter text, claimed first, took the Everyone section's copy, and
-    the longer then took the docs team's as free: the Everyone copy was placed by a rule of the docs
-    team's sentence, enforced as nothing and not reported. Texts are claimed longest first."""
-    policy = f"## Everyone\n{SLACK}\n\n## Docs team\n{DOCS}"
-    rules = (pii(DOCS), pii(SLACK)) if longest_first else (pii(SLACK), pii(DOCS))
-    headings = [Unclear(text="Everyone", reason="r"), Unclear(text="Docs team", reason="r")]
-    with fake_llm(*rules, unclear=headings):
-        found = split(policy, *FACTS)
-    assert [u.text for u in found.unclear if u.reason.startswith("not split")] == [SLACK]
-
-
-def _random_placement(rng) -> tuple[str, list[str], int]:
-    """A random policy of a few statements, some repeated in other lines, and the texts a split
-    could place some of them with: a statement whole, without its stop, two statements of a line,
-    or split in two; and pieces of it. And how many statements those texts are for."""
-    from sentry.policy_split.split import _statement_spans
-
-    words = "agents must not send PII to Slack bots log and".split()
-
-    def statement():
-        text = " ".join(rng.choice(words) for _ in range(rng.randint(2, 4)))
-        return text[0].upper() + text[1:] + rng.choice([".", ".", "!"])
-
-    pool = [statement() for _ in range(rng.randint(1, 3))]
-    lines = []
-    for _ in range(rng.randint(1, 4)):
-        line: list[str] = []
-        for _ in range(rng.randint(1, 3)):
-            chosen = rng.choice(pool)
-            if not line or line[-1] != chosen:
-                line.append(chosen)
-        lines.append(rng.choice(["", "- ", "# "]) + " ".join(line))
-    policy = "\n".join(lines)
-    spans = list(_statement_spans(policy))
-    placed = sorted(rng.sample(range(len(spans)), rng.randint(0, len(spans))))
-    texts: list[str] = []
-    for i in placed:
-        text = policy[spans[i][0] : spans[i][1]]
-        ws, r = text.split(), rng.random()
-        if r < 0.3 or len(ws) < 2:
-            texts.append(text)
-        elif r < 0.5:
-            texts.append(text.rstrip(".!"))
-        elif r < 0.7 and i + 1 in placed and spans[i + 1][0] - spans[i][1] <= 1:
-            texts.append(policy[spans[i][0] : spans[i + 1][1]])
-        else:
-            cut = rng.randint(1, len(ws) - 1)
-            texts += [" ".join(ws[:cut]), " ".join(ws[cut:])]
-        for _ in range(rng.randint(0, 2)):
-            a = rng.randrange(len(ws))
-            texts.append(" ".join(ws[a : rng.randint(a + 1, len(ws))]) + rng.choice(["", ".", ",", ";", ":"]))
-    rng.shuffle(texts)
-    return policy, texts, len(placed)
-
-
-@pytest.mark.parametrize("seed", range(5))
-def test_texts_written_for_some_statements_never_place_more_of_them(seed):
-    """Review round 3 of #19: random policies with repeated statements, and the texts of a split
-    placing some of them (whole, without the stop, two at once, in parts, and pieces of each), in a
-    random order, as unclear entries or data rules: the statements left unreported (a title or
-    connectives alone aside) are never more than those the texts were written for. Every copy more
-    would be one placed by another's texts, enforced as nothing and not reported."""
-    import random
-
-    from sentry.policy_split.split import _CONNECTIVES, _WORD, _statement_spans, _title
-
-    rng = random.Random(seed)
-    found_wider = []
-    for _ in range(1000):
-        policy, texts, placed = _random_placement(rng)
-        as_rules = {t: rng.random() < 0.5 for t in texts}
-        draft = Draft(
-            data_rules=[DataRule(text=t, regulatory_tags=["PII"], outcome="block") for t in texts if as_rules[t]],
-            unclear=[Unclear(text=t, reason="r") for t in texts if not as_rules[t]],
-        )
-
-        def answer(messages, schema=Draft, *, settings=None, draft=draft):
-            return draft if schema is Draft else Quote(text="not in the policy")
-
-        with patch(_SEAM, side_effect=answer):
-            found = split(policy, *FACTS)
-        reported = {u.text for u in found.unclear if u.reason.startswith("not split")}
-        unreported = [
-            (s, e)
-            for s, e in _statement_spans(policy)
-            if policy[s:e] not in reported
-            and not _title(policy, s, e)
-            and any(w.lower() not in _CONNECTIVES for w in _WORD.findall(policy, s, e))
-        ]
-        if len(unreported) > placed:
-            found_wider.append((policy, texts))
-    assert found_wider == []
-
-
 def test_a_text_not_in_the_policy_never_stands_for_one_that_is():
-    """Review round 3 of #19: a report not in the policy ("... Slack;", the model's words) took the
-    dedup key of a role rule's verbatim clause ("... Slack.", refused for a role not given), which
-    then placed nothing: the sentence was reported though the split placed it."""
+    """Review round 3 of #19: a report not in the policy ("... Slack;", the model's words) used up
+    the place of a role rule's verbatim clause ("... Slack.", refused for a role not given), which
+    then placed nothing. A text not in the policy covers nothing, and takes nothing from another."""
     from sentry.policy_split import RoleRule
 
     role = RoleRule(text=SLACK, kind="restrict", agents=["support-bot"], roles=["auditor"])
@@ -1196,7 +958,150 @@ def test_the_statements_are_read_once_per_policy_however_many_quotes_are_checked
     assert spans.call_count <= 2, "once for the quotes, once for the report"
 
 
+# --- a repeated sentence is placed only where a text pins its copy (#19, review round 4) --------
+#
+# A text covers the policy only where its words occur exactly once: which copy of a repeated
+# sentence a rule was written for cannot be told, and a copy may be read in another context. So a
+# repeated sentence is reported, the copy its rules were written for too (accepted noise: it fails
+# closed), unless each copy is quoted unambiguously.
+
+REFUNDS = "Only finance may run refunds."
+OPERATIONS = {"refunds.run": "Run a refund."}
+
+
+def refunds(text: str = REFUNDS, operation: str = "refunds.run"):
+    from sentry.policy_split import RoleRule
+
+    return RoleRule(text=text, kind="restrict", operations=[operation], roles=["tester"])
+
+
+@pytest.mark.parametrize(
+    ("sentence", "texts"),
+    [
+        (REFUNDS, [REFUNDS]),
+        (REFUNDS, [REFUNDS, REFUNDS]),  # two rules for the two copies: which is which cannot be told
+        (REFUNDS, [(REFUNDS, "refunds.run"), (REFUNDS, "refunds.bogus")]),  # one kept, one unmatched
+        (REFUNDS, [REFUNDS, "Only finance may run refunds"]),  # a sibling without its stop
+        (REFUNDS, ["Only finance may run refunds", REFUNDS]),
+        (f"({REFUNDS})", [f"({REFUNDS})", f"({REFUNDS}"]),  # or its closer
+        (f"And {REFUNDS.lower()}", [f"And {REFUNDS.lower()}", REFUNDS.lower()]),  # or a connective
+    ],
+)
+def test_a_sentence_in_two_sections_is_reported_even_the_copy_its_rules_were_written_for(sentence, texts):
+    """The billing agent's sentence is the support agent's too: every rule written for it is kept,
+    and the sentence is reported, since no rule tells which copy it covers (rounds 1 to 3 of #19
+    each found a way one copy's rules placed the other's)."""
+    rules = [refunds(*t) if isinstance(t, tuple) else refunds(t) for t in texts]
+    with patch(_SEAM, return_value=Draft(role_rules=rules)):
+        found = split(f"## Billing agent\n{sentence}\n## Support agent\n{sentence}", OPERATIONS, AGENTS, ROLES,
+                      CATALOGUE, VOCABULARY)  # fmt: skip
+    assert len(found.role_rules) + len(found.unmatched) == len(rules), "the report adds, never removes"
+    reported = [u.text for u in found.unclear if u.reason.startswith("not split")]
+    assert reported == ["Billing agent", sentence, "Support agent"]
+
+
+@pytest.mark.parametrize(
+    ("policy", "reported"),
+    [
+        (f"{LEVELS}\nBe kind.\n{LEVELS}", [LEVELS]),
+        (f"{LEVELS}\n## Vendors\n{LEVELS}", [LEVELS, "Vendors"]),
+        (f"{LEVELS}\n{LEVELS}", [LEVELS]),
+        (f"- {LEVELS}\n\n- {LEVELS}", [LEVELS]),
+        (f"{LEVELS} {LEVELS}", [LEVELS]),  # on one line too: round 2's exception for it is gone
+        (f"Be kind. {LEVELS}  {LEVELS} {LEVELS}", [LEVELS]),
+    ],
+)
+def test_a_repeated_sentence_is_reported_even_the_copy_its_rules_were_written_for(policy, reported):
+    levels = [
+        DataRule(text=LEVELS, classification_levels=[level], destination_categories=["external"], outcome="block")
+        for level in ("CONFIDENTIAL", "RESTRICTED")
+    ]
+    with fake_llm(*levels, unclear=[Unclear(text="Be kind.", reason="no rule")]):
+        found = split(policy, *FACTS)
+    assert len(found.data_rules) == 2
+    assert [u.text for u in found.unclear if u.reason.startswith("not split")] == reported
+
+
+def test_a_repeated_sentence_placed_in_part_is_reported_whole():
+    sentence = "Only testers close an issue, and only developers may reopen one."
+    close = refunds("Only testers close an issue", "GitHub.issue_write.close")
+    with patch(_SEAM, return_value=Draft(role_rules=[close])):
+        found = split(f"{sentence} {sentence}", {"GitHub.issue_write.close": "close"}, AGENTS, ROLES, CATALOGUE,
+                      VOCABULARY)  # fmt: skip
+    assert found.role_rules == [close]
+    assert found.unclear == [Unclear(text=sentence, reason="not split: the split placed it nowhere")]
+
+
+@pytest.mark.parametrize(
+    "policy",
+    [
+        f"- On GitHub:\n  - {SLACK}\n- {SLACK}",
+        f"When using GitHub:\n- {SLACK}\n\n{SLACK}",
+        f"1. GitHub\n   1. {SLACK}\n2. {SLACK}",
+    ],
+)
+def test_a_copy_under_a_lead_in_and_one_not_are_both_reported(policy):
+    """Review round 1 of #19: a copy on the next list item, or after a blank line, was placed with
+    the one before it, though only the first is under "On GitHub:"."""
+    lead_in = policy.split("\n")[0].lstrip("-1. ")
+    with fake_llm(pii(SLACK), unclear=[Unclear(text=lead_in, reason="names no rule")]):
+        found = split(policy, *FACTS)
+    assert [u.text for u in found.unclear if u.reason.startswith("not split")] == [SLACK]
+
+
+EVERYONE = [Unclear(text="Everyone", reason="r"), Unclear(text="Docs team", reason="r")]
+
+
+@pytest.mark.parametrize("docs_rule_first", [False, True])
+def test_a_copy_pinned_by_its_context_is_placed_the_other_reported_whichever_comes_first(docs_rule_first):
+    """Review round 3 of #19: the docs team's sentence and the sentence alone placed both copies of
+    it when the shorter came first. The docs team's copy is pinned by its context; the Everyone
+    copy is reported."""
+    rules = (pii(DOCS), pii(SLACK)) if docs_rule_first else (pii(SLACK), pii(DOCS))
+    with fake_llm(*rules, unclear=EVERYONE):
+        found = split(f"## Everyone\n{SLACK}\n\n## Docs team\n{DOCS}", *FACTS)
+    assert [u.text for u in found.unclear if u.reason.startswith("not split")] == [SLACK]
+
+
 LOGS = "Agents must not log emails."
+
+
+@pytest.mark.parametrize("docs_rule_first", [False, True])
+@pytest.mark.parametrize("third", [[], [Unclear(text=f"send PII to Slack. {LOGS}", reason="unclear which data")]])
+def test_a_third_text_overlapping_one_copy_never_moves_another_to_it(third, docs_rule_first):
+    """Review round 4 of #19 (e2e5): a text overlapping the Everyone copy in part pulled the
+    sentence alone onto the docs team's copy, so the Everyone copy's "Agents must not" was placed by
+    nothing anyone wrote for it."""
+    rules = (pii(DOCS), pii(SLACK)) if docs_rule_first else (pii(SLACK), pii(DOCS))
+    with fake_llm(*rules, unclear=EVERYONE + third):
+        found = split(f"## Everyone\n{SLACK} {LOGS}\n\n## Docs team\n{DOCS}", *FACTS)
+    reported = [u.text for u in found.unclear if u.reason.startswith("not split")]
+    assert reported == [SLACK] + ([] if third else [LOGS])
+
+
+@pytest.mark.parametrize(
+    ("policy", "reported"),
+    [
+        (f"Everyone:\n{SLACK}\n\nDocs team:\n{SLACK} {SLACK}", ["Everyone:", SLACK, "Docs team:"]),
+        (f"{SLACK}\n\n{SLACK} {SLACK}", [SLACK]),
+    ],
+)
+def test_a_text_of_a_sentence_twice_places_no_other_copy(policy, reported):
+    """Review round 4 of #19 (e2e6): "S S" matched across the blank line, and the same-line repeat
+    rule placed the paragraph. Quoting a sentence twice pins neither copy the policy has elsewhere."""
+    with fake_llm(pii(f"{SLACK} {SLACK}")):
+        found = split(policy, *FACTS)
+    assert [u.text for u in found.unclear if u.reason.startswith("not split")] == reported
+
+
+def test_each_copy_quoted_with_its_own_context_is_placed():
+    """The way to place a repeated sentence: each copy quoted with a sentence around it that the
+    policy has once."""
+    policy = f"## Billing agent\nBilling is ours. {REFUNDS}\n## Support agent\nSupport is not. {REFUNDS}"
+    texts = [f"Billing is ours. {REFUNDS}", f"Support is not. {REFUNDS}", "Billing agent", "Support agent"]
+    with fake_llm(unclear=[Unclear(text=t, reason="r") for t in texts]):
+        found = split(policy, *FACTS)
+    assert not [u for u in found.unclear if u.reason.startswith("not split")]
 
 
 def test_a_quote_never_spans_a_blank_line_it_does_not_have():
@@ -1209,3 +1114,76 @@ def test_a_quote_never_spans_a_blank_line_it_does_not_have():
         assert [r["source_text"] for r in split(f"{SLACK}\n{LOGS}", *FACTS).data_rules] == [f"{SLACK}\n{LOGS}"]
     with fake_llm(rule.model_copy(update={"text": f"{SLACK}\n{LOGS}"})):
         assert [r["source_text"] for r in split(f"{SLACK}\n\n{LOGS}", *FACTS).data_rules] == [f"{SLACK}\n\n{LOGS}"]
+
+
+def _random_policy_and_quotes(rng) -> tuple[str, list[tuple[int, int]]]:
+    """A random policy of a few statements, repeated within lines and across them, with list
+    markers, headings and blank lines; and random places of it a split's texts quote: a statement,
+    two statements, or a run of words, which may cross statements, lines and blank lines."""
+    from sentry.policy_split.split import _statement_spans
+
+    words = "agents must not send PII to Slack bots log and only docs".split()
+
+    def statement():
+        text = " ".join(rng.choice(words) for _ in range(rng.randint(2, 5)))
+        return text[0].upper() + text[1:] + rng.choice([".", ".", "!"])
+
+    pool = [statement() for _ in range(rng.randint(1, 3))]
+    lines = [
+        rng.choice(["", "- ", "# ", "## "]) + " ".join(rng.choice(pool) for _ in range(rng.randint(1, 3)))
+        for _ in range(rng.randint(1, 5))
+    ]
+    policy = rng.choice(["\n", "\n\n"]).join(lines)
+    spans = list(_statement_spans(policy))
+    quotes = []
+    for _ in range(rng.randint(1, 6)) if spans else ():
+        i, r = rng.randrange(len(spans)), rng.random()
+        if r < 0.25:
+            start, end = spans[i]
+        elif r < 0.45 and i + 1 < len(spans):
+            start, end = spans[i][0], spans[i + 1][1]
+        else:
+            low, high = spans[i][0], spans[min(len(spans) - 1, i + rng.randint(0, 1))][1]
+            bounds = sorted({low, high} | {k for k in range(low, high) if policy[k] == " "}
+                            | {k + 1 for k in range(low, high) if policy[k] == " "})  # fmt: skip
+            start, end = sorted(rng.sample(bounds, 2)) if len(bounds) > 1 else (low, high)
+        if policy[start:end].strip():
+            quotes.append((start, end))
+    return policy, quotes
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_no_copy_of_a_statement_is_placed_by_texts_quoting_another(seed):
+    """Review round 4 of #19, by construction: random policies with repeated statements, and the
+    split's texts each quoting one place of it (role rules and reports, in a random order). Each
+    copy of a statement whose words, connectives aside, the texts' own places do not all cover is
+    reported (a title aside): none is placed by a text quoting another copy."""
+    import random
+
+    from sentry.policy_split import RoleRule
+    from sentry.policy_split.split import _CONNECTIVES, _WORD, _statement_spans, _title
+
+    rng = random.Random(seed)
+    misses = []
+    for _ in range(1000):
+        policy, quotes = _random_policy_and_quotes(rng)
+        texts = [policy[s:e] for s, e in quotes]
+        rng.shuffle(texts)
+        draft = Draft(
+            role_rules=[
+                RoleRule(text=t, kind="restrict", agents=["support-bot"], roles=["tester"]) for t in texts[::2]
+            ],
+            unclear=[Unclear(text=t, reason="r") for t in texts[1::2]],
+        )
+        with patch(_SEAM, return_value=draft):
+            found = split(policy, *FACTS)
+        reported = {u.text for u in found.unclear if u.reason.startswith("not split")}
+        quoted = bytearray(len(policy))
+        for s, e in quotes:
+            quoted[s:e] = b"\x01" * (e - s)
+        for s, e in _statement_spans(policy):
+            left = [w for w in _WORD.finditer(policy, s, e) if w.group().lower() not in _CONNECTIVES]
+            if any(not all(quoted[w.start() : w.end()]) for w in left) and not _title(policy, s, e):
+                if policy[s:e] not in reported:
+                    misses.append((policy, texts, policy[s:e]))
+    assert misses == []

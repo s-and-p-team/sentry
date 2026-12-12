@@ -238,40 +238,18 @@ def _on_heading(policy: str, position: int) -> bool:
     return _HEADING.match(policy, policy.rfind("\n", 0, position) + 1) is not None
 
 
-# A text's final stops and closers, and what follows them: not part of which text it is.
-_STOPS_AT_END = re.compile(rf"[\s.!?…。！？;:,{_CLOSERS}]*\Z")
-
-
-def _covering(found: Split, policy: str) -> list[str]:
-    """The texts of the policy the split placed, verbatim in it: its kept role rules' clauses, its
-    data rules' sentences, its reports (unclear, unmatched without the reason it was refused for)
-    and the whole sentences allowed anyway.
-
-    - Each text once, whitespace and final stops aside, wherever it is in the split: several rules
-      or entries of one text (one rule per operation or kind of data, a rule kept and its sibling
-      refused) place one occurrence of it, since which occurrence each was written for cannot be
-      told. Only a verbatim text counts, so one that is not never stands for one that is.
-    - Longest first (in the split's order among texts of one length): a text is claimed before any
-      text it contains, so the shorter takes the copy the longer placed (:func:`_not_split`), never
-      another section's."""
-    unmatched = []
+def _covering(found: Split, policy: str) -> Iterator[str]:
+    """The texts of the policy the split placed: its kept role rules' clauses, its data rules'
+    sentences, its reports (unclear, unmatched without the reason it was refused for) and the whole
+    sentences allowed anyway."""
+    yield from (r.text for r in found.role_rules)
+    yield from (r.get("source_text") or "" for r in found.data_rules)
+    yield from (u.text for u in found.unclear)
     for entry in found.unmatched:
         for reason in (NOT_VERBATIM, KIND_UNCLEAR, GRANT_NAMES_NOTHING):
             entry = entry.removeprefix(f"{reason}: ")
-        unmatched.append(entry)
-    texts = [
-        *(r.text for r in found.role_rules),
-        *(r.get("source_text") or "" for r in found.data_rules),
-        *(u.text for u in found.unclear),
-        *unmatched,
-        *(a for a in found.already_allowed if _full_sentence(a, policy) is not None),
-    ]
-    out: dict[str, str] = {}
-    for text in texts:
-        key = _STOPS_AT_END.sub("", " ".join(text.split()))
-        if key not in out and _verbatim_span(text, policy) is not None:
-            out[key] = text
-    return sorted(out.values(), key=lambda text: -len(" ".join(text.split())))
+        yield entry
+    yield from (a for a in found.already_allowed if _full_sentence(a, policy) is not None)
 
 
 def _not_split(policy: str, found: Split) -> list[Unclear]:
@@ -279,42 +257,35 @@ def _not_split(policy: str, found: Split) -> list[Unclear]:
     over that is not a connective), reported once with :data:`NOT_SPLIT`: a sentence the model left
     out is never silently lost. A heading that only names its section (:func:`_title`) is none.
 
-    Each text the split placed places one occurrence of it in the policy, taken longest first
-    (:func:`_covering`): one another text placed, when it overlaps one, else one no other text
-    placed when there is one, else the first. So a text and the texts inside it place one copy,
-    whatever order the split gives them in. A rule for one of two identical sentences never places
-    both, since the other may be read in another context (under another heading, after a sentence
-    naming a destination). But a statement repeated straight after itself on the same line, with
-    only spaces between them, is in the same context: it is placed when the one before it is. On
-    another line it may not be (a list item under another, a lead-in before a blank line): it is
-    placed by its own text."""
+    A text the split placed covers the policy only where it is unambiguous: where its words occur
+    exactly once, whatever the blanks between them (:func:`_occurrences`, a superset of the places
+    the model's own text may be read at: the texts placed are mostly the policy's own characters at
+    one of them). One that occurs twice or more covers nothing, since which copy it
+    was written for cannot be told, and a copy may be read in another context (under another
+    heading, after a sentence naming a destination). A statement is placed when every word of it
+    but connectives is covered so. A sentence the policy repeats is therefore reported unless each
+    copy is quoted unambiguously (with a sentence around it that the policy has once, say)."""
     covered = bytearray(len(policy))
-    claimed: list[tuple[int, int]] = []
     for text in _covering(found, policy):
-        spans = list(_verbatim_spans(text, policy))
-        if not spans:
-            continue
-        # An occurrence another text claimed, when this one overlaps it (two texts of one clause:
-        # "X." and "X", "X" and "only X"); else one no other text claimed; else the first.
-        taken = [(s, e) for s, e in spans if any(s < ce and cs < e for cs, ce in claimed)]
-        free = [span for span in spans if span not in taken]
-        start, end = (taken or free or spans)[0]
-        claimed.append((start, end))
-        covered[start:end] = b"\x01" * (end - start)
+        spans = list(_occurrences(text, policy))
+        if len(spans) == 1:
+            ((start, end),) = spans
+            covered[start:end] = b"\x01" * (end - start)
     out: dict[str, Unclear] = {}
-    previous: tuple[list[str], int, bool] | None = None  # its words, its end, whether it is placed
     for start, end in _statement_spans(policy):
         rest = "".join(" " if covered[i] else policy[i] for i in range(start, end))
-        placed = not any(w.lower() not in _CONNECTIVES for w in _WORD.findall(rest)) or _title(policy, start, end)
-        words = policy[start:end].split()
-        if not placed and previous is not None:
-            placed = previous[2] and previous[0] == words and not policy[previous[1] : start].strip(" \t")
-        previous = (words, end, placed)
-        if not placed:
+        if any(w.lower() not in _CONNECTIVES for w in _WORD.findall(rest)) and not _title(policy, start, end):
             where = "part of it" if any(covered[start:end]) else "it"
             text = policy[start:end]
             out.setdefault(text, Unclear(text=text, reason=f"{NOT_SPLIT}: the split placed {where} nowhere"))
     return list(out.values())
+
+
+def _occurrences(text: str, policy: str) -> Iterator[tuple[int, int]]:
+    """Every place *text*'s words occur in *policy* in order, with any blanks between them, line
+    breaks and blank lines too; places that overlap too (a search from each one's next character),
+    so none is missed. What a placed text may stand for (:func:`_not_split`)."""
+    yield from _search(re.compile(r"\s+".join(map(re.escape, text.split()))), policy) if text.split() else ()
 
 
 # The blanks between two words of a quote that has none but spaces there: spaces, and one line

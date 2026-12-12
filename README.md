@@ -314,19 +314,14 @@ mine = split(agent_text, own_operations, {"support-bot": agents["support-bot"]},
   a statement) that no kept role rule, data rule, `unclear`, `unmatched` or
   `already_allowed` entry covers is reported in `unclear` as `not split`. So is one covered
   only in part, when a word other than a connective ("and", "but") is left over: a compound
-  sentence whose second clause the model dropped is reported whole. Each text placed covers
-  one occurrence. The texts are taken longest first, and each takes an occurrence another text
-  covered when it overlaps one, else one no other text covered: so a text and the texts inside it
-  (`X.` and `X`, `X` and `and X`, a sentence and the same sentence after its context, a clause
-  in two halves) cover one copy, whichever order the split gives them in (checked over random
-  policies with repeated statements). One text placed several times, anywhere in the split
-  (role rules of one clause, one per operation; data rules of one sentence; a rule kept and its
-  sibling in `unmatched` or `unclear`; whitespace and its final stop aside), places it once; a
-  text that is not verbatim places nothing and stands for no other. So rules for one of two
-  identical sentences place only one: the other may be read in another context (another
-  heading, a sentence naming a destination). A statement repeated straight after itself on the
-  same line, with only spaces between, is in the same context and is placed with the one before
-  it; a copy on another line (the next list item, after a blank line) may not be, and is not.
+  sentence whose second clause the model dropped is reported whole. A text placed covers
+  the policy only where it is unambiguous: where its words occur exactly once, whatever the
+  blanks between them. A text whose words occur twice or more covers nothing, since which copy
+  it was written for cannot be told and a copy may be read in another context (another heading,
+  a list item under a lead-in, a sentence naming a destination). So a sentence the policy
+  repeats is reported, the copy its rules were written for too, unless each copy is quoted
+  unambiguously (with a sentence around it that the policy has once). A statement is placed
+  when every word of it but connectives is covered so.
   The report adds to the split, never removes a rule.
   An `already_allowed` entry that is not verbatim is left out; one that is a clause, not a
   whole sentence, is carried but covers nothing.
