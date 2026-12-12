@@ -5,6 +5,7 @@ scope; and the sentences reported or not. No live LLM: the seam is patched as in
 
 from __future__ import annotations
 
+import re
 from unittest.mock import patch
 
 import pytest
@@ -1133,10 +1134,11 @@ def test_a_quote_never_spans_a_blank_line_it_does_not_have():
 def _random_policy_and_quotes(rng) -> tuple[str, list[tuple[int, int]]]:
     """A random policy of a few statements, repeated within lines and across them, with list
     markers, headings and blank lines; and random places of it a split's texts quote: a statement,
-    two statements, or a run of words, which may cross statements, lines and blank lines."""
+    two statements, a statement in pieces cut anywhere (inside a word too), or a run of words, which
+    may cross statements, lines and blank lines."""
     from sentry.policy_split.split import _statement_spans
 
-    words = "agents must not send PII to Slack bots log and only docs".split()
+    words = "agents must not send PII to Slack bots log and only docs can't non-EU evil.com".split()
 
     def statement():
         text = " ".join(rng.choice(words) for _ in range(rng.randint(2, 5)))
@@ -1154,8 +1156,8 @@ def _random_policy_and_quotes(rng) -> tuple[str, list[tuple[int, int]]]:
         i, r = rng.randrange(len(spans)), rng.random()
         if r < 0.2:
             start, end = spans[i]
-        elif r < 0.35:  # a statement in clauses: consecutive pieces of its words
-            cuts = [k + 1 for k in range(*spans[i]) if policy[k] == " "]
+        elif r < 0.35:  # a statement in clauses: consecutive pieces, cut anywhere
+            cuts = list(range(spans[i][0] + 1, spans[i][1]))
             edges = [spans[i][0], *sorted(rng.sample(cuts, min(len(cuts), rng.randint(1, 2)))), spans[i][1]]
             quotes += [(a, b) for a, b in zip(edges, edges[1:]) if policy[a:b].strip()]
             continue
@@ -1182,12 +1184,24 @@ def test_no_copy_of_a_statement_is_placed_by_texts_quoting_another(seed):
     role rules or as reports, in a random order. Each copy of a statement is reported (a title
     aside) unless one text's own place covers all it says, and, for a kept rule, the statement is
     the one the rule starts in; or the places of texts lying wholly inside it cover each word of it
-    whole. None is placed by a text quoting another copy, by pieces crossing into it, or by a rule
-    for another statement."""
+    whole. None is placed by a text quoting another copy, by pieces crossing into it or cutting a
+    word, or by a rule for another statement. What a statement says is the test's own: its runs
+    between blanks without the stops around them, connectives aside."""
     import random
 
     from sentry.policy_split import RoleRule
-    from sentry.policy_split.split import _says, _statement_spans, _title
+    from sentry.policy_split.split import _CONNECTIVES, _statement_spans, _title
+
+    def says(policy, start, end):
+        runs = [
+            (
+                m.start() + len(m.group()) - len(m.group().lstrip(".!?")),
+                m.end() - len(m.group()) + len(m.group().rstrip(".!?")),
+                m.group().strip(".!?"),
+            )
+            for m in re.finditer(r"\S+", policy[start:end])
+        ]
+        return [(start + a, start + b) for a, b, run in runs if run and run.lower() not in _CONNECTIVES]
 
     rng = random.Random(seed)
     misses = []
@@ -1208,15 +1222,15 @@ def test_no_copy_of_a_statement_is_placed_by_texts_quoting_another(seed):
         reported = {u.text for u in found.unclear if u.reason.startswith("not split")}
         statements = list(_statement_spans(policy))
         for i, (start, end) in enumerate(statements):
-            says = _says(policy, start, end)
-            if not says or _title(policy, start, end) or policy[start:end] in reported:
+            said = says(policy, start, end)
+            if not said or _title(policy, start, end) or policy[start:end] in reported:
                 continue
             placed = any(
-                s <= says[0][0]
-                and says[-1][1] <= e
+                s <= said[0][0]
+                and said[-1][1] <= e
                 and (not kept or next(j for j, (_, stop) in enumerate(statements) if stop > s) == i)
                 for s, e, kept in quotes
-            ) or all(any(start <= s <= us and ue <= e <= end for s, e, _ in quotes) for us, ue in says)
+            ) or all(any(start <= s <= us and ue <= e <= end for s, e, _ in quotes) for us, ue in said)
             if not placed:
                 misses.append((policy, quotes, policy[start:end]))
     assert misses == []
@@ -1301,3 +1315,61 @@ def test_a_piece_crossing_into_a_neighbouring_statement_never_adds_to_one_inside
 def test_a_word_split_between_two_pieces_inside_a_statement_is_not_covered():
     draft = Draft(role_rules=[grant("Agents must not post secrets to Git"), grant("Hub.")])
     assert [t for t, _ in not_split(POST, draft)] == [POST]
+
+
+# --- a unit is a run between blanks, covered only whole (round 6) -------------------------------
+
+PIECES = "placed only in pieces; neither one text nor texts inside it cover it whole"
+HINDI = "एजेंट डेटा निर्यात नहीं करेंगे।"
+THAI = "ตัวแทนไม่ส่งออกข้อมูล"
+
+
+@pytest.mark.parametrize(
+    ("policy", "pieces"),
+    [
+        ("Agents can't export customer data.", ["Agents can", "'t export customer data."]),
+        ("Agents can't export customer data.", ["Agents can'", "t export customer data."]),
+        ("Agents won’t export customer data.", ["Agents won", "’t export customer data."]),
+        ("Agents must never send data to evil.com today.", ["Agents must never send data to evil", ".com today."]),
+        ("Agents may export data to non-EU hosts.", ["Agents may export data to non", "-EU hosts."]),
+        (HINDI, [HINDI[: HINDI.index("नह") + 2], HINDI[HINDI.index("नह") + 2 :]]),
+        (THAI, [THAI[: THAI.index("ไม") + 2], THAI[THAI.index("ไม") + 2 :]]),
+    ],
+    ids=["can|'t", "can'|t", "won|’t", "evil|.com", "non|-EU", "hindi", "thai"],
+)
+def test_pieces_cutting_a_word_never_add_up_to_it(policy, pieces):
+    """Review round 6 of #19: an apostrophe, a dot, a hyphen or a combining mark broke a word into
+    units, so two pieces cut inside it each held whole units and placed the statement: "can't"
+    lost its "'t". A unit is now a run between blanks; a run without blanks (Thai, Chinese) is one,
+    so its clauses never add up: reported, noise accepted."""
+    assert not_split(policy, Draft(role_rules=[grant(p) for p in pieces])) == [(policy, PIECES)]
+
+
+def test_a_rule_and_a_report_cutting_a_word_never_add_up_to_it():
+    policy = "Agents mustn't export customer data."
+    draft = Draft(role_rules=[grant("Agents mustn")], unclear=[Unclear(text="'t export customer data.", reason="r")])
+    assert not_split(policy, draft) == [(policy, PIECES)]
+
+
+def test_a_line_of_symbols_alone_is_a_statement_and_reported():
+    """Review round 6 of #19: "- 🚫 📤" had no word, so it was no statement, and placed by nothing."""
+    assert not_split("Agents may read logs.\n- 🚫 📤", Draft(role_rules=[grant("Agents may read logs.")])) == [
+        ("🚫 📤", "the split placed it nowhere")
+    ]
+
+
+@pytest.mark.parametrize("stop", ["，", "、", "；", "：", "》"])
+def test_full_width_punctuation_around_a_unit_is_plain(stop):
+    """Review round 6 of #19: a full-width comma or colon after a word made it part of the unit, so
+    a text quoting the word did not cover it."""
+    policy = f"代理可以读取日志{stop}"
+    assert not_split(policy, Draft(role_rules=[grant("代理可以读取日志")])) == []
+
+
+def test_an_unmatched_rule_spanning_two_statements_places_both_its_text_is_shown():
+    from sentry.policy_split import RoleRule
+
+    rule = RoleRule(text=f"{WIKI} {POST}", kind="restrict", agents=["support-bot"], roles=["auditor"])
+    with patch(_SEAM, return_value=Draft(role_rules=[rule])):
+        found = split(f"{WIKI} {POST}", *FACTS)
+    assert found.unmatched == [rule.text] and found.unclear == []

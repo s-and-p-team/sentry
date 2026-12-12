@@ -205,15 +205,15 @@ def _ends(policy: str, start: int, end: int, *, at_line_end: bool) -> bool:
 def _content(policy: str, start: int, end: int) -> Iterator[tuple[int, int]]:
     """The piece ``policy[start:end]`` without its list marker, or a heading's ``#`` markers (its
     closing ones too, only when the piece ends on the heading's line, at them), and its trailing
-    blanks; nothing for a piece with no word. A heading is a statement like any other: it may state
-    a rule."""
+    blanks; nothing for a piece with no unit (:func:`_units`: a word, or symbols such as "🚫"). A
+    heading is a statement like any other: it may state a rule."""
     piece = policy[start:end]
     begin = start + _MARKER.match(piece).end()
     stop = start + len(piece.rstrip())
     if begin < stop and _on_heading(policy, stop):
         closing = _CLOSING_TAIL.search(policy, begin, stop)
         stop = closing.start() if closing else stop
-    if begin < stop and _WORD.search(policy, begin, stop):
+    if begin < stop and next(_units(policy, begin, stop), None) is not None:
         yield begin, stop
 
 
@@ -253,15 +253,26 @@ def _covering(found: Split, policy: str) -> Iterator[tuple[str, bool]]:
         yield entry, False
 
 
-# What a statement says, to be placed: its words but connectives, and every symbol ("✗", "🚫",
-# "&", "%"): a character that is no blank, no word's and no plain punctuation.
-_PLAIN = "\\.,;:!?'\"()\\[\\]{}\\-–—/…。！？「」『』（）【】"
-_SAYS = re.compile(rf"\w+|[^\s\w{_PLAIN}]")
+# What a statement says, to be placed: its units, each a run of characters between blanks without
+# the plain punctuation around it ("can't", "evil.com", "non-EU", "नहीं" and "日志，但不得" are one
+# each), connectives aside. A unit is covered only whole, so a piece ending inside a word never
+# places it; and one of symbols alone ("🚫", "✗", "&") is a unit too: a symbol is content.
+_PLAIN = frozenset(".,;:!?'\"()[]{}-–—/…*‘’“”" + "。！？，、；：「」『』（）【】〔〕〈〉《》・～")
+
+
+def _units(policy: str, start: int, end: int) -> Iterator[tuple[int, int, str]]:
+    """Each unit of ``policy[start:end]`` (:data:`_PLAIN`): its span, and its text."""
+    for found in re.finditer(r"\S+", policy[start:end]):
+        token = found.group()
+        head = len(token) - len(token.lstrip("".join(_PLAIN)))
+        tail = len(token.rstrip("".join(_PLAIN)))
+        if head < tail:
+            yield start + found.start() + head, start + found.start() + tail, token[head:tail]
 
 
 def _says(policy: str, start: int, end: int) -> list[tuple[int, int]]:
-    """The spans of what ``policy[start:end]`` says (:data:`_SAYS`), connectives aside."""
-    return [m.span() for m in _SAYS.finditer(policy, start, end) if m.group().lower() not in _CONNECTIVES]
+    """The spans of what ``policy[start:end]`` says: its units (:func:`_units`), connectives aside."""
+    return [(s, e) for s, e, unit in _units(policy, start, end) if unit.lower() not in _CONNECTIVES]
 
 
 def _not_split(policy: str, found: Split) -> list[Unclear]:
@@ -269,9 +280,9 @@ def _not_split(policy: str, found: Split) -> list[Unclear]:
     with :data:`NOT_SPLIT`: a sentence the model left out is never silently lost. A heading that
     only names its section (:func:`_title`) is none.
 
-    A statement is placed when one text the split placed covers all it says (its words but
-    connectives, and its symbols, each whole), or when texts lying each wholly inside it do, each
-    word or symbol whole inside one of them (the clauses of a compound sentence, a rule each): a
+    A statement is placed when one text the split placed covers all it says (its units, connectives
+    aside, each whole: :func:`_units`), or when texts lying each wholly inside it do, each unit
+    whole inside one of them (the clauses of a compound sentence, a rule each): a
     text crossing into another statement never adds to them. And only where a text is
     unambiguous: where its words occur exactly once, whatever the blanks between them
     (:func:`_occurrences`, a superset of the places the model's own text may be read at). A text
