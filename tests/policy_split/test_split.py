@@ -307,11 +307,14 @@ def test_a_kind_the_model_answers_with_another_word_is_unclear():
     assert schema["enum"] == ["grant", "restrict", "unclear"] and "Never guess" in schema["description"]
 
 
-def test_a_verbatim_rule_of_unclear_kind_is_refused_after_its_quote():
+def test_a_rule_of_unclear_kind_is_refused_before_its_quote_with_no_retry():
     paraphrase = RoleRule(text="Testers alone close issues", operations=["GitHub.issue_write.close"], roles=["tester"])
-    with fake_llm(paraphrase, quotes=["Only testers close an issue"]):
+    with fake_llm(paraphrase, quotes=["Only testers close an issue"]) as seam:
         found = split(STORY, *FACTS)
-    assert found.role_rules == [] and found.unmatched == ["kind unclear: Only testers close an issue"]
+    assert found.role_rules == [] and found.unmatched == ["kind unclear: Testers alone close issues"]
+    assert retries(seam) == [], "a rule refused for its kind is never asked for its quote"
+    # Its sentence is still placed nowhere, so it is reported, never lost.
+    assert any(u.text.startswith("Only testers close an issue") for u in found.unclear)
 
 
 def test_checked_refuses_a_rule_with_no_kind_too():
