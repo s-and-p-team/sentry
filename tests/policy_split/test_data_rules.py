@@ -1194,3 +1194,18 @@ def test_the_statements_are_read_once_per_policy_however_many_quotes_are_checked
         found = split("\n".join(headings), *FACTS)
     assert [r["source_text"] for r in found.data_rules] == quotes and found.unclear == []
     assert spans.call_count <= 2, "once for the quotes, once for the report"
+
+
+LOGS = "Agents must not log emails."
+
+
+def test_a_quote_never_spans_a_blank_line_it_does_not_have():
+    """Review round 4 of #19: a quote's blank matched any blanks, a blank line too. One line break
+    still matches (a line the policy wraps); a blank line only when the quote has a line break."""
+    rule = DataRule(text=f"{SLACK} {LOGS}", regulatory_tags=["PII"], outcome="block")
+    with fake_llm(rule, quotes=[rule.text]):
+        assert split(f"{SLACK}\n\n{LOGS}", *FACTS).data_rules == []
+    with fake_llm(rule):
+        assert [r["source_text"] for r in split(f"{SLACK}\n{LOGS}", *FACTS).data_rules] == [f"{SLACK}\n{LOGS}"]
+    with fake_llm(rule.model_copy(update={"text": f"{SLACK}\n{LOGS}"})):
+        assert [r["source_text"] for r in split(f"{SLACK}\n\n{LOGS}", *FACTS).data_rules] == [f"{SLACK}\n\n{LOGS}"]

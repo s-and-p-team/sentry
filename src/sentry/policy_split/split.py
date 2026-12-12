@@ -317,13 +317,25 @@ def _not_split(policy: str, found: Split) -> list[Unclear]:
     return list(out.values())
 
 
+# The blanks between two words of a quote that has none but spaces there: spaces, and one line
+# break at most (a line the policy wraps), never a blank line the quote does not have.
+_ONE_BREAK = r"(?:[ \t]+(?:\n[ \t]*)?|\n[ \t]*)"
+
+
 def _verbatim_spans(clause: str, policy: str) -> Iterator[tuple[int, int]]:
-    """Every occurrence of *clause* in *policy*, whitespace aside, in order; occurrences
-    that overlap too (a search from each one's next character), so none is missed."""
-    words = clause.split()
-    if not words:
+    """Every occurrence of *clause* in *policy*, whitespace aside, in order; occurrences that
+    overlap too, so none is missed. A blank between its words matches the policy's blanks with one
+    line break at most (a wrapped line), or any blanks when it has a line break itself: a clause
+    never spans a blank line it does not quote."""
+    parts = re.split(r"(\s+)", clause.strip())
+    if not parts[0]:
         return
-    pattern = re.compile(r"\s+".join(map(re.escape, words)))
+    blanks = (r"\s+" if "\n" in part else _ONE_BREAK for part in parts[1::2])
+    pattern = re.escape(parts[0]) + "".join(blank + re.escape(word) for blank, word in zip(blanks, parts[2::2]))
+    yield from _search(re.compile(pattern), policy)
+
+
+def _search(pattern: re.Pattern[str], policy: str) -> Iterator[tuple[int, int]]:
     position = 0
     while (found := pattern.search(policy, position)) is not None:
         yield found.span()
