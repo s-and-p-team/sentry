@@ -593,14 +593,16 @@ def test_two_clauses_placed_by_two_rules_inside_one_statement_add_up_and_nothing
     assert found.role_rules == rules and found.unclear == []
 
 
-def test_list_markers_and_blank_lines_are_not_reported_and_headings_are_reported_without_markers():
+def test_list_markers_and_blank_lines_are_not_reported_headings_are_without_markers_bare_markers_are():
     policy = f"# Security policy\n\n## Data\n\n- {EMAILS}\n* {TESTERS}\n\n1. {LEVELS}\n2)\n-\n\n"
     levels = DataRule(text=LEVELS, classification_levels=["CONFIDENTIAL"], destination_categories=["external"],
                       outcome="block")  # fmt: skip
     with fake_llm(emails(), pii_to_github(), levels):
         found = split(policy, *FACTS)
     assert len(found.data_rules) == 3
-    assert [u.text for u in found.unclear] == ["Data"], "a heading may state a rule; a title (#19) does not"
+    # A heading may state a rule, a title (#19) does not; a marker alone on its line (round 9) is
+    # content, reported (noise accepted for an empty list item).
+    assert [u.text for u in found.unclear] == ["Data", "2)", "-"]
 
 
 @pytest.mark.parametrize(
@@ -802,12 +804,19 @@ CONTRACTORS = "Contractors must not send PII to GitHub."
         ("二つの規則がある。", "2) "),
     ],
 )
-def test_a_statement_after_a_list_marker_in_the_middle_of_a_line_is_quoted_whole(intro, marker):
-    """#19: the statements left the marker out after a stop, but the quote check took one only at a
-    line's start, so the statement the split reports could not be quoted."""
-    with fake_llm(pii(CONTRACTORS), already_allowed=[intro], quotes=[CONTRACTORS]) as seam:
+def test_a_marker_after_a_stop_is_content_so_a_quote_leaving_it_out_is_not_whole(intro, marker):
+    """#19 first took a list marker after a stop as one, left out of the statement; review round 9
+    found that "- secrets." there may be a sign of what follows. It is content now: a quote leaving
+    it out is no whole sentence and is refused, and the statement is reported (noise accepted).
+    One quoting it is whole."""
+    with fake_llm(pii(CONTRACTORS), already_allowed=[intro], quotes=[CONTRACTORS]):
         found = split(intro + marker + CONTRACTORS, *FACTS)
-    assert [r["source_text"] for r in found.data_rules] == [CONTRACTORS] and seam.call_count == 1
+    assert found.data_rules == []
+    statement = marker.strip() + " " + CONTRACTORS
+    assert [u.text for u in found.unclear if u.reason.startswith("not split")] == [statement]
+    with fake_llm(pii(statement), already_allowed=[intro]) as seam:
+        found = split(intro + marker + CONTRACTORS, *FACTS)
+    assert [r["source_text"] for r in found.data_rules] == [statement] and seam.call_count == 1
     assert found.unclear == []
 
 
@@ -1147,7 +1156,8 @@ def _random_policy_and_quotes(rng) -> tuple[str, list[tuple[int, int]]]:
 
     pool = [statement() for _ in range(rng.randint(1, 3))]
     lines = [
-        rng.choice(["", "- ", "# ", "## "]) + " ".join(rng.choice(pool) for _ in range(rng.randint(1, 3)))
+        rng.choice(["", "- ", "# ", "## ", "+ ", "  - ", "  + ", "1. "])
+        + " ".join(rng.choice(["", "", "- ", "0) ", "* "]) + rng.choice(pool) for _ in range(rng.randint(1, 3))).strip()
         for _ in range(rng.randint(1, 5))
     ]
     policy = rng.choice(["\n", "\n\n"]).join(lines)
@@ -1216,6 +1226,30 @@ def test_no_copy_of_a_statement_is_placed_by_texts_quoting_another(seed):
                 out.append((start + m.start() + a, start + m.start() + b))
         return out
 
+    def plus_block(lines, at):
+        """Whether line *at* is in a run of list lines one of which is a "+" item."""
+        listed = [bool(re.match(r"[ \t]*([-*•+]|\d+[.)])", line)) for line in lines]
+        low, high = at, at
+        while low > 0 and listed[low - 1]:
+            low -= 1
+        while high + 1 < len(lines) and listed[high + 1]:
+            high += 1
+        return any(line.lstrip().startswith("+") for line in lines[low : high + 1])
+
+    def content_start(policy, previous_end, start):
+        """Where the statement at *start* begins by the test's own marker rule: what lies before
+        it since the statement before is content, but blanks, and at a line's start a heading's
+        "#"s and a bullet ("-", "*", "•", "1.", "0)" and a blank), not "-" in a "+" list."""
+        gap = policy[previous_end:start]
+        if "\n" not in gap and previous_end:
+            return previous_end + len(gap) - len(gap.lstrip())
+        line_start = previous_end + gap.rfind("\n") + 1 if "\n" in gap else 0
+        marks = re.match(r"[ \t]*(#+[ \t]+)?(([-*•]|\d+[.)])[ \t]+)?", policy[line_start:start])
+        lines, at = policy.split("\n"), policy.count("\n", 0, line_start)
+        if marks.group(3) == "-" and plus_block(lines, at):
+            marks = re.match(r"[ \t]*(#+[ \t]+)?", policy[line_start:start])
+        return min(start, line_start + marks.end())
+
     rng = random.Random(seed)
     misses = []
     for _ in range(1000):
@@ -1235,7 +1269,7 @@ def test_no_copy_of_a_statement_is_placed_by_texts_quoting_another(seed):
         reported = {u.text for u in found.unclear if u.reason.startswith("not split")}
         statements = list(_statement_spans(policy))
         for i, (start, end) in enumerate(statements):
-            said = says(policy, start, end)
+            said = says(policy, content_start(policy, statements[i - 1][1] if i else 0, start), end)
             if not said or _title(policy, start, end) or policy[start:end] in reported:
                 continue
             placed = any(
@@ -1466,3 +1500,79 @@ def test_a_markdown_horizontal_rule_is_layout_not_a_statement(rule):
 )
 def test_a_line_with_more_than_a_horizontal_rule_is_content(policy, reported):
     assert [text for text, _ in not_split(policy, Draft(role_rules=[grant("Agents may read logs.")]))] == [reported]
+
+
+# --- list markers only at a line's start, and only as bullets (round 9) -----------------------
+
+
+@pytest.mark.parametrize(
+    ("policy", "pieces", "statement"),
+    [
+        ("Testers: + read. - delete.", ["Testers: + read.", "delete."], "- delete."),
+        ("Agents may read all files. - secrets.", ["Agents may read all files.", "secrets."], "- secrets."),
+        ("Testers may read! - delete", ["Testers may read!", "delete"], "- delete"),
+        (
+            "Agents may keep logs for 30 days. 0) days for secrets.",
+            ["Agents may keep logs for 30 days.", "days for secrets."],
+            "0) days for secrets.",
+        ),
+    ],
+)
+def test_a_list_marker_after_a_stop_is_content(policy, pieces, statement):
+    """Review round 9 of #19: a "-" or "0)" after a stop was stripped as a list marker, so a piece
+    without it placed what it negates or qualifies."""
+    assert [t for t, _ in not_split(policy, Draft(role_rules=[grant(p) for p in pieces]))] == [statement]
+
+
+@pytest.mark.parametrize(
+    "policy",
+    ["Testers:\n+ read\n- delete", "Testers:\n  + read\n  - delete", "Testers:\n* read\n- delete\n+ write"],
+)
+def test_a_dash_line_in_a_list_with_plus_items_is_a_sign_not_a_bullet(policy):
+    """Review round 9 of #19: in a "+"/"-" list, "- delete" means "not delete"; it was a bullet."""
+    lines = [line.strip() for line in policy.split("\n")]
+    pieces = [line if not line.startswith("- ") else line[2:] for line in lines]
+    assert [t for t, _ in not_split(policy, Draft(role_rules=[grant(p) for p in pieces]))] == ["- delete"]
+
+
+def test_a_dash_list_without_plus_items_keeps_its_bullets():
+    assert (
+        not_split("Testers:\n- read\n- delete", Draft(role_rules=[grant(p) for p in ("Testers:", "read", "delete")]))
+        == []
+    )
+
+
+def test_a_plus_at_a_lines_start_is_content():
+    assert [t for t, _ in not_split("Testers:\n+ read", Draft(role_rules=[grant("Testers:"), grant("read")]))] == [
+        "+ read"
+    ]
+
+
+@pytest.mark.parametrize("mark", ["-", "*", "•", "—"])
+def test_a_marker_alone_on_its_line_is_content(mark):
+    """Review round 9 of #19: a lone "-" on the line after "Delete for testers:" may be its answer."""
+    policy = f"Delete for testers:\n{mark}"
+    assert not_split(policy, Draft(role_rules=[grant("Delete for testers:")])) == [
+        (mark, "the split placed it nowhere")
+    ]
+
+
+def test_a_question_mark_is_content():
+    """Review round 9 of #19: "?" was trimmed, so a grant quoting the question without it placed it."""
+    policy = "Agents may export customer data?"
+    assert not_split(policy, Draft(role_rules=[grant("Agents may export customer data")])) == [
+        (policy, "the split placed part of it nowhere")
+    ]
+    assert not_split(policy, Draft(role_rules=[grant(policy)])) == []
+
+
+def test_a_lone_question_mark_is_a_unit():
+    policy = "Agents may export customer data ?"
+    assert [t for t, _ in not_split(policy, Draft(role_rules=[grant("Agents may export customer data")]))] == [policy]
+
+
+@pytest.mark.parametrize("line", ["-*-", "-_-", "*-*", "- * -"])
+def test_a_line_of_mixed_marks_is_no_horizontal_rule(line):
+    assert [
+        t for t, _ in not_split(f"Agents may read logs.\n{line}", Draft(role_rules=[grant("Agents may read logs.")]))
+    ] == [line.removeprefix("- ")]

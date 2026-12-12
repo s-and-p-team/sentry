@@ -144,10 +144,16 @@ def _allowed(entry: str, policy: str) -> str | None:
 # bracket after a stop, ASCII or full-width, belongs to the statement it closes.
 _CLOSERS = "\"')\\]」』）】"
 _BREAK = re.compile(rf"[.!?…][{_CLOSERS}]*(?=\s)|[。！？][{_CLOSERS}]*|\n")
-# A list marker, or a heading's markers and then a list marker, at a statement's start ("## 1) "):
-# not part of what it says. Nor are a heading's closing ``#``s (``_CLOSING``, at the line's end,
-# and ``_CLOSING_TAIL``, at the end of the statement that ends there).
-_MARKER = re.compile(r"\s*(?:#+(?=\s|\Z)\s*)?(?:(?:[-*•]|\d+[.)])(?=\s|\Z))?\s*")
+# At a line's start only (:func:`_line_marks`), a heading's markers, and then a list marker followed
+# by something on its line ("## 1) ", "- "): not part of what it says. Mid-line, after a stop, a
+# "-" or a "0)" is content ("Agents may read all files. - secrets."), and so is a marker alone on
+# its line ("Delete for testers:\n-"), and a "- " in a list that has "+" items: a sign, not a
+# bullet ("+ read\n- delete"). Nor are a heading's closing ``#``s part of it (``_CLOSING``, at the
+# line's end, and ``_CLOSING_TAIL``, at the end of the statement that ends there).
+_HEADING_MARKS = re.compile(r"#+(?:[ \t]+|(?=\n)|\Z)")
+_BULLET = re.compile(r"(?:[-*•]|\d+[.)])[ \t]+(?=[^\s])")
+_LIST_LINE = re.compile(r"[ \t]*(?:[-*•+]|\d+[.)])")
+_PLUS_LINE = re.compile(r"[ \t]*\+")
 _CLOSING = re.compile(r"[ \t]+#+[ \t]*(?:\n|\Z)")
 _CLOSING_TAIL = re.compile(r"[ \t]+#+\Z")
 # A markdown horizontal rule: a line of three or more of one of "-", "*" or "_", spaced or not, and
@@ -220,13 +226,43 @@ def _content(policy: str, start: int, end: int) -> Iterator[tuple[int, int]]:
     line_end = len(policy) if line_end < 0 else line_end
     if last <= line_end and _RULE.fullmatch(policy, line_start, line_end):
         return
-    begin = start + _MARKER.match(piece).end()
+    begin = max(_line_marks(policy, line_start)) if not policy[line_start:first].strip() else first
     stop = start + len(piece.rstrip())
     if begin < stop and _on_heading(policy, stop):
         closing = _CLOSING_TAIL.search(policy, begin, stop)
         stop = closing.start() if closing else stop
     if begin < stop and next(_units(policy, begin, stop), None) is not None:
         yield begin, stop
+
+
+def _line_marks(policy: str, line_start: int) -> list[int]:
+    """Where a statement beginning the line at *line_start* may begin: at its first character but
+    blanks, after a heading's ``#`` markers, and after a list marker (``_BULLET``) there, in order.
+    A "-" is no bullet in a list block with a "+" item (:func:`_in_plus_block`)."""
+    line_end = policy.find("\n", line_start)
+    line_end = len(policy) if line_end < 0 else line_end
+    position = line_start + len(policy[line_start:line_end]) - len(policy[line_start:line_end].lstrip())
+    marks = [position]
+    if heading := _HEADING_MARKS.match(policy, position, line_end):
+        position = heading.end()
+        marks.append(position)
+    bullet = _BULLET.match(policy, position, line_end)
+    if bullet and not (policy[position] == "-" and _in_plus_block(policy, line_start)):
+        marks.append(bullet.end())
+    return marks
+
+
+def _in_plus_block(policy: str, line_start: int) -> bool:
+    """Whether the line at *line_start* is in a block of consecutive list lines one of which is a
+    "+" item ("+ read", "+read")."""
+    lines = policy.split("\n")
+    at = policy.count("\n", 0, line_start)
+    low = high = at
+    while low > 0 and _LIST_LINE.match(lines[low - 1]):
+        low -= 1
+    while high + 1 < len(lines) and _LIST_LINE.match(lines[high + 1]):
+        high += 1
+    return any(_PLUS_LINE.match(line) for line in lines[low : high + 1])
 
 
 def _title(policy: str, start: int, end: int) -> bool:
@@ -276,7 +312,7 @@ def _covering(found: Split, policy: str) -> Iterator[tuple[str, bool]]:
 # never places it. Connectives aside.
 _OPENING = "\"'‘“([{「『（【〔〈《*"
 _SEPARATORS = ".,;:…。，、；："
-_TRAILING = _SEPARATORS + "?？" + "\"'’”)]}」』）】〕〉》*"
+_TRAILING = _SEPARATORS + "\"'’”)]}」』）】〕〉》*"
 
 
 def _units(policy: str, start: int, end: int) -> Iterator[tuple[int, int, str]]:
@@ -391,13 +427,12 @@ def _verbatim(clause: str, policy: str) -> str | None:
     return policy[span[0] : span[1]] if span else None
 
 
-# Where a sentence of the policy may begin: the policy's start, the start of a line, or after a
-# sentence's end; each after the markers the statements leave out there (``_MARKER``): a list
-# marker, or a heading's markers. And where it may end. The stops are the statements' (``_BREAK``):
-# ``.!?…`` before whitespace, and the full-width ``。！？`` with or without it; each with the quotes
-# and brackets it closes (``_CLOSERS``).
-_MARKS = r"(?:#+\s+)?(?:(?:[-*•]|\d+[.)])\s+)?"
-_STARTS = re.compile(rf"(?:(?:\A|\n)\s*|[.!?…][{_CLOSERS}]*\s+|[。！？][{_CLOSERS}]*\s*){_MARKS}\Z")
+# Where a sentence of the policy may begin: at a line's start, or after the markers the statements
+# leave out there (:func:`_line_marks`), or straight after a sentence's end (no marker: one there is
+# content). And where it may end. The stops are the statements' (``_BREAK``): ``.!?…`` before
+# whitespace, and the full-width ``。！？`` with or without it; each with the quotes and brackets it
+# closes (``_CLOSERS``).
+_AFTER_STOP = re.compile(rf"(?:[.!?…][{_CLOSERS}]*\s+|[。！？][{_CLOSERS}]*\s*)\Z")
 _ENDS_WITH_STOP = re.compile(rf"[.!?…。！？][{_CLOSERS}]*\Z")
 _ENDS_WITH_WIDE_STOP = re.compile(rf"[。！？][{_CLOSERS}]*\Z")
 
@@ -418,8 +453,10 @@ def _full_sentence(clause: str, policy: str) -> str | None:
 def _whole_at(policy: str, start: int, end: int) -> str | None:
     """``policy[start:end]`` when it is a whole sentence of *policy* there (:func:`_full_sentence`): a
     heading's too, without its closing ``#``s."""
-    before, found, after = policy[:start], policy[start:end], policy[end:]
-    if not _STARTS.search(before):
+    found, after = policy[start:end], policy[end:]
+    line_start = policy.rfind("\n", 0, start) + 1
+    at_line = not policy[line_start:start].strip() or start in _line_marks(policy, line_start)
+    if not (at_line or _AFTER_STOP.search(policy, 0, start)):
         return None
     if _ENDS_WITH_STOP.search(found):
         return found if not after or after[0].isspace() or _ENDS_WITH_WIDE_STOP.search(found) else None

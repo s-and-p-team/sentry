@@ -297,15 +297,20 @@ mine = split(agent_text, own_operations, {"support-bot": agents["support-bot"]},
   space matches a line the policy wraps, but a blank line only when the text has a line break
   there), and a data rule's a whole sentence (one ends at `.`, `!`, `?` or `…` before a space, at a full-width
   `。`, `！` or `？`, each with the quotes and brackets it closes, ASCII or full-width
-  (`」`, `』`, `）`, `】`), or at its line's end; and begins at the policy's or a line's start
-  or after a stop, after the list marker or heading markers there, as a statement does). One that is not is asked for once more, then refused. A data rule
+  (`」`, `』`, `）`, `】`), or at its line's end; and begins at a line's start, after the
+  heading markers or list marker there, or straight after a stop, as a statement does: a
+  marker after a stop is content, so `Two rules apply. 2) X.` quoted as `X.` is refused). One
+  that is not is asked for once more, then refused. A data rule
   refused so is always reported in `unclear`, as the model gave it, and takes with it the
   rules of every sentence its text overlaps where it is verbatim: each such sentence is
   reported once, and none of its rules is kept.
 - **Every sentence is placed.** A statement of the policy (a sentence, or a line; a heading,
-  a list item and a blank line always start a new one; a list marker or a blank line is none,
-  and a heading is one without its `#` markers, opening and closing, or a list marker after
-  them (`## 1) `), since it may state a rule; a data rule may quote it so. A heading that only
+  a list item and a blank line always start a new one; a blank line is none, and a list
+  marker is left out only at a line's start, before something on its line: one after a stop
+  (`Agents may read all files. - secrets.`), one alone on its line, and a `- ` in a list block
+  with a `+` item (`+ read` / `- delete`, a sign) are content; a heading is one without its
+  `#` markers, opening and closing, or a list marker after them (`## 1) `), since it may state
+  a rule; a data rule may quote it so. A heading that only
   names its section, of at most four words each from a short list of title words such as
   `policy`, `security`, `overview` or `scope`, and of letters, spaces and `:().,` alone, a
   number only as its leading section number, in ASCII digits (`# Security policy`, `## 1) Overview`,
@@ -316,7 +321,8 @@ mine = split(agent_text, own_operations, {"support-bot": agents["support-bot"]},
   - **Covered whole.** A statement is placed only when all it says is covered whole: each of
     its units, a run of characters between blanks with only a closed set trimmed, what never
     carries meaning: opening quotes, brackets and `*` before it; stops and separators
-    (`. , ; : ? …`, full-width `。，、；：？`), closing quotes, brackets and `*` after it. Anything
+    (`. , ; : …`, full-width `。，、；：`), closing quotes, brackets and `*` after it (a `?` is
+    content: a question needs its `?` covered). Anything
     else is content: a sign stays (`-post`, `!export`, `write-`, `read+`), and `can't`,
     `evil.com` and `non-EU` are one unit each. A run that trimming leaves empty is dropped only
     when it is stops and separators alone: a lone `-`, `—`, `!`, `+`, `[`, `]` is a unit (`[ ]
