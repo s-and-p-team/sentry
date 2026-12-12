@@ -20,6 +20,7 @@ from typing import Any
 
 import httpx
 
+from sentry.util.bearer import PlainHttpToken, bearer_header
 from sentry.vocabulary import shipped_rules
 
 RULES_PATH = "/risk/rules"
@@ -74,14 +75,16 @@ def fetch_dg_catalogue(base_url: str, token: str | None = None, timeout: float =
     ``event_type``, ``data_items``, ``data_destinations`` and ``enforcement``, in dg's order (by id),
     read from dg's API at ``base_url`` (e.g. ``http://data-governance-ui.data-governance:8080``).
     dg's API asks for no credentials; a ``token``, when given, is sent as a bearer token for a dg
-    behind an authenticating proxy.
+    behind an authenticating proxy, only over ``https://`` (or ``http://`` to this machine:
+    :func:`sentry.util.bearer.bearer_header`); to another ``http://`` dg it is refused, unsent.
 
     Raises ``DgCatalogueUnavailable`` when dg cannot be reached, answers an error, or answers
     something that is not its catalogue; never returns a partial catalogue."""
-    headers = {"Accept": "application/json"}
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
     url = base_url.rstrip("/") + RULES_PATH
+    try:
+        headers = {"Accept": "application/json", **bearer_header(url, token)}
+    except PlainHttpToken as err:
+        raise DgCatalogueUnavailable(f"dg's catalogue at {url} is not read: {err}") from err
     catalogue: dict[str, dict] = {}
     cursor: str | None = None
     try:

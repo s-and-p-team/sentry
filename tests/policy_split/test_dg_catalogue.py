@@ -165,6 +165,15 @@ def test_a_token_is_sent_as_a_bearer_token(dg):
     assert fake.requests[0][2]["Authorization"] == "Bearer t0ken"
 
 
+def test_a_token_is_never_sent_to_a_dg_over_plain_http(dg):
+    url, fake = dg
+    with pytest.raises(DgCatalogueUnavailable, match="only over https"):
+        fetch_dg_catalogue("http://dg.invalid:8080", token="t0ken")
+    # Over https://, or to this machine, it is sent (above); with no token, plain http is read.
+    fetch_dg_catalogue(url)
+    assert "Authorization" not in fake.requests[0][2]
+
+
 def test_an_unreachable_dg_is_no_catalogue():
     with socket.socket() as s:  # a port nothing listens on
         s.bind(("127.0.0.1", 0))

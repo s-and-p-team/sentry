@@ -378,6 +378,9 @@ mine = split(agent_text, own_operations, {"support-bot": agents["support-bot"]},
   `catalogue=fetch_dg_catalogue(base_url)` (it sends no `limit`, which dg refuses above its
   `RISK_API_RISK_RULES_MAX_LIMIT`: dg's default page, every page followed, at most 100). Each raises (`DgVocabularyUnavailable`,
   `DgCatalogueUnavailable`) rather than return a partial answer, and the split does not run.
+  A `token` given to either is sent as a bearer token only over `https://` (or `http://` to
+  `localhost` or `127.0.0.1`, `sentry.util.bearer.bearer_header`); to any other URL the read
+  is refused with that error and the token is never sent.
 - **Its LLM errors are sanitised**, as the rules builder's and the digester's are
   (`raise_sanitized`): `LLMAccessError` (unreachable after the retries: a timeout, a 5xx,
   a 408 or 429; or a client that cannot be built from the settings), `LLMCredentialsError` (401 or 403) or `UnparseableLLMResponseError`
