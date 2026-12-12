@@ -9,6 +9,12 @@ policy from its platform, not from a file) gives it for the calls it makes with
 ``policy_text(text)``: inside that block, ``get_policy_source()`` answers that text and
 no file is read. The text is held in a context variable, so it is the caller's own
 (its thread or task) and never leaks into another caller's decisions.
+
+A thread the caller starts does not see it unless it is given the caller's context:
+``asyncio.to_thread`` gives it, ``loop.run_in_executor`` and ``ThreadPoolExecutor.submit`` do
+not (there the builder reads ``AIAC_POLICY_FILE``). Run the work with
+``loop.run_in_executor(None, contextvars.copy_context().run, fn, *args)``, or enter
+``policy_text`` inside the thread.
 """
 
 import os
@@ -47,7 +53,9 @@ class TextPolicySource:
 
 @contextmanager
 def policy_text(text: str) -> Iterator[None]:
-    """The Policy Rules Builder calls made inside this block read ``text`` as the policy."""
+    """The Policy Rules Builder calls made inside this block read ``text`` as the policy: in this
+    thread or task, and in a thread given its context (``asyncio.to_thread``), never in one
+    ``loop.run_in_executor`` starts with no context (see the module's note)."""
     token = _GIVEN.set(text)
     try:
         yield
