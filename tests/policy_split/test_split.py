@@ -303,6 +303,13 @@ def test_a_kind_the_model_answers_with_another_word_is_unclear():
     assert RoleRule.model_validate({"text": "t", "kind": None, "roles": ["tester"]}).kind == "unclear"
     assert RoleRule.model_validate({"text": "t", "roles": ["tester"]}).kind == "unclear"
     assert RoleRule.model_validate({"text": "t", "kind": "grant", "roles": ["tester"]}).kind == "grant"
+    assert RoleRule.model_validate({"text": "t", "kind": "grants", "roles": ["tester"]}).kind == "unclear"
+
+
+def test_a_kind_is_read_in_any_case():
+    assert RoleRule.model_validate({"text": "t", "kind": "Grant", "roles": ["tester"]}).kind == "grant"
+    assert RoleRule.model_validate({"text": "t", "kind": " RESTRICT ", "roles": ["tester"]}).kind == "restrict"
+    assert RoleRule.model_validate({"text": "t", "kind": "Unclear", "roles": ["tester"]}).kind == "unclear"
     schema = Split.model_json_schema()["$defs"]["RoleRule"]["properties"]["kind"]
     assert schema["enum"] == ["grant", "restrict", "unclear"] and "Never guess" in schema["description"]
 
