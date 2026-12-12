@@ -308,12 +308,17 @@ mine = split(agent_text, own_operations, {"support-bot": agents["support-bot"]},
   a list item and a blank line always start a new one; a blank line is none, and a list
   marker is left out only at a line's start, before something on its line: one after a stop
   (`Agents may read all files. - secrets.`) and one alone on its line are content. Bullets are
-  decided once per policy: when any line starts with `+` (`+ read`, `+read`), the policy
-  writes signs and no `- ` is a bullet (`- delete` means "not delete"); and a number (`1.`,
-  `2)`) is a bullet only in an enumeration, numbered lines counting 1, 2, 3… from 1 at each
-  indent (headings' numbers likewise, at each level), so `0) secrets` or `5) logs` is content; a heading is one without its
-  `#` markers, opening and closing, or a list marker after them (`## 1) `), since it may state
-  a rule; a data rule may quote it so. A heading that only
+  decided once per policy. When any line starts with `+` (`+ read`, `+read`), or a `+` before
+  a word follows a `:` or `,` (`Testers: + read`, `+read, +write`; not a number's, `+1 555`),
+  the policy writes signs and no `- ` is a bullet (`- delete` means "not delete"). A number
+  (`1.`, `2)`) is a bullet only in an enumeration: numbered lines counting 1, 2, 3… from 1 at
+  each indent, restarting under a shallower line (headings' numbers likewise, at each level),
+  so `0) secrets` or `5) logs` is content. Two limits follow: a number in a list that counts
+  1, 2, 3 is read as the item's number even when it is a value (write `secrets: 1` or `max 1
+  copy` instead); and a numbered list broken by a paragraph at no indent restarts its count,
+  so its later items' numbers are content and reported (fails closed). A heading is a
+  statement without its `#` markers, opening and closing, or a list marker after them
+  (`## 1) `), since it may state a rule; a data rule may quote it so. A heading that only
   names its section, of at most four words each from a short list of title words such as
   `policy`, `security`, `overview` or `scope`, and of letters, spaces and `:().,` alone, a
   number only as its leading section number, in ASCII digits (`# Security policy`, `## 1) Overview`,

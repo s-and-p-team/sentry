@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 from collections.abc import Collection, Iterator, Mapping
 from functools import lru_cache
+from types import MappingProxyType
 from typing import Any, TypeVar
 
 from langchain_core.messages import BaseMessage
@@ -147,12 +148,16 @@ _BREAK = re.compile(rf"[.!?…][{_CLOSERS}]*(?=\s)|[。！？][{_CLOSERS}]*|\n")
 # At a line's start only (:func:`_line_marks`), a heading's markers, and then a list marker followed
 # by something on its line ("## 1) ", "- "): not part of what it says. Mid-line, after a stop, a
 # "-" or a "0)" is content ("Agents may read all files. - secrets."), and so is a marker alone on
-# its line ("Delete for testers:\n-"), and a "- " in a list that has "+" items: a sign, not a
-# bullet ("+ read\n- delete"). Nor are a heading's closing ``#``s part of it (``_CLOSING``, at the
-# line's end, and ``_CLOSING_TAIL``, at the end of the statement that ends there).
+# its line ("Delete for testers:\n-"); and which markers are bullets is decided once per policy
+# (:func:`_markup`): no "- " in a policy that writes "+" signs, a number only in an enumeration.
+# Nor are a heading's closing ``#``s part of it (``_CLOSING``, at the line's end, and
+# ``_CLOSING_TAIL``, at the end of the statement that ends there).
 _HEADING_MARKS = re.compile(r"#+(?:[ \t]+|(?=\n)|\Z)")
 _BULLET = re.compile(r"(?:[-*•]|\d+[.)])[ \t]+(?=[^\s])")
 _PLUS_LINE = re.compile(r"[ \t]*\+")
+# A "+" sign mid-line: before a word, right after ":" or "," ("Testers: + read", "+read, +write");
+# never one of a number ("+1 555", "1+1").
+_PLUS_SIGN = re.compile(r"[:,][ \t]*\+[ \t]*[^\W\d_]")
 _CLOSING = re.compile(r"[ \t]+#+[ \t]*(?:\n|\Z)")
 _CLOSING_TAIL = re.compile(r"[ \t]+#+\Z")
 # A markdown horizontal rule: a line of three or more of one of "-", "*" or "_", spaced or not, and
@@ -234,7 +239,7 @@ def _content(policy: str, start: int, end: int) -> Iterator[tuple[int, int]]:
         yield begin, stop
 
 
-def _line_marks(policy: str, line_start: int) -> list[int]:
+def _line_marks(policy: str, line_start: int) -> tuple[int, ...]:
     """Where a statement beginning the line at *line_start* may begin: at its first character but
     blanks, after a heading's ``#`` markers, and after a list marker (``_BULLET``) there, in order
     (:func:`_markup`, decided once per policy)."""
@@ -242,12 +247,13 @@ def _line_marks(policy: str, line_start: int) -> list[int]:
 
 
 @lru_cache(maxsize=8)
-def _markup(policy: str) -> dict[int, list[int]]:
+def _markup(policy: str) -> Mapping[int, tuple[int, ...]]:
     """For each line's start, where a statement beginning it may begin (:func:`_line_marks`). A list
     marker counts only as a bullet, decided for the whole policy:
 
-    - a "- " is no bullet when any line of the policy starts with "+" ("+ read", "+read"): the
-      policy writes signs, and "- delete" means "not delete";
+    - a "- " is no bullet when any line of the policy starts with "+" ("+ read", "+read"), or a
+      "+" before a word follows a ":" or "," (``_PLUS_SIGN``: "Testers: + read"): the policy writes
+      signs, and "- delete" means "not delete";
     - a number ("1.", "2)") is a bullet only in an enumeration: the numbered lines of a run (one
       that a line at no indent but no number ends; blank lines and indented ones do not) count 1,
       2, 3... from 1 at each indent, restarting under a shallower one; after a heading's "#"s,
@@ -257,9 +263,9 @@ def _markup(policy: str) -> dict[int, list[int]]:
     starts = [0]
     for line in lines[:-1]:
         starts.append(starts[-1] + len(line) + 1)
-    signs = any(_PLUS_LINE.match(line) for line in lines)
+    signs = any(_PLUS_LINE.match(line) for line in lines) or _PLUS_SIGN.search(policy) is not None
     enumerated = _enumerated(lines) | _enumerated_headings(lines)
-    out: dict[int, list[int]] = {}
+    out: dict[int, tuple[int, ...]] = {}
     for at, (line, line_start) in enumerate(zip(lines, starts)):
         position = line_start + len(line) - len(line.lstrip())
         marks = [position]
@@ -269,8 +275,8 @@ def _markup(policy: str) -> dict[int, list[int]]:
         bullet = _BULLET.match(policy, position, line_start + len(line))
         if bullet and not (policy[position] == "-" and signs) and (policy[position] in "-*•" or at in enumerated):
             marks.append(bullet.end())
-        out[line_start] = marks
-    return out
+        out[line_start] = tuple(marks)
+    return MappingProxyType(out)
 
 
 _NUMBERED = re.compile(r"([ \t]*)(\d+)[.)](?=\s|\Z)")

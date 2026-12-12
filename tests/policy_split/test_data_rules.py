@@ -1142,7 +1142,8 @@ def test_a_quote_never_spans_a_blank_line_it_does_not_have():
 
 def _random_policy_and_quotes(rng) -> tuple[str, list[tuple[int, int]]]:
     """A random policy of a few statements, repeated within lines and across them, with list
-    markers, headings and blank lines; and random places of it a split's texts quote: a statement,
+    markers, headings and blank lines, numbered lists and headings counting right or not; and random
+    places of it a split's texts quote: a statement,
     two statements, a statement in pieces cut anywhere (inside a word too), or a run of words, which
     may cross statements, lines and blank lines."""
     from sentry.policy_split.split import _statement_spans
@@ -1160,6 +1161,25 @@ def _random_policy_and_quotes(rng) -> tuple[str, list[tuple[int, int]]]:
         + " ".join(rng.choice(["", "", "- ", "0) ", "* "]) + rng.choice(pool) for _ in range(rng.randint(1, 3))).strip()
         for _ in range(rng.randint(1, 5))
     ]
+    if rng.random() < 0.4:  # a numbered list or numbered headings, counting right or not
+        headings = rng.random() < 0.4
+        block: list[str] = []
+
+        def prefix(level):
+            return "#" * (level + 1) + " " if headings else "  " * level
+
+        counts: dict[int, int] = {}
+        stale: dict[int, int] = {}  # each level's count, never restarted: what a wrong count reads
+        for item in range(rng.randint(2, 6)):
+            level = rng.choice([0, 0, 1, 2]) if counts else 0
+            counts = {k: v for k, v in counts.items() if k <= level}
+            right = counts.get(level, 1)
+            wrong = [0, right + 1, 5, stale.get(level, 1), item + 1]  # a skip, a stale or a running count
+            number = right if rng.random() < 0.7 else rng.choice(wrong)
+            counts[level], stale[level] = number + 1, number + 1
+            block.append(f"{prefix(level)}{number}{rng.choice(').)')} {rng.choice(pool)}")
+        at = rng.randint(0, len(lines))
+        lines[at:at] = block
     policy = rng.choice(["\n", "\n\n"]).join(lines)
     spans = list(_statement_spans(policy))
     quotes = []
@@ -1231,7 +1251,7 @@ def test_no_copy_of_a_statement_is_placed_by_texts_quoting_another(seed):
         which lines' numbers count 1, 2, 3... from 1 (per indent in a run of list lines; per level
         over the numbered headings)."""
         lines = policy.split("\n")
-        signs = any(line.lstrip().startswith("+") for line in lines)
+        signs = any(line.lstrip().startswith("+") for line in lines) or bool(re.search(r"[:,] *\+ *[A-Za-z]", policy))
         counted, run = set(), []
         for at, line in enumerate([*lines, "end"]):
             if re.match(r"[ \t]*\d+[.)](\s|$)", line):
@@ -1658,3 +1678,49 @@ def test_the_markers_are_decided_once_per_policy():
         started = time.perf_counter()
         found = split(policy, *FACTS)
     assert time.perf_counter() - started < 2 and len(found.unclear) == 4000
+
+
+@pytest.mark.parametrize(
+    ("policy", "pieces", "reported"),
+    [
+        # A deeper count restarts under a shallower line: "  2." after "2. b" is no item.
+        ("Steps:\n1. a\n  1. x\n2. b\n  2. delete logs", ["Steps:", "a", "x", "b", "delete logs"], "2. delete logs"),
+        # Headings count per level, a deeper level restarting under a shallower heading (a heading's
+        # "2." before a capital is a statement of its own).
+        ("## 1. A\n### 1. B\n## 2. C\n### 2. Agents must not post secrets",
+         ["A", "B", "C", "Agents must not post secrets"], "2."),
+        ("# 1. Scope\n## 2. Agents must not post secrets", ["Scope", "Agents must not post secrets"], "2."),
+        # "1.5" is no item's number: the "2." after it starts no count.
+        ("Limits:\n1.5 GB of logs\n2. copies of secrets", ["Limits:", "1.5 GB of logs", "copies of secrets"],
+         "2. copies of secrets"),
+    ],
+    ids=["deeper count restarts", "heading levels restart", "heading levels count apart", "a decimal is no item"],
+)  # fmt: skip
+def test_a_number_that_does_not_count_its_level_is_content(policy, pieces, reported):
+    """Review round 11 of #19: each pins a part of the enumeration rule a mutant survived."""
+    assert reported in [t for t, _ in not_split(policy, Draft(role_rules=[grant(p) for p in pieces]))]
+
+
+@pytest.mark.parametrize(
+    "policy",
+    ["Testers: + read\n- delete", "Testers: +read, +write\n- delete", "Testers may:\n- read,+write\n- delete"],
+)
+def test_a_plus_sign_after_a_colon_or_comma_makes_the_policy_write_signs(policy):
+    """Review round 11 of #19: "+ read" mid-line is a sign too, so "- delete" is content."""
+    reported = [t for t, _ in not_split(policy, Draft(role_rules=[grant("delete")]))]
+    assert "- delete" in reported
+
+
+@pytest.mark.parametrize("policy", ["Call: +1 555 0100\n- delete", "Sum: 1+1, +2\n- delete"])
+def test_a_plus_of_a_number_writes_no_sign(policy):
+    first = policy.split("\n")[0]
+    assert not_split(policy, Draft(role_rules=[grant(first), grant("delete")])) == []
+
+
+def test_the_markers_decided_per_policy_cannot_be_changed():
+    from sentry.policy_split.split import _markup
+
+    markup = _markup("Steps:\n1. read")
+    with pytest.raises(TypeError):
+        markup[0] = (0,)  # type: ignore[index]
+    assert all(isinstance(marks, tuple) for marks in markup.values())
