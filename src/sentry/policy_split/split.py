@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import re
 from collections.abc import Collection, Iterator, Mapping
+from functools import lru_cache
+from types import MappingProxyType
 from typing import Any, TypeVar
 
 from langchain_core.messages import BaseMessage
@@ -139,15 +141,52 @@ def _allowed(entry: str, policy: str) -> str | None:
 # Where a statement of the policy may end: after its final punctuation, or at a line's end; either
 # only when what follows does not go on in lower case (an abbreviation, a line wrapped mid-sentence),
 # but always before a heading, a list item or a blank line, and at a heading's own line end. A
-# heading is reported like any other statement the split placed nowhere.
-_BREAK = re.compile(r"[.!?…][\"')\]]*(?=\s)|[。！？]|\n")
-# A list marker, or a heading's, at a statement's start: not part of what it says.
-_MARKER = re.compile(r"\s*(?:(?:[-*•]|\d+[.)]|#+)(?=\s|\Z))?\s*")
+# heading is reported like any other statement the split placed nowhere. A closing quote or
+# bracket after a stop, ASCII or full-width, belongs to the statement it closes.
+_CLOSERS = "\"')\\]」』）】"
+_BREAK = re.compile(rf"[.!?…][{_CLOSERS}]*(?=\s)|[。！？][{_CLOSERS}]*|\n")
+# At a line's start only (:func:`_line_marks`), a heading's markers, and then a list marker followed
+# by something on its line ("## 1) ", "- "): not part of what it says. Mid-line, after a stop, a
+# "-" or a "0)" is content ("Agents may read all files. - secrets."), and so is a marker alone on
+# its line ("Delete for testers:\n-"); and which markers are bullets is decided once per policy
+# (:func:`_markup`): no "- " in a policy that writes "+" signs, a number only in an enumeration.
+# Nor are a heading's closing ``#``s part of it (``_CLOSING``, at the line's end, and
+# ``_CLOSING_TAIL``, at the end of the statement that ends there).
+_HEADING_MARKS = re.compile(r"#+(?:[ \t]+|(?=\n)|\Z)")
+_BULLET = re.compile(r"(?:[-*•]|\d+[.)])[ \t]+(?=[^\s])")
+_PLUS_LINE = re.compile(r"[ \t]*\+")
+# A "+" sign mid-line: before a word, right after ":" or "," ("Testers: + read", "+read, +write");
+# never one of a number ("+1 555", "1+1").
+_PLUS_SIGN = re.compile(r"[:,][ \t]*\+[ \t]*[^\W\d_]")
+_CLOSING = re.compile(r"[ \t]+#+[ \t]*(?:\n|\Z)")
+_CLOSING_TAIL = re.compile(r"[ \t]+#+\Z")
+# A markdown horizontal rule: a line of three or more of one of "-", "*" or "_", spaced or not, and
+# nothing else ("---", "* * *"). Layout, no statement.
+_RULE = re.compile(r"[ \t]*([-*_])(?:[ \t]*\1){2,}[ \t]*")
 # A line that is a heading, or that starts a list item (matched at the line's start).
 _HEADING = re.compile(r"\s*#+(?=\s|\Z)")
 _NEW_LINE_STARTS = re.compile(r"[ \t]*(?:#+|[-*•]|\d+[.)])(?=\s|\Z)|[ \t]*(?:\n|\Z)")
+# The words of a heading that only names its section (a title: "Security policy", "1) Overview"):
+# none is a modal, a negation, a verb, data or a destination, so a heading of these alone, of a
+# few words (``_TITLE_LENGTH``), states no rule. Any other word, and the heading may state one.
+_TITLE_WORDS = frozenset(
+    {"policy", "policies", "security", "rule", "rules", "guideline", "guidelines", "standard", "standards"}
+    | {"overview", "introduction", "intro", "summary", "scope", "purpose", "background", "definitions"}
+    | {"glossary", "appendix", "section", "part", "chapter", "contents", "notes", "general", "version"}
+    | {"revision", "history", "changelog", "company", "organisation", "organization", "acceptable"}
+    | {"usage", "governance", "compliance", "agent", "agents", "the", "of", "and", "our", "a", "an"}
+)
+_TITLE_LENGTH = 4
+# A title's characters: letters (a hyphen only inside a word), spaces and ``:().,``; a number only
+# as its leading section number ("Section 2: Scope"; "2." and "2)" are markers, left out already).
+# A symbol or another number may say no or none ("🚫 Agents", "Agents — 0"): then no title.
+# Letters are ``str.isalpha`` (not ``\w``, which takes "²", "⁰" and "⓪"), the number ASCII.
+_TITLE_NUMBER = re.compile(r"(?:section|part|chapter)[ \t]+[0-9]+[.:)]?[ \t]+", re.IGNORECASE)
+_TITLE_SEPARATORS = re.compile(r"[ \t:().,]+")
 # What may join two clauses that are each placed: left over, they say nothing on their own.
-_CONNECTIVES = frozenset({"and", "but", "or", "so", "also", "then", "while", "whereas", "yet", "however"})
+# Purely additive: a contrast word ("but", "however", "yet", "whereas", "while") may mean "except"
+# ("all files but secrets"), so it is said, and a piece must hold it.
+_CONNECTIVES = frozenset({"and", "or", "so", "also", "then"})
 
 
 def _statement_spans(policy: str) -> Iterator[tuple[int, int]]:
@@ -164,6 +203,12 @@ def _statement_spans(policy: str) -> Iterator[tuple[int, int]]:
     yield from _content(policy, start, len(policy))
 
 
+@lru_cache(maxsize=8)
+def _statements(policy: str) -> frozenset[tuple[int, int]]:
+    """The statements' spans (:func:`_statement_spans`), read once per policy for the quote check."""
+    return frozenset(_statement_spans(policy))
+
+
 def _ends(policy: str, start: int, end: int, *, at_line_end: bool) -> bool:
     """Whether the statement begun at *start* ends at *end*."""
     if at_line_end and (_HEADING.match(policy, start) or _NEW_LINE_STARTS.match(policy, end)):
@@ -173,63 +218,262 @@ def _ends(policy: str, start: int, end: int, *, at_line_end: bool) -> bool:
 
 
 def _content(policy: str, start: int, end: int) -> Iterator[tuple[int, int]]:
-    """The piece ``policy[start:end]`` without its list marker, or a heading's ``#`` markers, and its
-    trailing blanks; nothing for a piece with no word. A heading is a statement like any other: it
-    may state a rule."""
+    """The piece ``policy[start:end]`` without its list marker, or a heading's ``#`` markers (its
+    closing ones too, only when the piece ends on the heading's line, at them), and its trailing
+    blanks; nothing for a piece with no unit (:func:`_units`: a word, or symbols such as "🚫"), or
+    on a line that is a markdown horizontal rule (:data:`_RULE`). A heading is a statement like any
+    other: it may state a rule."""
     piece = policy[start:end]
-    begin = start + _MARKER.match(piece).end()
+    first, last = start + len(piece) - len(piece.lstrip()), start + len(piece.rstrip())
+    line_start = policy.rfind("\n", 0, first) + 1
+    line_end = policy.find("\n", line_start)
+    line_end = len(policy) if line_end < 0 else line_end
+    if last <= line_end and _RULE.fullmatch(policy, line_start, line_end):
+        return
+    begin = max(_line_marks(policy, line_start)) if not policy[line_start:first].strip() else first
     stop = start + len(piece.rstrip())
-    if begin < stop and _WORD.search(policy, begin, stop):
+    if begin < stop and _on_heading(policy, stop):
+        closing = _CLOSING_TAIL.search(policy, begin, stop)
+        stop = closing.start() if closing else stop
+    if begin < stop and next(_units(policy, begin, stop), None) is not None:
         yield begin, stop
 
 
-def _covering(found: Split, policy: str) -> Iterator[str]:
-    """The texts of the policy the split placed: its kept role rules, its data rules' sentences
-    (each once: several rules of one sentence place it once), its reports (unclear, unmatched
-    without the reason it was refused for) and the whole sentences allowed anyway."""
-    yield from (r.text for r in found.role_rules)
-    yield from dict.fromkeys(r.get("source_text") or "" for r in found.data_rules)
-    yield from (u.text for u in found.unclear)
+def _line_marks(policy: str, line_start: int) -> tuple[int, ...]:
+    """Where a statement beginning the line at *line_start* may begin: at its first character but
+    blanks, after a heading's ``#`` markers, and after a list marker (``_BULLET``) there, in order
+    (:func:`_markup`, decided once per policy)."""
+    return _markup(policy)[line_start]
+
+
+@lru_cache(maxsize=8)
+def _markup(policy: str) -> Mapping[int, tuple[int, ...]]:
+    """For each line's start, where a statement beginning it may begin (:func:`_line_marks`). A list
+    marker counts only as a bullet, decided for the whole policy:
+
+    - a "- " is no bullet when any line of the policy starts with "+" ("+ read", "+read"), or a
+      "+" before a word follows a ":" or "," (``_PLUS_SIGN``: "Testers: + read"): the policy writes
+      signs, and "- delete" means "not delete";
+    - a number ("1.", "2)") is a bullet only in an enumeration: the numbered lines of a run (one
+      that a line at no indent but no number ends; blank lines and indented ones do not) count 1,
+      2, 3... from 1 at each indent, restarting under a shallower one; after a heading's "#"s,
+      when the policy's numbered headings count so at each level (:func:`_enumerated_headings`).
+      "0) secrets", "5) logs", a lone "0." are content."""
+    lines = policy.split("\n")
+    starts = [0]
+    for line in lines[:-1]:
+        starts.append(starts[-1] + len(line) + 1)
+    signs = any(_PLUS_LINE.match(line) for line in lines) or _PLUS_SIGN.search(policy) is not None
+    enumerated = _enumerated(lines) | _enumerated_headings(lines)
+    out: dict[int, tuple[int, ...]] = {}
+    for at, (line, line_start) in enumerate(zip(lines, starts)):
+        position = line_start + len(line) - len(line.lstrip())
+        marks = [position]
+        if heading := _HEADING_MARKS.match(policy, position, line_start + len(line)):
+            position = heading.end()
+            marks.append(position)
+        bullet = _BULLET.match(policy, position, line_start + len(line))
+        if bullet and not (policy[position] == "-" and signs) and (policy[position] in "-*•" or at in enumerated):
+            marks.append(bullet.end())
+        out[line_start] = tuple(marks)
+    return MappingProxyType(out)
+
+
+_NUMBERED = re.compile(r"([ \t]*)(\d+)[.)](?=\s|\Z)")
+
+
+def _enumerated(lines: list[str]) -> set[int]:
+    """The indexes of the numbered lines that are an enumeration's (:func:`_markup`)."""
+    out: set[int] = set()
+    run: list[int] = []
+    for at, line in enumerate([*lines, "\x00"]):
+        if _NUMBERED.match(line):
+            run.append(at)
+        elif line.strip() and not line[:1].isspace():
+            if _counts(lines, run):
+                out.update(run)
+            run = []
+    return out
+
+
+_NUMBERED_HEADING = re.compile(r"[ \t]*(#+)[ \t]+(\d+)[.)](?=\s|\Z)")
+
+
+def _enumerated_headings(lines: list[str]) -> set[int]:
+    """The indexes of the numbered headings ("## 1) Scope"), when every numbered heading of the
+    policy counts 1, 2, 3... from 1 at its level, restarting under a shallower heading; else none."""
+    expected: dict[int, int] = {}
+    numbered: list[int] = []
+    for at, line in enumerate(lines):
+        if not (heading := _HEADING.match(line)):
+            continue
+        level = heading.group().strip().count("#")
+        expected = {lv: n for lv, n in expected.items() if lv <= level}
+        if found := _NUMBERED_HEADING.match(line):
+            if int(found.group(2)) != expected.get(level, 1):
+                return set()
+            expected[level] = int(found.group(2)) + 1
+            numbered.append(at)
+    return set(numbered)
+
+
+def _counts(lines: list[str], run: list[int]) -> bool:
+    """Whether the numbered lines *run* count 1, 2, 3... from 1 at each indent."""
+    expected: dict[int, int] = {}
+    for at in run:
+        found = _NUMBERED.match(lines[at])
+        indent, number = len(found.group(1).expandtabs()), int(found.group(2))
+        expected = {i: n for i, n in expected.items() if i <= indent}
+        if number != expected.get(indent, 1):
+            return False
+        expected[indent] = number + 1
+    return True
+
+
+def _title(policy: str, start: int, end: int) -> bool:
+    """Whether the statement ``policy[start:end]`` is a heading that only names its section: a few
+    words, each of :data:`_TITLE_WORDS` and of letters alone, between spaces and ``:().,`` (a
+    leading section number aside, ``_TITLE_NUMBER``).
+    Not reported when placed nowhere; any heading that may state a rule is, as any other statement."""
+    if not _on_heading(policy, start):
+        return False
+    number = _TITLE_NUMBER.match(policy, start, end)
+    words = [w for w in _TITLE_SEPARATORS.split(policy[number.end() if number else start : end]) if w]
+    return (
+        len(words) <= _TITLE_LENGTH
+        and all(part.isalpha() for w in words for part in w.split("-"))
+        and {w.lower() for w in words} <= _TITLE_WORDS
+    )
+
+
+def _on_heading(policy: str, position: int) -> bool:
+    """Whether the line *position* is on is a heading."""
+    return _HEADING.match(policy, policy.rfind("\n", 0, position) + 1) is not None
+
+
+def _covering(found: Split, policy: str) -> Iterator[tuple[str, bool]]:
+    """The texts of the policy the split placed, each with whether it is kept output (a rule, or a
+    sentence allowed anyway) rather than a report: its kept role rules' clauses, its data rules'
+    sentences, the whole sentences allowed anyway; its reports (unclear, unmatched without the
+    reason it was refused for)."""
+    yield from ((r.text, True) for r in found.role_rules)
+    yield from ((r.get("source_text") or "", True) for r in found.data_rules)
+    yield from ((a, True) for a in found.already_allowed if _full_sentence(a, policy) is not None)
+    yield from ((u.text, False) for u in found.unclear)
     for entry in found.unmatched:
         for reason in (NOT_VERBATIM, KIND_UNCLEAR, GRANT_NAMES_NOTHING):
             entry = entry.removeprefix(f"{reason}: ")
-        yield entry
-    yield from (a for a in found.already_allowed if _full_sentence(a, policy) is not None)
+        yield entry, False
+
+
+# What a statement says, to be placed: its units, each a run of characters between blanks, with
+# only what never carries meaning trimmed (a closed set; anything else is content): before it,
+# opening quotes and brackets and markdown's "*" (``_OPENING``); after it, stops and separators,
+# closing quotes and brackets and "*" (``_TRAILING``). A sign stays: "-post", "!export", "write-",
+# "read+". So "can't", "evil.com", "non-EU", "नहीं" and "日志，但不得" are one unit each. A run that
+# trimming leaves empty is dropped only when it is stops and separators alone (``_SEPARATORS``):
+# "-", "—", "!", "+", "[", "]" alone are units ("[ ] delete", "Delete for testers: —"), and so is
+# a run of symbols ("🚫", "✗", "&"). A unit is covered only whole, so a piece ending inside a word
+# never places it. Connectives aside.
+_OPENING = "\"'‘“([{「『（【〔〈《*"
+_SEPARATORS = ".,;:…。，、；："
+_TRAILING = _SEPARATORS + "\"'’”)]}」』）】〕〉》*"
+
+
+def _units(policy: str, start: int, end: int) -> Iterator[tuple[int, int, str]]:
+    """Each unit of ``policy[start:end]``: its span, and its text."""
+    for found in re.finditer(r"\S+", policy[start:end]):
+        token, at = found.group(), start + found.start()
+        head = len(token) - len(token.lstrip(_OPENING))
+        tail = len(token.rstrip(_TRAILING))
+        if head < tail:
+            yield at + head, at + tail, token[head:tail]
+        elif token.strip(_SEPARATORS):
+            yield at, at + len(token), token
+
+
+def _says(policy: str, start: int, end: int) -> list[tuple[int, int]]:
+    """The spans of what ``policy[start:end]`` says: its units (:func:`_units`), connectives aside."""
+    return [(s, e) for s, e, unit in _units(policy, start, end) if unit.lower() not in _CONNECTIVES]
 
 
 def _not_split(policy: str, found: Split) -> list[Unclear]:
-    """Each statement of the policy the split placed nowhere, or placed only in part (a word left
-    over that is not a connective), reported once with :data:`NOT_SPLIT`: a sentence the model left
-    out is never silently lost. Each text the split placed places one occurrence of it in the
-    policy, one no other text placed when there is one: a rule for one of two identical sentences
-    never places both."""
+    """Each statement of the policy the split placed nowhere, or placed only in part, reported once
+    with :data:`NOT_SPLIT`: a sentence the model left out is never silently lost. A heading that
+    only names its section (:func:`_title`) is none.
+
+    A statement is placed when one text the split placed covers all it says (its units, connectives
+    aside, each whole: :func:`_units`), or when texts lying each wholly inside it do, each unit
+    whole inside one of them (the clauses of a compound sentence, a rule each): a
+    text crossing into another statement never adds to them. And only where a text is
+    unambiguous: where its words occur exactly once, whatever the blanks between them
+    (:func:`_occurrences`, a superset of the places the model's own text may be read at). A text
+    that occurs twice or more covers nothing, since which copy it was written for cannot be told,
+    and a copy may be read in another context (under another heading, after a sentence naming a
+    destination): a sentence the policy repeats is reported.
+
+    A kept text (a rule, a sentence allowed anyway) places only the statement it starts in: one
+    rule for several statements enforces what it says, not each of them, so each further statement
+    it spans is reported. A report (unclear, unmatched) places all it spans: its text is shown."""
+    statements = list(_statement_spans(policy))
+    placings: list[tuple[int, int, int | None]] = []  # a text's span, and the one statement it may place
     covered = bytearray(len(policy))
-    claimed: list[tuple[int, int]] = []
-    for text in _covering(found, policy):
-        spans = list(_verbatim_spans(text, policy))
-        if not spans:
+    for text, kept in _covering(found, policy):
+        spans = list(_occurrences(text, policy))
+        if len(spans) != 1:
             continue
-        free = [(s, e) for s, e in spans if not any(s < ce and cs < e for cs, ce in claimed)]
-        start, end = (free or spans)[0]
-        claimed.append((start, end))
+        ((start, end),) = spans
         covered[start:end] = b"\x01" * (end - start)
+        first = next((i for i, (_, stop) in enumerate(statements) if stop > start), None)
+        placings.append((start, end, first if kept else None))
     out: dict[str, Unclear] = {}
-    for start, end in _statement_spans(policy):
-        rest = "".join(" " if covered[i] else policy[i] for i in range(start, end))
-        if any(w.lower() not in _CONNECTIVES for w in _WORD.findall(rest)):
-            where = "part of it" if any(covered[start:end]) else "it"
-            text = policy[start:end]
-            out.setdefault(text, Unclear(text=text, reason=f"{NOT_SPLIT}: the split placed {where} nowhere"))
+    for i, (start, end) in enumerate(statements):
+        says = _says(policy, start, end)
+        if not says or _title(policy, start, end):
+            continue
+        whole = [only for s, e, only in placings if s <= says[0][0] and says[-1][1] <= e]
+        if any(only is None or only == i for only in whole):
+            continue
+        inside = [(s, e) for s, e, _ in placings if start <= s and e <= end]
+        if all(any(s <= us and ue <= e for s, e in inside) for us, ue in says):
+            continue
+        if whole:
+            where = "quoted together with another statement by one rule; placed nowhere on its own"
+        elif all(all(covered[s:e]) for s, e in says):
+            where = "placed only in pieces; neither one text nor texts inside it cover it whole"
+        else:
+            where = "the split placed part of it nowhere" if any(covered[start:end]) else "the split placed it nowhere"
+        text = policy[start:end]
+        out.setdefault(text, Unclear(text=text, reason=f"{NOT_SPLIT}: {where}"))
     return list(out.values())
 
 
+def _occurrences(text: str, policy: str) -> Iterator[tuple[int, int]]:
+    """Every place *text*'s words occur in *policy* in order, with any blanks between them, line
+    breaks and blank lines too; places that overlap too (a search from each one's next character),
+    so none is missed. What a placed text may stand for (:func:`_not_split`)."""
+    yield from _search(re.compile(r"\s+".join(map(re.escape, text.split()))), policy) if text.split() else ()
+
+
+# The blanks between two words of a quote that has none but spaces there: spaces, and one line
+# break at most (a line the policy wraps), never a blank line the quote does not have.
+_ONE_BREAK = r"(?:[ \t]+(?:\n[ \t]*)?|\n[ \t]*)"
+
+
 def _verbatim_spans(clause: str, policy: str) -> Iterator[tuple[int, int]]:
-    """Every occurrence of *clause* in *policy*, whitespace aside, in order; occurrences
-    that overlap too (a search from each one's next character), so none is missed."""
-    words = clause.split()
-    if not words:
+    """Every occurrence of *clause* in *policy*, whitespace aside, in order; occurrences that
+    overlap too, so none is missed. A blank between its words matches the policy's blanks with one
+    line break at most (a wrapped line), or any blanks when it has a line break itself: a clause
+    never spans a blank line it does not quote."""
+    parts = re.split(r"(\s+)", clause.strip())
+    if not parts[0]:
         return
-    pattern = re.compile(r"\s+".join(map(re.escape, words)))
+    blanks = (r"\s+" if "\n" in part else _ONE_BREAK for part in parts[1::2])
+    pattern = re.escape(parts[0]) + "".join(blank + re.escape(word) for blank, word in zip(blanks, parts[2::2]))
+    yield from _search(re.compile(pattern), policy)
+
+
+def _search(pattern: re.Pattern[str], policy: str) -> Iterator[tuple[int, int]]:
     position = 0
     while (found := pattern.search(policy, position)) is not None:
         yield found.span()
@@ -248,13 +492,14 @@ def _verbatim(clause: str, policy: str) -> str | None:
     return policy[span[0] : span[1]] if span else None
 
 
-# Where a sentence of the policy may begin: the policy's start, after a sentence's end, or at the
-# start of a line (after a list marker, or a heading's markers); and where it may end.
-# The stops are the statements' (``_BREAK``): ``.!?…`` before whitespace, and the full-width
-# ``。！？`` with or without it.
-_STARTS = re.compile(r"(?:(?:\A|\n)\s*(?:(?:[-*•]|\d+[.)]|#+)\s+)?|[.!?…][\"')\]]*\s+|[。！？][\"')\]]*\s*)\Z")
-_ENDS_WITH_STOP = re.compile(r"[.!?…。！？][\"')\]]*\Z")
-_ENDS_WITH_WIDE_STOP = re.compile(r"[。！？][\"')\]]*\Z")
+# Where a sentence of the policy may begin: at a line's start, or after the markers the statements
+# leave out there (:func:`_line_marks`), or straight after a sentence's end (no marker: one there is
+# content). And where it may end. The stops are the statements' (``_BREAK``): ``.!?…`` before
+# whitespace, and the full-width ``。！？`` with or without it; each with the quotes and brackets it
+# closes (``_CLOSERS``).
+_AFTER_STOP = re.compile(rf"(?:[.!?…][{_CLOSERS}]*\s+|[。！？][{_CLOSERS}]*\s*)\Z")
+_ENDS_WITH_STOP = re.compile(rf"[.!?…。！？][{_CLOSERS}]*\Z")
+_ENDS_WITH_WIDE_STOP = re.compile(rf"[。！？][{_CLOSERS}]*\Z")
 
 
 def _full_sentence(clause: str, policy: str) -> str | None:
@@ -271,12 +516,19 @@ def _full_sentence(clause: str, policy: str) -> str | None:
 
 
 def _whole_at(policy: str, start: int, end: int) -> str | None:
-    """``policy[start:end]`` when it is a whole sentence of *policy* there (:func:`_full_sentence`)."""
-    before, found, after = policy[:start], policy[start:end], policy[end:]
-    if not _STARTS.search(before):
+    """``policy[start:end]`` when it is a whole sentence of *policy* there (:func:`_full_sentence`): a
+    heading's too, without its closing ``#``s."""
+    found, after = policy[start:end], policy[end:]
+    line_start = policy.rfind("\n", 0, start) + 1
+    at_line = not policy[line_start:start].strip() or start in _line_marks(policy, line_start)
+    if not (at_line or _AFTER_STOP.search(policy, 0, start)):
         return None
     if _ENDS_WITH_STOP.search(found):
         return found if not after or after[0].isspace() or _ENDS_WITH_WIDE_STOP.search(found) else None
+    if _CLOSING.match(after) and _on_heading(policy, end):
+        # Before a heading's closing #s only when the statement ends there (``_content``'s
+        # ``_CLOSING_TAIL``), not when it goes on to the next line.
+        return found if (start, end) in _statements(policy) else None
     return found if not after.strip() or after[: len(after) - len(after.lstrip())].count("\n") else None
 
 

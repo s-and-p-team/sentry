@@ -218,7 +218,7 @@ def test_a_clause_differing_only_in_whitespace_is_quoted_as_the_policy_writes_it
     seam.assert_not_called()
 
 
-def test_a_clause_that_is_not_verbatim_is_asked_for_again_and_the_verbatim_retry_is_kept():
+def test_a_clause_not_verbatim_is_asked_for_again_and_the_retry_kept_its_pieces_inside_one_statement_add_up():
     paraphrase = CLOSE.model_copy(update={"text": "Issues may be closed only by testers"})
     with fake_llm(paraphrase, QA, quotes=["Only testers close an issue"]) as seam:
         found = split(COMPOUND, *FACTS)

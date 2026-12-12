@@ -293,22 +293,70 @@ mine = split(agent_text, own_operations, {"support-bot": agents["support-bot"]},
              scope=agent_scope("support-bot"))
 ```
 
-- **Verbatim.** A role rule's text must be a verbatim clause of the policy, and a data
-  rule's a whole sentence (one ends at `.`, `!`, `?` or `…` before a space, at a full-width
-  `。`, `！` or `？`, or at its line's end). One that is not is asked for once more, then refused. A data rule
+- **Verbatim.** A role rule's text must be a verbatim clause of the policy (blanks aside: a
+  space matches a line the policy wraps, but a blank line only when the text has a line break
+  there), and a data rule's a whole sentence (one ends at `.`, `!`, `?` or `…` before a space, at a full-width
+  `。`, `！` or `？`, each with the quotes and brackets it closes, ASCII or full-width
+  (`」`, `』`, `）`, `】`), or at its line's end; and begins at a line's start, after the
+  heading markers or list marker there, or straight after a stop, as a statement does: a
+  marker after a stop is content, so `Two rules apply. 2) X.` quoted as `X.` is refused). One
+  that is not is asked for once more, then refused. A data rule
   refused so is always reported in `unclear`, as the model gave it, and takes with it the
   rules of every sentence its text overlaps where it is verbatim: each such sentence is
   reported once, and none of its rules is kept.
 - **Every sentence is placed.** A statement of the policy (a sentence, or a line; a heading,
-  a list item and a blank line always start a new one; a list marker or a blank line is none,
-  and a heading is one without its `#` markers, since it may state a rule) that no kept role rule, data rule, `unclear`, `unmatched` or
-  `already_allowed` entry covers is reported in `unclear` as `not split`. So is one covered
-  only in part, when a word other than a connective ("and", "but") is left over: a compound
-  sentence whose second clause the model dropped is reported whole. Each text placed covers
-  one occurrence (one no other text covered, when there is one), so a rule for one of two
-  identical sentences places only one. The report adds to the split, never removes a rule.
-  An `already_allowed` entry that is not verbatim is left out; one that is a clause, not a
-  whole sentence, is carried but covers nothing.
+  a list item and a blank line always start a new one; a blank line is none, and a list
+  marker is left out only at a line's start, before something on its line: one after a stop
+  (`Agents may read all files. - secrets.`) and one alone on its line are content. Bullets are
+  decided once per policy. When any line starts with `+` (`+ read`, `+read`), or a `+` before
+  a word follows a `:` or `,` (`Testers: + read`, `+read, +write`; not a number's, `+1 555`),
+  the policy writes signs and no `- ` is a bullet (`- delete` means "not delete"). A number
+  (`1.`, `2)`) is a bullet only in an enumeration: numbered lines counting 1, 2, 3… from 1 at
+  each indent, restarting under a shallower line (headings' numbers likewise, at each level),
+  so `0) secrets` or `5) logs` is content. Two limits follow: a number in a list that counts
+  1, 2, 3 is read as the item's number even when it is a value (write `secrets: 1` or `max 1
+  copy` instead); and a numbered list broken by a paragraph at no indent restarts its count,
+  so its later items' numbers are content and reported (fails closed). A heading is a
+  statement without its `#` markers, opening and closing, or a list marker after them
+  (`## 1) `), since it may state a rule; a data rule may quote it so. A heading that only
+  names its section, of at most four words each from a short list of title words such as
+  `policy`, `security`, `overview` or `scope`, and of letters, spaces and `:().,` alone, a
+  number only as its leading section number, in ASCII digits (`# Security policy`, `## 1) Overview`,
+  `## Section 2: Scope`), is a title and none: any other word, a modal, a verb, data, a
+  destination, a symbol (`# 🚫 Agents`) or another number (`# Agents — 0`), and the heading is
+  a statement) that no one kept role rule, data rule, `unclear`, `unmatched` or
+  `already_allowed` entry covers whole is reported in `unclear` as `not split`.
+  - **Covered whole.** A statement is placed only when all it says is covered whole: each of
+    its units, a run of characters between blanks with only a closed set trimmed, what never
+    carries meaning: opening quotes, brackets and `*` before it; stops and separators
+    (`. , ; : …`, full-width `。，、；：`), closing quotes, brackets and `*` after it (a `?` is
+    content: a question needs its `?` covered). Anything
+    else is content: a sign stays (`-post`, `!export`, `write-`, `read+`), and `can't`,
+    `evil.com` and `non-EU` are one unit each. A run that trimming leaves empty is dropped only
+    when it is stops and separators alone: a lone `-`, `—`, `!`, `+`, `[`, `]` is a unit (`[ ]
+    delete`, `Delete for testers: —`), as is a run of symbols (`✗`, `🚫`, `&`), and a line of
+    them alone is a statement; but a markdown horizontal rule (a line of three or more of one
+    of `-`, `*`, `_`, spaced or not, and nothing else: `---`, `* * *`) is layout, none. The
+    purely additive connectives ("and", "or", "so", "also", "then") are aside: a contrast word
+    such as "but" may mean "except", and is said. It is covered by one text, or by texts each
+    lying wholly inside the statement (its clauses, a rule each), each unit whole inside one of
+    them: a piece ending inside a word never places it. Text without blanks between its words
+    (Chinese, Thai) is one unit per run, so its clauses never add up and it is reported unless
+    one text quotes it. A text crossing into another statement never adds to them, so the tail
+    of one rule and the head of another never place the statement between them; and a compound
+    sentence whose second clause the model dropped is reported.
+  - **Unambiguous.** A text covers the policy only where its words occur exactly once, whatever
+    the blanks between them. One whose words occur twice or more covers nothing, since which
+    copy it was written for cannot be told and a copy may be read in another context (another
+    heading, a list item under a lead-in, a sentence naming a destination). So a sentence the
+    policy repeats is reported, the copy its rules were written for too.
+  - **A rule places one statement.** A kept role rule, data rule or `already_allowed` entry
+    places only the statement its text starts in: one that quotes more than one statement
+    reports each further one (`quoted together with another statement by one rule`). A report
+    (`unclear`, `unmatched`) places all it spans: its text is shown.
+  - The report adds to the split, never removes a rule. An `already_allowed` entry that is
+    not verbatim is left out; one that is a clause, not a whole sentence, is carried but covers
+    nothing.
 - **A grant names what it allows.** An empty `operations` or `agents` means "every". A grant
   whose operations and agents each cover every one given (empty, or listing each of two or
   more given; naming the only one given is naming it) would open
