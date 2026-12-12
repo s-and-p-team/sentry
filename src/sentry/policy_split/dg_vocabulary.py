@@ -40,6 +40,7 @@ from typing import Any
 import httpx
 import jsonschema
 
+from sentry.util.bearer import PlainHttpToken, bearer_header
 from sentry.vocabulary import ENTITY_TABLE, POLICY_SCHEMA
 
 # The enums of dg's schema a written rule's fields take their values from, by the field they fill.
@@ -147,9 +148,13 @@ class DgVocabulary:
 
 
 def _read(source: str, token: str | None, timeout: float) -> bytes:
-    """The bytes at ``source``: an ``http(s)://`` URL (a bearer ``token`` when given), else a path."""
+    """The bytes at ``source``: an ``http(s)://`` URL (a bearer ``token`` when given, only over
+    ``https://`` or to this machine: :func:`sentry.util.bearer.bearer_header`), else a path."""
     if source.startswith(("http://", "https://")):
-        headers = {"Authorization": f"Bearer {token}"} if token else {}
+        try:
+            headers = bearer_header(source, token)
+        except PlainHttpToken as err:
+            raise DgVocabularyUnavailable(f"{source} is not read: {err}") from err
         try:
             response = httpx.get(source, headers=headers, timeout=timeout)
         except httpx.HTTPError as err:

@@ -97,8 +97,8 @@ def split(
       (``shipped_vocabulary``); a caller that reads another passes ``fetch_dg_vocabulary(...)``.
     - ``settings``: the LLM's; none given, the ``LLM_*`` environment's, resolved once for every call.
 
-    - Role rules: each quotes a verbatim clause (``quoted``) and is a grant or a restrict
-      (``classified``); their names are checked against ``operations``, ``agents`` and ``roles``
+    - Role rules: each is a grant or a restrict (``classified``) and quotes a verbatim clause
+      (``quoted``); their names are checked against ``operations``, ``agents`` and ``roles``
       (``checked``, run here): a rule naming one not given is in ``unmatched``.
     - Data rules: each is dg's rule template filled from one sentence, quoting it whole, and checked
       against dg's schema, the contract's fields and outcomes, the scope, the agents and the roles
@@ -119,8 +119,9 @@ def split(
     draft = _split_call(build_split_messages(text, *facts), settings=settings)
     # The role rules' names are checked here (``checked``), as the package says: a rule naming an
     # operation, agent or role not given is unmatched, never returned as valid. ``checked`` is
-    # idempotent, so a caller that also runs it gets the same split.
-    out = checked(classified(quoted(Split(role_rules=draft.role_rules), text, settings=settings)), *facts[:3])
+    # idempotent, so a caller that also runs it gets the same split. ``classified`` runs before
+    # ``quoted``: a rule refused for its kind is never asked for its quote again.
+    out = checked(quoted(classified(Split(role_rules=draft.role_rules)), text, settings=settings), *facts[:3])
     out.unclear = [_quoted_unclear(u, text) for u in draft.unclear]
     rules, unclear = written(draft.data_rules, text, facts, policy_version=policy_version, settings=settings)
     out.data_rules = rules

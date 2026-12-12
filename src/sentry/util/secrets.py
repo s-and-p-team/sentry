@@ -8,17 +8,44 @@ The value never appears in a ``repr``, a ``str`` or a log line: only where it co
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
 from pathlib import Path
 
 
-@dataclass(frozen=True)
 class Secret:
-    """A secret's source: a file (``path``) or a literal value given in the environment."""
+    """A secret's source: a file (``path``) or a literal value given in the environment.
+
+    Not a dataclass: its literal value is no field, so ``dataclasses.asdict``, ``fields`` and
+    ``replace`` cannot reach it (``asdict`` refuses a ``Secret``), and nothing serialises it by
+    accident. Immutable, and equal to another ``Secret`` of the same source and value."""
+
+    __slots__ = ("env", "path", "_literal")
 
     env: str
-    path: str | None = None
-    _literal: str = ""
+    path: str | None
+    _literal: str
+
+    def __init__(self, env: str, path: str | None = None, _literal: str = "") -> None:
+        object.__setattr__(self, "env", env)
+        object.__setattr__(self, "path", path)
+        object.__setattr__(self, "_literal", _literal)
+
+    def __setattr__(self, name: str, value: object) -> None:
+        raise AttributeError(f"Secret is immutable: cannot set {name}")
+
+    def __delattr__(self, name: str) -> None:
+        raise AttributeError(f"Secret is immutable: cannot delete {name}")
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, Secret):
+            return NotImplemented
+        return (self.env, self.path, self._literal) == (other.env, other.path, other._literal)
+
+    def __hash__(self) -> int:
+        return hash((self.env, self.path, self._literal))
+
+    def __reduce__(self) -> tuple:
+        # copy and pickle build it again through __init__, as they did the frozen dataclass.
+        return (Secret, (self.env, self.path, self._literal))
 
     def __repr__(self) -> str:
         return f"Secret({self.source})"

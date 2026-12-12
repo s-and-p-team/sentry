@@ -81,3 +81,33 @@ def test_a_given_policy_text_reaches_proposer_and_no_file_is_read(tmp_path, monk
 
     assert "GIVEN IN PROCESS" in sc.call_args_list[0].args[1][1].content
     assert isinstance(get_policy_source(), FilePolicySource)
+
+
+# --------------------------------------------------------------------------- #
+# The given text is the caller's context: a thread started with the context    #
+# (asyncio.to_thread, copy_context().run) sees it; run_in_executor with none   #
+# does not, and reads the file, as the module documents.                       #
+# --------------------------------------------------------------------------- #
+def test_a_given_policy_text_reaches_a_thread_only_with_the_callers_context(tmp_path, monkeypatch):
+    import asyncio
+    import contextvars
+
+    from sentry.rules_builder.policy_source import get_policy_source, policy_text
+
+    policy = tmp_path / "policy.md"
+    policy.write_text("FROM THE FILE", encoding="utf-8")
+    monkeypatch.setenv("AIAC_POLICY_FILE", str(policy))
+
+    def fetched() -> str:
+        return get_policy_source().fetch()
+
+    async def read_in_threads() -> tuple[str, str, str]:
+        loop = asyncio.get_running_loop()
+        with policy_text("GIVEN IN PROCESS"):
+            return (
+                await asyncio.to_thread(fetched),
+                await loop.run_in_executor(None, contextvars.copy_context().run, fetched),
+                await loop.run_in_executor(None, fetched),
+            )
+
+    assert asyncio.run(read_in_threads()) == ("GIVEN IN PROCESS", "GIVEN IN PROCESS", "FROM THE FILE")

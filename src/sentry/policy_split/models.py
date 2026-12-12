@@ -43,9 +43,11 @@ class RoleRule(BaseModel):
     @field_validator("kind", mode="before")
     @classmethod
     def _known_kind(cls, value: object) -> str:
-        """Only a kind the model plainly gave is kept; anything else (missing, misspelt, another
-        word) is ``unclear``, which the split refuses, never guesses."""
-        return value if value in KINDS else "unclear"
+        """Only a kind the model plainly gave is kept, in any case and with surrounding blanks
+        (``Grant``, ``RESTRICT ``); anything else (missing, misspelt, another word) is
+        ``unclear``, which the split refuses, never guesses."""
+        kind = value.strip().lower() if isinstance(value, str) else value
+        return kind if kind in KINDS else "unclear"
 
 
 SOURCE_TEXT = (

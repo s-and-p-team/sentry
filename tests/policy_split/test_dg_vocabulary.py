@@ -67,6 +67,12 @@ def test_the_vocabulary_is_read_from_urls_with_the_token(dg):
     assert [h["Authorization"] for h in box["headers"]] == ["Bearer t0ken", "Bearer t0ken"]
 
 
+def test_the_token_is_never_sent_to_a_url_over_plain_http(files):
+    _, entities = files
+    with pytest.raises(DgVocabularyUnavailable, match="only over https"):
+        fetch_dg_vocabulary("http://dg.invalid:8080/schema", str(entities), token="t0ken")
+
+
 def test_each_fields_values_are_the_schemas_enum_without_its_blank():
     assert VOCABULARY.enum("regulatory_tags") == ["PII", "PHI", "PCI", "CREDENTIALS", "PI"]
     assert VOCABULARY.enum("data_destination_trust_level_category") == ["TRUSTED", "UNTRUSTED"]
