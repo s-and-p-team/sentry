@@ -1448,3 +1448,21 @@ def test_a_mark_that_may_carry_meaning_is_content(policy, pieces):
     assert not_split(policy, Draft(role_rules=[grant(p) for p in pieces])) == [
         (statement, "the split placed part of it nowhere")
     ]
+
+
+@pytest.mark.parametrize("rule", ["---", "***", "___", "- - -", "* * *", "  ----  "])
+def test_a_markdown_horizontal_rule_is_layout_not_a_statement(rule):
+    assert not_split(f"Agents may read logs.\n{rule}\n", Draft(role_rules=[grant("Agents may read logs.")])) == []
+
+
+@pytest.mark.parametrize(
+    ("policy", "reported"),
+    [
+        ("Agents may read logs.\n--- delete", "--- delete"),
+        ("Agents may read logs.\n-- -x", "-- -x"),
+        ("Agents may read logs.\n---\nnever export.", "---\nnever export."),  # a line going on is no rule
+        ("Agents may read logs.\n- -", "-"),  # a bullet of a lone "-": the "-" is content
+    ],
+)
+def test_a_line_with_more_than_a_horizontal_rule_is_content(policy, reported):
+    assert [text for text, _ in not_split(policy, Draft(role_rules=[grant("Agents may read logs.")]))] == [reported]

@@ -321,7 +321,8 @@ mine = split(agent_text, own_operations, {"support-bot": agents["support-bot"]},
     `evil.com` and `non-EU` are one unit each. A run that trimming leaves empty is dropped only
     when it is stops and separators alone: a lone `-`, `—`, `!`, `+`, `[`, `]` is a unit (`[ ]
     delete`, `Delete for testers: —`), as is a run of symbols (`✗`, `🚫`, `&`), and a line of
-    them alone is a statement (a markdown rule such as `---` too, reported: noise accepted). The
+    them alone is a statement; but a markdown horizontal rule (a line of three or more of one
+    of `-`, `*`, `_`, spaced or not, and nothing else: `---`, `* * *`) is layout, none. The
     purely additive connectives ("and", "or", "so", "also", "then") are aside: a contrast word
     such as "but" may mean "except", and is said. It is covered by one text, or by texts each
     lying wholly inside the statement (its clauses, a rule each), each unit whole inside one of

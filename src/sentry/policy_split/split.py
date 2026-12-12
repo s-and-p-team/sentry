@@ -150,6 +150,9 @@ _BREAK = re.compile(rf"[.!?…][{_CLOSERS}]*(?=\s)|[。！？][{_CLOSERS}]*|\n")
 _MARKER = re.compile(r"\s*(?:#+(?=\s|\Z)\s*)?(?:(?:[-*•]|\d+[.)])(?=\s|\Z))?\s*")
 _CLOSING = re.compile(r"[ \t]+#+[ \t]*(?:\n|\Z)")
 _CLOSING_TAIL = re.compile(r"[ \t]+#+\Z")
+# A markdown horizontal rule: a line of three or more of one of "-", "*" or "_", spaced or not, and
+# nothing else ("---", "* * *"). Layout, no statement.
+_RULE = re.compile(r"[ \t]*([-*_])(?:[ \t]*\1){2,}[ \t]*")
 # A line that is a heading, or that starts a list item (matched at the line's start).
 _HEADING = re.compile(r"\s*#+(?=\s|\Z)")
 _NEW_LINE_STARTS = re.compile(r"[ \t]*(?:#+|[-*•]|\d+[.)])(?=\s|\Z)|[ \t]*(?:\n|\Z)")
@@ -207,9 +210,16 @@ def _ends(policy: str, start: int, end: int, *, at_line_end: bool) -> bool:
 def _content(policy: str, start: int, end: int) -> Iterator[tuple[int, int]]:
     """The piece ``policy[start:end]`` without its list marker, or a heading's ``#`` markers (its
     closing ones too, only when the piece ends on the heading's line, at them), and its trailing
-    blanks; nothing for a piece with no unit (:func:`_units`: a word, or symbols such as "🚫"). A
-    heading is a statement like any other: it may state a rule."""
+    blanks; nothing for a piece with no unit (:func:`_units`: a word, or symbols such as "🚫"), or
+    on a line that is a markdown horizontal rule (:data:`_RULE`). A heading is a statement like any
+    other: it may state a rule."""
     piece = policy[start:end]
+    first, last = start + len(piece) - len(piece.lstrip()), start + len(piece.rstrip())
+    line_start = policy.rfind("\n", 0, first) + 1
+    line_end = policy.find("\n", line_start)
+    line_end = len(policy) if line_end < 0 else line_end
+    if last <= line_end and _RULE.fullmatch(policy, line_start, line_end):
+        return
     begin = start + _MARKER.match(piece).end()
     stop = start + len(piece.rstrip())
     if begin < stop and _on_heading(policy, stop):
