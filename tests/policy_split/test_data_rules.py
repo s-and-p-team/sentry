@@ -1138,7 +1138,7 @@ def _random_policy_and_quotes(rng) -> tuple[str, list[tuple[int, int]]]:
     may cross statements, lines and blank lines."""
     from sentry.policy_split.split import _statement_spans
 
-    words = "agents must not send PII to Slack bots log and only docs can't non-EU evil.com".split()
+    words = "agents must not send PII to Slack bots log and but only docs can't non-EU evil.com -send !log +x".split()
 
     def statement():
         text = " ".join(rng.choice(words) for _ in range(rng.randint(2, 5)))
@@ -1186,7 +1186,7 @@ def test_no_copy_of_a_statement_is_placed_by_texts_quoting_another(seed):
     the one the rule starts in; or the places of texts lying wholly inside it cover each word of it
     whole. None is placed by a text quoting another copy, by pieces crossing into it or cutting a
     word, or by a rule for another statement. What a statement says is the test's own: its runs
-    between blanks without the stops around them, connectives aside."""
+    between blanks without the stops after them, connectives aside."""
     import random
 
     from sentry.policy_split import RoleRule
@@ -1195,9 +1195,9 @@ def test_no_copy_of_a_statement_is_placed_by_texts_quoting_another(seed):
     def says(policy, start, end):
         runs = [
             (
-                m.start() + len(m.group()) - len(m.group().lstrip(".!?")),
+                m.start(),
                 m.end() - len(m.group()) + len(m.group().rstrip(".!?")),
-                m.group().strip(".!?"),
+                m.group().rstrip(".!?"),
             )
             for m in re.finditer(r"\S+", policy[start:end])
         ]
@@ -1373,3 +1373,35 @@ def test_an_unmatched_rule_spanning_two_statements_places_both_its_text_is_shown
     with patch(_SEAM, return_value=Draft(role_rules=[rule])):
         found = split(f"{WIKI} {POST}", *FACTS)
     assert found.unmatched == [rule.text] and found.unclear == []
+
+
+@pytest.mark.parametrize(
+    ("policy", "pieces"),
+    [
+        ("Testers: +read -post", ["Testers: +read", "post"]),
+        ("Testers may read wiki, !post secrets.", ["Testers may read wiki,", "post secrets."]),
+        ("Agents may !export secrets.", ["Agents may", "export secrets."]),
+        ("support-bot: +read -write", ["support-bot: +read -", "write"]),
+    ],
+)
+def test_a_sign_before_a_word_is_part_of_it(policy, pieces):
+    """Review round 7 of #19: a leading "!" or "-" was trimmed off its unit as punctuation, so a
+    piece after it held the word whole without the sign that negates it. At a unit's start only
+    opening quotes and brackets are plain."""
+    assert [text for text, _ in not_split(policy, Draft(role_rules=[grant(p) for p in pieces]))] == [policy]
+
+
+def test_a_contrast_word_is_no_connective():
+    """Review round 7 of #19: "but" may mean "except": pieces leaving it out placed the sentence."""
+    policy = "Agents may read all files but secrets."
+    assert not_split(policy, Draft(role_rules=[grant("Agents may read all files"), grant("secrets.")])) == [
+        (policy, "the split placed part of it nowhere")
+    ]
+
+
+@pytest.mark.parametrize("word", ["**secrets**", "*secrets*", "“secrets”", "‘secrets’", "(secrets)"])
+def test_emphasis_quotes_and_brackets_around_a_word_are_plain(word):
+    """A piece holding the word without the emphasis, quotes or brackets around it places it."""
+    policy = f"Agents may read logs and {word}"
+    pieces = ["Agents may read logs", "secrets"]
+    assert not_split(policy, Draft(role_rules=[grant(p) for p in pieces])) == []

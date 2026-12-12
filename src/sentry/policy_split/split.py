@@ -171,7 +171,9 @@ _TITLE_LENGTH = 4
 _TITLE_NUMBER = re.compile(r"(?:section|part|chapter)[ \t]+[0-9]+[.:)]?[ \t]+", re.IGNORECASE)
 _TITLE_SEPARATORS = re.compile(r"[ \t:().,]+")
 # What may join two clauses that are each placed: left over, they say nothing on their own.
-_CONNECTIVES = frozenset({"and", "but", "or", "so", "also", "then", "while", "whereas", "yet", "however"})
+# Purely additive: a contrast word ("but", "however", "yet", "whereas", "while") may mean "except"
+# ("all files but secrets"), so it is said, and a piece must hold it.
+_CONNECTIVES = frozenset({"and", "or", "so", "also", "then"})
 
 
 def _statement_spans(policy: str) -> Iterator[tuple[int, int]]:
@@ -254,17 +256,21 @@ def _covering(found: Split, policy: str) -> Iterator[tuple[str, bool]]:
 
 
 # What a statement says, to be placed: its units, each a run of characters between blanks without
-# the plain punctuation around it ("can't", "evil.com", "non-EU", "नहीं" and "日志，但不得" are one
-# each), connectives aside. A unit is covered only whole, so a piece ending inside a word never
-# places it; and one of symbols alone ("🚫", "✗", "&") is a unit too: a symbol is content.
+# the plain punctuation after it and the opening quotes and brackets before it (``_OPENING``):
+# "can't", "evil.com", "non-EU", "-post", "नहीं" and "日志，但不得" are one each; connectives aside.
+# A unit is covered only whole, so a piece ending inside a word never places it; and one of
+# symbols alone ("🚫", "✗", "&") is a unit too: a symbol is content.
 _PLAIN = frozenset(".,;:!?'\"()[]{}-–—/…*‘’“”" + "。！？，、；：「」『』（）【】〔〕〈〉《》・～")
+# At a unit's start only opening quotes and brackets, and markdown's emphasis, are plain: a "!",
+# "-" or "+" there is a sign of the word ("-post", "!export"), part of what it says.
+_OPENING = "\"'‘“([{「『（【〔〈《*"
 
 
 def _units(policy: str, start: int, end: int) -> Iterator[tuple[int, int, str]]:
     """Each unit of ``policy[start:end]`` (:data:`_PLAIN`): its span, and its text."""
     for found in re.finditer(r"\S+", policy[start:end]):
         token = found.group()
-        head = len(token) - len(token.lstrip("".join(_PLAIN)))
+        head = len(token) - len(token.lstrip(_OPENING))
         tail = len(token.rstrip("".join(_PLAIN)))
         if head < tail:
             yield start + found.start() + head, start + found.start() + tail, token[head:tail]

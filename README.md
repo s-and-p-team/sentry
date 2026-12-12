@@ -314,9 +314,11 @@ mine = split(agent_text, own_operations, {"support-bot": agents["support-bot"]},
   a statement) that no one kept role rule, data rule, `unclear`, `unmatched` or
   `already_allowed` entry covers whole is reported in `unclear` as `not split`.
   - **Covered whole.** A statement is placed only when all it says is covered whole: each of
-    its units, a run of characters between blanks without the plain punctuation around it
-    (`can't`, `evil.com`, `non-EU`; full-width `，、；：` are plain too), connectives ("and",
-    "but") aside. A unit of symbols alone (`✗`, `🚫`, `&`) is content, and a line of symbols
+    its units, a run of characters between blanks without the plain punctuation after it
+    (stops, closers, `*`; full-width `，、；：` too) and the opening quotes, brackets and `*`
+    before it (`can't`, `evil.com`, `non-EU`, and `-post` or `!export` with their sign), the
+    purely additive connectives ("and", "or", "so", "also", "then") aside: a contrast word such
+    as "but" may mean "except", and is said. A unit of symbols alone (`✗`, `🚫`, `&`) is content, and a line of symbols
     alone is a statement. It is covered by one text, or by texts each lying wholly inside the
     statement (its clauses, a rule each), each unit whole inside one of them: a piece ending
     inside a word never places it. Text without blanks between its words (Chinese, Thai) is one
