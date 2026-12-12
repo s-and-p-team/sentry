@@ -255,25 +255,30 @@ def _covering(found: Split, policy: str) -> Iterator[tuple[str, bool]]:
         yield entry, False
 
 
-# What a statement says, to be placed: its units, each a run of characters between blanks without
-# the plain punctuation after it and the opening quotes and brackets before it (``_OPENING``):
-# "can't", "evil.com", "non-EU", "-post", "नहीं" and "日志，但不得" are one each; connectives aside.
-# A unit is covered only whole, so a piece ending inside a word never places it; and one of
-# symbols alone ("🚫", "✗", "&") is a unit too: a symbol is content.
-_PLAIN = frozenset(".,;:!?'\"()[]{}-–—/…*‘’“”" + "。！？，、；：「」『』（）【】〔〕〈〉《》・～")
-# At a unit's start only opening quotes and brackets, and markdown's emphasis, are plain: a "!",
-# "-" or "+" there is a sign of the word ("-post", "!export"), part of what it says.
+# What a statement says, to be placed: its units, each a run of characters between blanks, with
+# only what never carries meaning trimmed (a closed set; anything else is content): before it,
+# opening quotes and brackets and markdown's "*" (``_OPENING``); after it, stops and separators,
+# closing quotes and brackets and "*" (``_TRAILING``). A sign stays: "-post", "!export", "write-",
+# "read+". So "can't", "evil.com", "non-EU", "नहीं" and "日志，但不得" are one unit each. A run that
+# trimming leaves empty is dropped only when it is stops and separators alone (``_SEPARATORS``):
+# "-", "—", "!", "+", "[", "]" alone are units ("[ ] delete", "Delete for testers: —"), and so is
+# a run of symbols ("🚫", "✗", "&"). A unit is covered only whole, so a piece ending inside a word
+# never places it. Connectives aside.
 _OPENING = "\"'‘“([{「『（【〔〈《*"
+_SEPARATORS = ".,;:…。，、；："
+_TRAILING = _SEPARATORS + "?？" + "\"'’”)]}」』）】〕〉》*"
 
 
 def _units(policy: str, start: int, end: int) -> Iterator[tuple[int, int, str]]:
-    """Each unit of ``policy[start:end]`` (:data:`_PLAIN`): its span, and its text."""
+    """Each unit of ``policy[start:end]``: its span, and its text."""
     for found in re.finditer(r"\S+", policy[start:end]):
-        token = found.group()
+        token, at = found.group(), start + found.start()
         head = len(token) - len(token.lstrip(_OPENING))
-        tail = len(token.rstrip("".join(_PLAIN)))
+        tail = len(token.rstrip(_TRAILING))
         if head < tail:
-            yield start + found.start() + head, start + found.start() + tail, token[head:tail]
+            yield at + head, at + tail, token[head:tail]
+        elif token.strip(_SEPARATORS):
+            yield at, at + len(token), token
 
 
 def _says(policy: str, start: int, end: int) -> list[tuple[int, int]]:

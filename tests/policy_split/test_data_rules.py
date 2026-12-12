@@ -1139,6 +1139,7 @@ def _random_policy_and_quotes(rng) -> tuple[str, list[tuple[int, int]]]:
     from sentry.policy_split.split import _statement_spans
 
     words = "agents must not send PII to Slack bots log and but only docs can't non-EU evil.com -send !log +x".split()
+    words += ["-", "!", "[ ]", "—", "write-"]
 
     def statement():
         text = " ".join(rng.choice(words) for _ in range(rng.randint(2, 5)))
@@ -1190,18 +1191,30 @@ def test_no_copy_of_a_statement_is_placed_by_texts_quoting_another(seed):
     import random
 
     from sentry.policy_split import RoleRule
-    from sentry.policy_split.split import _CONNECTIVES, _statement_spans, _title
+    from sentry.policy_split.split import _statement_spans, _title
+
+    connectives = {"and", "or", "so", "also", "then"}
+    opening, separators = set("\"'‘“([{「『（【〔〈《*"), set(".,;:…。，、；：")
+    trailing = separators | set("?？\"'’”)]}」』）】〕〉》*")
 
     def says(policy, start, end):
-        runs = [
-            (
-                m.start(),
-                m.end() - len(m.group()) + len(m.group().rstrip(".!?")),
-                m.group().rstrip(".!?"),
-            )
-            for m in re.finditer(r"\S+", policy[start:end])
-        ]
-        return [(start + a, start + b) for a, b, run in runs if run and run.lower() not in _CONNECTIVES]
+        """The test's own units: runs between blanks, opening quotes and brackets and "*" trimmed
+        before, stops, separators, closers and "*" after; one left empty is dropped only when it is
+        stops and separators alone."""
+        out = []
+        for m in re.finditer(r"\S+", policy[start:end]):
+            run, a, b = m.group(), 0, len(m.group())
+            while a < b and run[a] in opening:
+                a += 1
+            while b > a and run[b - 1] in trailing:
+                b -= 1
+            if a == b:
+                if set(run) <= separators:
+                    continue
+                a, b = 0, len(run)
+            if run[a:b].lower() not in connectives:
+                out.append((start + m.start() + a, start + m.start() + b))
+        return out
 
     rng = random.Random(seed)
     misses = []
@@ -1391,9 +1404,10 @@ def test_a_sign_before_a_word_is_part_of_it(policy, pieces):
     assert [text for text, _ in not_split(policy, Draft(role_rules=[grant(p) for p in pieces]))] == [policy]
 
 
-def test_a_contrast_word_is_no_connective():
+@pytest.mark.parametrize("contrast", ["but", "however", "yet", "whereas", "while"])
+def test_a_contrast_word_is_no_connective(contrast):
     """Review round 7 of #19: "but" may mean "except": pieces leaving it out placed the sentence."""
-    policy = "Agents may read all files but secrets."
+    policy = f"Agents may read all files {contrast} secrets."
     assert not_split(policy, Draft(role_rules=[grant("Agents may read all files"), grant("secrets.")])) == [
         (policy, "the split placed part of it nowhere")
     ]
@@ -1405,3 +1419,32 @@ def test_emphasis_quotes_and_brackets_around_a_word_are_plain(word):
     policy = f"Agents may read logs and {word}"
     pieces = ["Agents may read logs", "secrets"]
     assert not_split(policy, Draft(role_rules=[grant(p) for p in pieces])) == []
+
+
+@pytest.mark.parametrize(
+    ("policy", "pieces"),
+    [
+        (
+            "Testers may run these tools:\n- [x] read\n- [ ] delete\n",
+            ["Testers may run these tools:", "[x] read", "delete"],
+        ),
+        ("Testers: + read - delete", ["Testers: + read", "delete"]),
+        ("Testers: read, ! delete", ["Testers: read,", "delete"]),
+        ("Testers: read, – delete", ["Testers: read,", "delete"]),
+        ("Testers: read [-] delete", ["Testers: read", "delete"]),
+        ("Delete for testers: —", ["Delete for testers"]),
+        ("Agents may read all files - secrets.", ["Agents may read all files", "secrets."]),
+        ("Agents may read files (- secrets).", ["Agents may read files", "secrets)."]),
+        ("Testers: read+ write-", ["Testers: read+", "write"]),
+        ("Testers: read+, write-, delete-", ["Testers: read+,", "write", "delete"]),
+    ],
+)
+def test_a_mark_that_may_carry_meaning_is_content(policy, pieces):
+    """Review round 8 of #19: a lone "-", "!", "–", "—", "[ ]" or "[-]", or a trailing "-" or "+",
+    was trimmed or dropped as punctuation, so pieces without it placed the statement. Only a closed
+    set that never carries meaning is trimmed: opening quotes and brackets and "*" before a run;
+    stops, separators, closers and "*" after it; a run of stops and separators alone is dropped."""
+    statement = "[ ] delete" if policy.endswith("delete\n") else policy
+    assert not_split(policy, Draft(role_rules=[grant(p) for p in pieces])) == [
+        (statement, "the split placed part of it nowhere")
+    ]

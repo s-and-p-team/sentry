@@ -314,17 +314,22 @@ mine = split(agent_text, own_operations, {"support-bot": agents["support-bot"]},
   a statement) that no one kept role rule, data rule, `unclear`, `unmatched` or
   `already_allowed` entry covers whole is reported in `unclear` as `not split`.
   - **Covered whole.** A statement is placed only when all it says is covered whole: each of
-    its units, a run of characters between blanks without the plain punctuation after it
-    (stops, closers, `*`; full-width `，、；：` too) and the opening quotes, brackets and `*`
-    before it (`can't`, `evil.com`, `non-EU`, and `-post` or `!export` with their sign), the
-    purely additive connectives ("and", "or", "so", "also", "then") aside: a contrast word such
-    as "but" may mean "except", and is said. A unit of symbols alone (`✗`, `🚫`, `&`) is content, and a line of symbols
-    alone is a statement. It is covered by one text, or by texts each lying wholly inside the
-    statement (its clauses, a rule each), each unit whole inside one of them: a piece ending
-    inside a word never places it. Text without blanks between its words (Chinese, Thai) is one
-    unit per run, so its clauses never add up and it is reported unless one text quotes it. A text crossing into another statement never adds to them, so the
-    tail of one rule and the head of another never place the statement between them; and a
-    compound sentence whose second clause the model dropped is reported.
+    its units, a run of characters between blanks with only a closed set trimmed, what never
+    carries meaning: opening quotes, brackets and `*` before it; stops and separators
+    (`. , ; : ? …`, full-width `。，、；：？`), closing quotes, brackets and `*` after it. Anything
+    else is content: a sign stays (`-post`, `!export`, `write-`, `read+`), and `can't`,
+    `evil.com` and `non-EU` are one unit each. A run that trimming leaves empty is dropped only
+    when it is stops and separators alone: a lone `-`, `—`, `!`, `+`, `[`, `]` is a unit (`[ ]
+    delete`, `Delete for testers: —`), as is a run of symbols (`✗`, `🚫`, `&`), and a line of
+    them alone is a statement (a markdown rule such as `---` too, reported: noise accepted). The
+    purely additive connectives ("and", "or", "so", "also", "then") are aside: a contrast word
+    such as "but" may mean "except", and is said. It is covered by one text, or by texts each
+    lying wholly inside the statement (its clauses, a rule each), each unit whole inside one of
+    them: a piece ending inside a word never places it. Text without blanks between its words
+    (Chinese, Thai) is one unit per run, so its clauses never add up and it is reported unless
+    one text quotes it. A text crossing into another statement never adds to them, so the tail
+    of one rule and the head of another never place the statement between them; and a compound
+    sentence whose second clause the model dropped is reported.
   - **Unambiguous.** A text covers the policy only where its words occur exactly once, whatever
     the blanks between them. One whose words occur twice or more covers nothing, since which
     copy it was written for cannot be told and a copy may be read in another context (another
