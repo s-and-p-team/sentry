@@ -49,6 +49,7 @@ __all__ = [
     "WRITTEN_COMBINING_MODE",
     "MAX_AGENT_NAME",
     "MAX_RULE_ID",
+    "MAX_SOURCE_TEXT",
     "RULE_FIELDS",
     "ITEM_FIELDS",
     "DEST_FIELDS",
@@ -97,6 +98,11 @@ WRITTEN_COMBINING_MODE = "most_restrictive"
 # 64 characters, and an agent name of at most 256 - len("agent/") - len("/") - 64 = 185.
 MAX_RULE_ID = 64
 MAX_AGENT_NAME = _MAX_IDENTIFIER - len("agent/") - len("/") - MAX_RULE_ID
+# A written rule's sentence (its source_text) is at most this many characters. A verdict
+# quotes the sentences of the rules that fired, and the gate reads at most 64 KiB of it:
+# the cap bounds each quotation (at most 8000 bytes of UTF-8), so dg can budget the
+# verdict's whole size; dg caps the total. A sentence is one sentence, not a document.
+MAX_SOURCE_TEXT = 2000
 _RULE_ID = re.compile(rf"[A-Za-z0-9][A-Za-z0-9._-]{{0,{MAX_RULE_ID - 1}}}")
 _AGENT_NAME = re.compile(rf"[A-Za-z0-9][A-Za-z0-9._-]{{0,{MAX_AGENT_NAME - 1}}}")
 
@@ -246,6 +252,11 @@ def _check_rule(rule: Any, i: int, write_scope: tuple[str, str]) -> list[str]:
         errors.append(f"{where}: rule_id is 1 to {MAX_RULE_ID} letters, digits, '.', '_' or '-'")
     if not _nonempty_str(rule.get("source_text")):
         errors.append(f"{where}: source_text, the sentence verbatim, is required")
+    elif len(rule["source_text"]) > MAX_SOURCE_TEXT:
+        errors.append(
+            f"{where}: source_text is {len(rule['source_text'])} characters; a sentence is at most "
+            f"{MAX_SOURCE_TEXT} (a verdict quotes it)"
+        )
     if not has_a_condition(rule):
         errors.append(f"{where}: {NAMES_A_CONDITION}")
     items = rule.get("data_items", [])

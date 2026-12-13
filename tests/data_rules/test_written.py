@@ -779,3 +779,20 @@ def test_a_policy_that_passes_the_schema_has_no_schema_errors():
 
     assert schema_errors(catalog.load_rules_source()) == []
     assert schema_errors({}) and all(e.message for e in schema_errors({}))
+
+
+def test_a_source_text_over_the_cap_is_refused():
+    """Review of dg PR #419: a verdict quotes the sentences of the rules that fired, and the
+    gate reads at most 64 KiB of it; an unbounded sentence could make a block unreadable."""
+    over = _write(_rule("R1"), _rule("R2", text="y" * 2001))
+    with pytest.raises(written.WriteRefused) as refused:
+        written.check_write(over, scope_kind="organisation")
+    assert refused.value.errors == [
+        "rules[1]: source_text is 2001 characters; a sentence is at most 2000 (a verdict quotes it)"
+    ]
+    body = _write(_rule(text="z" * 5000), scope=_agent_scope("bot"))
+    with pytest.raises(written.WriteRefused, match="source_text is 5000 characters"):
+        written.check_write(body, scope_kind="agent", agent_name="bot")
+    at_cap = "x" * 2000
+    assert written.check_write(_write(_rule(text=at_cap)), scope_kind="organisation").rules[0]["source_text"] == at_cap
+    assert written.MAX_SOURCE_TEXT == 2000
