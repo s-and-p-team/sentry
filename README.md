@@ -585,7 +585,10 @@ policy.sentences(["agent/support-bot/R1", "0000"])
   (`MAX_SOURCE_TEXT`: a verdict quotes the sentences of the rules that fired, and the gate
   reads at most 64 KiB of it, so each quotation is bounded and dg budgets the whole; the
   cap holds new writes only: a stored row re-checked on read, `check_stored`, keeps a
-  longer rule it was accepted with, enforced, never skipped.), and
+  longer rule it was accepted with, enforced, never skipped, also beside an invalid rule
+  of its row. **For dg:** such a rule, read back through `stored()` and sent unchanged in
+  a new write of its scope, is refused by the cap; the writer must shorten its sentence
+  to write that scope again), and
   a scope that is `organisation` (no agent name)
   or `agent` (with one; `check_scope`, what the Postgres table's CHECKs hold a row to, so
   both stores refuse the same writes). A rule's `rule_decision.risk_level` is one of the

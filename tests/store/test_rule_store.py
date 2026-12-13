@@ -957,3 +957,30 @@ def test_stored_rules_over_the_cap_are_enforced(opa):
     decision = opa.decide(flow(agent="old-bot"))
     assert decision.enforcement_type == "block"
     assert sorted(decision.triggered_rules) == ["agent/old-bot/OLD", "org/OLD"]
+
+
+def test_a_mixed_stored_row_keeps_its_long_valid_rule_and_skips_only_the_invalid_one(caplog):
+    """The per-rule fallback re-checks each rule as stored too: a row with a 2517-character valid
+    rule and an invalid one keeps the long rule and skips the other."""
+    from sentry.data_rules import written
+
+    allow = rule("OLD-ALLOW", rule_decision={"enforcement_type": "allow"})
+    policy = {"name": "Old policy", "version": "v0"}
+    with caplog.at_level("ERROR", logger="sentry.data_rules.written"):
+        for kind, agent in ((ORGANISATION, ""), (AGENT, "old-bot")):
+            read = written.check_stored(kind, agent, policy, "old", [rule("OLD", _LONG), allow], [])
+            assert [r["rule_id"] for r in read.write.rules] == ["OLD"], kind
+            assert read.write.rules[0]["source_text"] == _LONG
+            assert read.skipped == ("OLD-ALLOW",) and read.settled
+    assert all("OLD-ALLOW" in r.getMessage() for r in caplog.records if r.name == "sentry.data_rules.written")
+
+
+@pytest.mark.postgres
+def test_the_postgres_store_keeps_a_mixed_rows_long_valid_rule(postgres_pool):
+    from sentry.store.postgres import PostgresRuleStore
+
+    allow = rule("OLD-ALLOW", rule_decision={"enforcement_type": "allow"})
+    _insert_row(postgres_pool, ORGANISATION, "", [rule("OLD", _LONG), allow])
+    _insert_row(postgres_pool, AGENT, "old-bot", [allow, rule("OLD", _LONG)])
+    composed = PostgresRuleStore(postgres_pool).composed()
+    assert [r["rule_id"] for r in composed.policy["rules"]] == ["org/OLD", "agent/old-bot/OLD"]
