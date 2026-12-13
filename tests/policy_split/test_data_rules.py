@@ -1724,3 +1724,27 @@ def test_the_markers_decided_per_policy_cannot_be_changed():
     with pytest.raises(TypeError):
         markup[0] = (0,)  # type: ignore[index]
     assert all(isinstance(marks, tuple) for marks in markup.values())
+
+
+def test_a_sentence_over_the_writes_cap_is_refused_as_the_write_refuses_it():
+    """The write refuses a source_text over written.MAX_SOURCE_TEXT (2000) characters; the split's
+    check holds its rules to the same cap, so it never writes a rule the write refuses."""
+    from sentry.data_rules import written
+
+    (at_cap,) = template(emails(text="x" * 2000), ORGANISATION, "v1")
+    assert errors(at_cap) == []
+    (over,) = template(emails(text="x" * 2001), ORGANISATION, "v1")
+    assert errors(over) == ["source_text: the sentence is 2001 characters; dg takes at most 2000"]
+    assert written.MAX_SOURCE_TEXT == 2000
+
+
+def test_a_sentence_over_the_cap_is_reported_unclear_after_the_retry():
+    sentence = "Email addresses must never be posted to GitHub" + ", nor anywhere else" * 120 + "."
+    assert len(sentence) > 2000
+    with fake_llm(emails(text=sentence), retries=[DataRetry(data_rules=[emails(text=sentence)])]) as seam:
+        found = split(sentence, *FACTS)
+    assert found.data_rules == []
+    (reported,) = found.unclear
+    assert reported.text == sentence and reported.reason.startswith("not a rule dg takes: ")
+    assert f"the sentence is {len(sentence)} characters; dg takes at most 2000" in reported.reason
+    assert len(calls(seam, DataRetry)) == 1

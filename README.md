@@ -370,7 +370,9 @@ mine = split(agent_text, own_operations, {"support-bot": agents["support-bot"]},
   failing, it is reported in `unclear`, never kept in part. A rule of the split's names
   the data it covers, in one `data_items` entry (`written.names_the_data`): stricter than
   the write path, which asks only for a condition (below), since the split writes one rule
-  per kind of data a sentence names.
+  per kind of data a sentence names. Its sentence is at most 2000 characters
+  (`written.MAX_SOURCE_TEXT`, the write's own cap): a longer one is reported in `unclear`
+  after the retry, never written as a rule the write refuses.
 - **dg's vocabulary in-process.** The schema, the entity table and the shipped catalogue
   default to the ones sentry ships (`shipped_vocabulary()`, built once per process and shared:
   it is frozen; `shipped_catalogue()`); the split makes no HTTP call to dg. A caller that wants a running dg's passes

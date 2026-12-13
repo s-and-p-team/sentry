@@ -193,6 +193,11 @@ def errors_of(
     text = rule.get("source_text")
     if not isinstance(text, str) or not text.strip():
         errors.append("source_text: the sentence is missing")
+    elif len(text) > written.MAX_SOURCE_TEXT:
+        # The write path's own cap (check_write), so the split writes only what a write takes.
+        errors.append(
+            f"source_text: the sentence is {len(text)} characters; dg takes at most {written.MAX_SOURCE_TEXT}"
+        )
 
     if not written.names_the_data(rule):
         # The write path's own rule (check_write), so the split writes only what a write takes.
