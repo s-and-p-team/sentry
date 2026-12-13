@@ -158,12 +158,11 @@ def mismatches(
 
     ``scope`` is the scenario's, ``submitted_scope`` the one the output was written for: they must
     be the same (``policy_text.scope_problems``, the reusable checker's own comparison), and the
-    rules are read in the submitted one (an agent's scope supplies their agent). ``data_rules`` are
+    rules are read in the scenario's (an agent's scope supplies their agent). ``data_rules`` are
     the split's data rules (dg's format), ``reported`` its reported sentences as (text, reason), and
     ``role_texts`` the texts of its access-control rules."""
     out = list(scope_problems(scope, submitted_scope))
-    read_in = submitted_scope if isinstance(submitted_scope, Mapping) else {}
-    rules = merged([normal(r, read_in) for r in data_rules])
+    rules = merged([normal(r, scope) for r in data_rules])
     expected = match.get("rules") or {}
     if _pairs(rules, expected) is None:
         out.append(f"rules: {len(rules)} after merging, {len(expected)} expected, and no one-to-one pairing holds")
