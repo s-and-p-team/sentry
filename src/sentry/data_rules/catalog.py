@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -52,7 +52,7 @@ __all__ = [
     "SORT_KEYS",
 ]
 
-Source = str | os.PathLike[str] | None
+Source = str | os.PathLike[str] | Mapping[str, Any] | None
 
 # Fields ``list_rules`` accepts for ``sort_by``: the stable, meaningfully orderable
 # ones (not ``categories``, a list, nor ``confidence``, outside the serving shape).
@@ -85,9 +85,12 @@ def load_rules_source(source: Source = None) -> dict[str, Any]:
     With no *source*, the shipped catalogue. With a path, that file, memoized on its
     identity: a ``stat`` per call is the whole cost of noticing that the file behind
     the path was replaced. The same object is returned while the file is unchanged;
-    a caller that changes it deep-copies it first.
+    a caller that changes it deep-copies it first. With an envelope already loaded
+    (a mapping, such as a composed policy), that envelope itself, unchanged.
     """
     global _shipped
+    if isinstance(source, Mapping):
+        return dict(source)
     if source is None:
         if _shipped is None:
             _shipped = vocabulary.shipped_rules()

@@ -732,3 +732,22 @@ def test_the_plain_sort_is_total_over_mixed_types(tmp_path):
     # "C" < "a" < "b", then True (1) < 2.5 < 9 < 10; then nan, ["l"], None, {"d": 1} as written.
     assert names() == ["n10", "n2", "n0", "n8", "n7", "n3", "n1", "n4", "n5", "n6", "n9"]
     assert names(descending=True) == ["n1", "n3", "n7", "n8", "n0", "n2", "n10", "n4", "n5", "n6", "n9"]
+
+
+def test_an_envelope_already_loaded_is_listed_like_a_file(tmp_path):
+    """A composed policy is an envelope in memory, not a file: ``list_rules`` and
+    ``get_rule`` take it directly and give exactly what the same envelope written to a
+    file gives, and the shipped catalogue is untouched."""
+    envelope = json.loads(json.dumps(catalog.load_rules_source()))
+    first = envelope["rules"][0]
+    first["rule_id"] = "org/R1"
+    envelope["rules"] = [first]
+    path = tmp_path / "composed.json"
+    path.write_text(json.dumps(envelope))
+
+    from_memory = catalog.list_rules(source=envelope)
+    assert from_memory == catalog.list_rules(source=path)
+    assert [rule["rule_id"] for rule in from_memory] == ["org/R1"]
+    assert catalog.get_rule("org/R1", source=envelope) == from_memory[0]
+    assert catalog.get_rule("org/R1") is None
+    assert catalog.bundle_version(source=envelope) == envelope.get("version", "")
