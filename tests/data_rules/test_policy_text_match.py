@@ -366,3 +366,25 @@ def test_an_output_or_rules_of_the_wrong_type_fail_closed():
     assert policy_text.check_output(SCENARIOS[1], ["not", "an", "object"]).problems == ["an output is an object"]
     result = _check(1, lambda o: o.__setitem__("rules", {"R1": o["rules"][0]}))
     assert not result.ok and "rules is not a list" in result.problems
+
+
+@pytest.mark.parametrize(
+    "rules",
+    [lambda r: [r, "R2"], lambda r: [r, None], lambda r: {"R1": r}],
+    ids=["a-string-rule", "a-null-rule", "rules-a-dict"],
+)
+def test_malformed_rules_fail_the_scenario_with_must_route_rather_than_crash(rules):
+    """Review round 2: on scenario 42 (its access-control sentence must go to aiac),
+    check_elsewhere read every rule as an object and raised, aborting check_all and the CLI."""
+    assert SCENARIOS[42]["match"]["elsewhere"]["must_route"]
+    result = _check(42, lambda o: o.__setitem__("rules", rules(o["rules"][0])))
+    assert not result.ok and result.problems
+    outputs = {"42": {**_expected_output(SCENARIOS[42]), "rules": rules(SCENARIOS[42]["expected_rules"][0])}}
+    assert not policy_text.check_all({"scenarios": [SCENARIOS[42]]}, outputs)[42].ok
+
+
+def test_malformed_routes_or_unclear_entries_fail_rather_than_crash():
+    assert not _check(42, lambda o: o.__setitem__("elsewhere", {"text": "x"})).ok
+    assert _check(42, lambda o: o["elsewhere"].append("aiac")).ok, "a stray entry beside the route is skipped"
+    assert not _check(44, lambda o: o.__setitem__("unclear", {"text": "x", "reason": "r"})).ok
+    assert not _check(44, lambda o: o.__setitem__("unclear", [{"text": ["a"], "reason": "r"}])).ok

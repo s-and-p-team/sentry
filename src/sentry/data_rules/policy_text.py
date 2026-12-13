@@ -215,12 +215,15 @@ def check_rules(scenario: dict[str, Any], rules: list[dict[str, Any]]) -> list[s
 
 def check_unclear(scenario: dict[str, Any], unclear: list[dict[str, Any]]) -> list[str]:
     spec = scenario["match"]["unclear"]
+    if not isinstance(unclear, list):
+        return ["unclear is not a list"]
     problems = []
     texts = []
     for entry in unclear:
         if not isinstance(entry, dict) or not str(entry.get("reason") or "").strip():
             problems.append(f"an unclear entry has no reason: {entry!r}")
-        texts.append(entry.get("text") if isinstance(entry, dict) else None)
+        text = entry.get("text") if isinstance(entry, dict) else None
+        texts.append(text if isinstance(text, str) else None)
     for slot in spec["must_report"]:
         if not set(slot) & set(texts):
             problems.append(f"not reported: {slot[0]!r}")
@@ -231,12 +234,18 @@ def check_unclear(scenario: dict[str, Any], unclear: list[dict[str, Any]]) -> li
 
 def check_elsewhere(scenario: dict[str, Any], output: dict[str, Any]) -> list[str]:
     """A sentence another component takes must not be a dg rule nor unclear
-    to dg; when the output says where it sent sentences, it must name it."""
+    to dg; when the output says where it sent sentences, it must name it. An entry that is
+    not an object is skipped here (:func:`check_rules` reports a rule that is not one)."""
     must = (scenario["match"].get("elsewhere") or {}).get("must_route") or []
     problems = []
+    rules = output.get("rules")
+    rules = [r for r in rules if isinstance(r, dict)] if isinstance(rules, list) else []
     sent = output.get("elsewhere")
+    if sent is not None and not isinstance(sent, list):
+        return ["elsewhere is not a list"]
+    sent = None if sent is None else [e for e in sent if isinstance(e, dict)]
     for item in must:
-        if any(r.get("source_text") == item["text"] for r in output.get("rules") or []):
+        if any(r.get("source_text") == item["text"] for r in rules):
             problems.append(f"written to dg, but it goes to {item['to']}: {item['text']!r}")
         if sent is not None and not any(s.get("text") == item["text"] and s.get("to") == item["to"] for s in sent):
             problems.append(f"not sent to {item['to']}: {item['text']!r}")
