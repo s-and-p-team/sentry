@@ -583,7 +583,9 @@ policy.sentences(["agent/support-bot/R1", "0000"])
   `transformations` only, `processing_agents` only from an agent's scope, an outcome in
   `ENFORCEMENT_TYPES`, unique rule ids, a `source_text` of at most 2000 characters
   (`MAX_SOURCE_TEXT`: a verdict quotes the sentences of the rules that fired, and the gate
-  reads at most 64 KiB of it, so each quotation is bounded and dg budgets the whole), and
+  reads at most 64 KiB of it, so each quotation is bounded and dg budgets the whole; the
+  cap holds new writes only: a stored row re-checked on read, `check_stored`, keeps a
+  longer rule it was accepted with, enforced, never skipped), and
   a scope that is `organisation` (no agent name)
   or `agent` (with one; `check_scope`, what the Postgres table's CHECKs hold a row to, so
   both stores refuse the same writes). A rule's `rule_decision.risk_level` is one of the

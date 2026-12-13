@@ -98,10 +98,12 @@ WRITTEN_COMBINING_MODE = "most_restrictive"
 # 64 characters, and an agent name of at most 256 - len("agent/") - len("/") - 64 = 185.
 MAX_RULE_ID = 64
 MAX_AGENT_NAME = _MAX_IDENTIFIER - len("agent/") - len("/") - MAX_RULE_ID
-# A written rule's sentence (its source_text) is at most this many characters. A verdict
-# quotes the sentences of the rules that fired, and the gate reads at most 64 KiB of it:
-# the cap bounds each quotation (at most 8000 bytes of UTF-8), so dg can budget the
-# verdict's whole size; dg caps the total. A sentence is one sentence, not a document.
+# A new written rule's sentence (its source_text) is at most this many characters. A
+# verdict quotes the sentences of the rules that fired, and the gate reads at most 64 KiB of
+# it: the cap bounds each quotation (at most 8000 bytes of UTF-8), so dg can budget the
+# verdict's whole size; dg caps the total. A sentence is one sentence, not a document. A
+# stored row is not held to it (check_write's ``stored``): a rule accepted before the cap
+# keeps being enforced, never skipped on read.
 MAX_SOURCE_TEXT = 2000
 _RULE_ID = re.compile(rf"[A-Za-z0-9][A-Za-z0-9._-]{{0,{MAX_RULE_ID - 1}}}")
 _AGENT_NAME = re.compile(rf"[A-Za-z0-9][A-Za-z0-9._-]{{0,{MAX_AGENT_NAME - 1}}}")
@@ -240,7 +242,7 @@ def has_a_condition(rule: Any) -> bool:
     )
 
 
-def _check_rule(rule: Any, i: int, write_scope: tuple[str, str]) -> list[str]:
+def _check_rule(rule: Any, i: int, write_scope: tuple[str, str], *, stored: bool = False) -> list[str]:
     where = f"rules[{i}]"
     if not isinstance(rule, dict):
         return [f"{where}: a rule is an object"]
@@ -252,7 +254,7 @@ def _check_rule(rule: Any, i: int, write_scope: tuple[str, str]) -> list[str]:
         errors.append(f"{where}: rule_id is 1 to {MAX_RULE_ID} letters, digits, '.', '_' or '-'")
     if not _nonempty_str(rule.get("source_text")):
         errors.append(f"{where}: source_text, the sentence verbatim, is required")
-    elif len(rule["source_text"]) > MAX_SOURCE_TEXT:
+    elif not stored and len(rule["source_text"]) > MAX_SOURCE_TEXT:
         errors.append(
             f"{where}: source_text is {len(rule['source_text'])} characters; a sentence is at most "
             f"{MAX_SOURCE_TEXT} (a verdict quotes it)"
@@ -361,14 +363,18 @@ def check_scope(scope_kind: Any, agent_name: Any = "") -> None:
         raise WriteRefused([f"an agent's write names its agent, not {agent_name!r}"])
 
 
-def check_write(body: Any, *, scope_kind: str, agent_name: str = "") -> Write:
+def check_write(body: Any, *, scope_kind: str, agent_name: str = "", stored: bool = False) -> Write:
     """*body* as a :class:`Write` for the scope its path names, or
     :class:`WriteRefused` with every reason. Does not compile. The scope is
     :func:`check_scope`'s: the organisation, or one agent. A rule's risk level is one of
     the schema's (refused otherwise), or, when it states none (missing, null or ``""``),
     :data:`DEFAULT_RISK_LEVEL`, which the write keeps. A string anywhere in the write (the
     policy's name and version, the writer, the rules, the unclear sentences) that holds NUL
-    or a lone surrogate is refused (:data:`UNSTORABLE`): Postgres stores neither."""
+    or a lone surrogate is refused (:data:`UNSTORABLE`): Postgres stores neither.
+
+    A rule's ``source_text`` is at most :data:`MAX_SOURCE_TEXT` characters in a new write.
+    *stored* is true when a store re-checks a row it already holds (:func:`check_stored`):
+    the cap is not applied, so a rule accepted before it keeps being read and enforced."""
     if scope_kind == AGENT and not (isinstance(agent_name, str) and _AGENT_NAME.fullmatch(agent_name)):
         raise WriteRefused(
             [f"agent name {agent_name!r} is not a name (1 to {MAX_AGENT_NAME} letters, digits, '.', '_' or '-')"]
@@ -405,7 +411,7 @@ def check_write(body: Any, *, scope_kind: str, agent_name: str = "") -> Write:
     ):
         errors.append('unclear is a list of {"text": …, "reason": …}')
     for i, rule in enumerate(rules):
-        errors.extend(_check_rule(rule, i, (scope_kind, agent_name)))
+        errors.extend(_check_rule(rule, i, (scope_kind, agent_name), stored=stored))
     for field in ("policy", "writer", "rules", "unclear"):
         errors.extend(f"{path}: {UNSTORABLE}" for path in unstorable(body.get(field), field))
     ids = Counter(r["rule_id"] for r in rules if isinstance(r, dict) and isinstance(r.get("rule_id"), str))
@@ -496,9 +502,11 @@ def check_stored(
     catalogue: dict[str, Any] | None = None,
 ) -> StoredRead:
     """One stored write as a store reads it, held to :func:`check_write` (and so to
-    :func:`check_scope`) as if it were written today, and compiled on its own against the
-    rule schema (:func:`compiles_alone`, in the envelope of the catalogue at *source*, the
-    store's ``rules_source``: what :func:`compose` composes with), fail closed on each rule:
+    :func:`check_scope`) as if it were written today (but for the ``source_text`` cap,
+    :data:`MAX_SOURCE_TEXT`, which holds new writes only: ``stored=True``), and compiled on
+    its own against the rule schema (:func:`compiles_alone`, in the envelope of the
+    catalogue at *source*, the store's ``rules_source``: what :func:`compose` composes
+    with), fail closed on each rule:
 
     - a write that passes whole is kept whole;
     - else each rule is checked alone, in the write (:func:`check_write`, then ``$defs/rule``
@@ -542,7 +550,7 @@ def check_stored(
     # Anything a malformed row raises on its way through the check or the compiler, not
     # only WriteRefused, refuses that row or rule: fail closed on it, never on every scope.
     try:
-        whole = check_write(body, scope_kind=scope_kind, agent_name=agent_name)
+        whole = check_write(body, scope_kind=scope_kind, agent_name=agent_name, stored=True)
         _compile_alone(whole, catalogue)
         return StoredRead(whole)
     except Exception:  # noqa: BLE001 - some rule, or the write itself, is refused: see which
@@ -552,7 +560,7 @@ def check_stored(
     try:
         if not isinstance(rules, list):
             raise WriteRefused(["rules is a list"])
-        bare = check_write({**body, "rules": []}, scope_kind=scope_kind, agent_name=agent_name)
+        bare = check_write({**body, "rules": []}, scope_kind=scope_kind, agent_name=agent_name, stored=True)
     except Exception:  # noqa: BLE001
         log.error(
             "written rules: stored write of scope %r agent %r (rule ids %s) fails the write check; ignored",
@@ -568,7 +576,9 @@ def check_stored(
     def check(index: int, rule: Any) -> Write:
         if index not in checked:
             try:
-                checked[index] = check_write({**body, "rules": [rule]}, scope_kind=scope_kind, agent_name=agent_name)
+                checked[index] = check_write(
+                    {**body, "rules": [rule]}, scope_kind=scope_kind, agent_name=agent_name, stored=True
+                )
             except Exception as exc:  # noqa: BLE001 - raised again, as the check raised it
                 checked[index] = exc
         result = checked[index]
