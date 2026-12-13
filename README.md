@@ -370,7 +370,9 @@ mine = split(agent_text, own_operations, {"support-bot": agents["support-bot"]},
   failing, it is reported in `unclear`, never kept in part. A rule of the split's names
   the data it covers, in one `data_items` entry (`written.names_the_data`): stricter than
   the write path, which asks only for a condition (below), since the split writes one rule
-  per kind of data a sentence names.
+  per kind of data a sentence names. Its sentence is at most 2000 characters
+  (`written.MAX_SOURCE_TEXT`, the write's own cap): a longer one is reported in `unclear`
+  after the retry, never written as a rule the write refuses.
 - **dg's vocabulary in-process.** The schema, the entity table and the shipped catalogue
   default to the ones sentry ships (`shipped_vocabulary()`, built once per process and shared:
   it is frozen; `shipped_catalogue()`); the split makes no HTTP call to dg. A caller that wants a running dg's passes
@@ -579,7 +581,15 @@ policy.sentences(["agent/support-bot/R1", "0000"])
   `NAMES_A_CONDITION`; the split holds its own rules to the stricter `names_the_data`), at
   most one `data_items` and one `data_destinations` entry, `data_lineage` naming
   `transformations` only, `processing_agents` only from an agent's scope, an outcome in
-  `ENFORCEMENT_TYPES`, unique rule ids, and a scope that is `organisation` (no agent name)
+  `ENFORCEMENT_TYPES`, unique rule ids, a `source_text` of at most 2000 characters
+  (`MAX_SOURCE_TEXT`: a verdict quotes the sentences of the rules that fired, and the gate
+  reads at most 64 KiB of it, so each quotation is bounded and dg budgets the whole; the
+  cap holds new writes only: a stored row re-checked on read, `check_stored`, keeps a
+  longer rule it was accepted with, enforced, never skipped, also beside an invalid rule
+  of its row. **For dg:** such a rule, read back through `stored()` and sent unchanged in
+  a new write of its scope, is refused by the cap; the writer must shorten its sentence
+  to write that scope again), and
+  a scope that is `organisation` (no agent name)
   or `agent` (with one; `check_scope`, what the Postgres table's CHECKs hold a row to, so
   both stores refuse the same writes). A rule's `rule_decision.risk_level` is one of the
   schema's levels (`critical` to `unknown`); one it does not state (missing, null or `""`)
@@ -594,8 +604,16 @@ policy.sentences(["agent/support-bot/R1", "0000"])
   written) and every agent's, keyed `org/<rule_id>` and `agent/<agent>/<rule_id>`. Each
   written rule's `rule_decision.explanation` is its sentence. `check_write` caps a rule id at
   64 characters (`MAX_RULE_ID`) and an agent name at 185 (`MAX_AGENT_NAME`), so every key
-  is at most the 256 characters the OPA client takes as a fired rule's id.
-- `compile_composed` compiles with the schema check; a failure is a `WriteRefused`.
+  is at most the 256 characters the OPA client takes as a fired rule's id. Once anything is
+  written (the organisation's rules or any agent's), the composed policy combines
+  `most_restrictive` (`WRITTEN_COMBINING_MODE`) whatever the catalogue's
+  `rule_combining_mode`: under a `first_fires` catalogue an earlier organisation mask would
+  otherwise win over a later agent block. The catalogue alone keeps its own mode.
+- `compile_composed` compiles with the schema check; a failure is a `WriteRefused`. A
+  policy that fails the schema is refused with every error, one per invalid field of every
+  rule, each by its path (`rules/1/event_type: 'x' is not one of ...`;
+  `sentry.data_rules.rego.schema_errors`), so a writer sees every invalid rule in one
+  refusal, not only the first.
 - `ComposedPolicy.sentences(triggered_rule_ids)` maps fired rules to their sentences, in
   order, each once, from memory. Shipped rules have none. `decide()` reads them from OPA
   instead (below): a write renumbers the rule ids, so the copy one replica holds is stale
@@ -616,8 +634,22 @@ policy.sentences(["agent/support-bot/R1", "0000"])
 
 `sentry.data_rules.policy_text` compares a split's output with the reviewed scenarios
 (`check_output(scenario, output)`, `check_all`, `python -m sentry.data_rules.policy_text
-<fixture> <outputs>`), as dg's contract section 5 describes. It also holds the caller's rule
-for the first version:
+<fixture> <outputs>`), as dg's contract section 5 describes. An output is shaped as dg's
+rules write, `{"scope", "rules", "unclear", ...}`. Its `scope` must be the scenario's
+(`check_scope`, through `scope_problems`, which the live lane's matcher
+`tests/policy_split/scenario_match.py` shares): an agent's scenario submitted as the
+organisation's, or for another agent, fails. **Contract change:** an output with no
+`scope` now fails too; before, the checker took the scope from the fixture, so a caller of
+`check_output` or `check_all` must now include it. Every rule is held to the write's own
+check of a rule's shape (`shape_problems` is `written.rule_shape_errors`, which
+`check_write` runs too, so the two cannot drift): only the fields a rule from text may use,
+at most one data item and one destination, each an object with only the fields the write
+takes, an item's `entities` absent or exactly one entry naming only a `category`, a
+`data_lineage` naming `transformations` only, and no empty list in a condition. Every entry
+is read, so a second data item fails as the write refuses it. Its id, sentence, scope and
+decision are compared with the scenario instead. A malformed output (rules, routes or
+unclear entries that are not objects or lists) fails its scenario, never raises. It also
+holds the caller's rule for the first version:
 
 ```python
 from sentry.data_rules.policy_text import caller_verdict

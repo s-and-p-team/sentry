@@ -891,3 +891,96 @@ def test_stored_refuses_a_scope_check_scope_refuses(rule_store, scope_kind, agen
     with pytest.raises(WriteRefused):
         composed.stored(scope_kind, agent_name)
     assert rule_store.stored(AGENT, "bot").agent_name == "bot"
+
+
+# --- the source_text cap holds new writes only (review of fix/dg-419-review) ---------------
+
+_LONG = "Email addresses must never be posted to GitHub" + ", nor anywhere else" * 130 + "."
+
+
+def test_a_stored_rule_over_the_cap_is_read_whole_while_a_new_one_is_refused():
+    """A rule accepted before the 2000-character cap is read and kept: neither skipped (an
+    agent's block silently gone) nor its organisation's write dropped for the shipped catalogue.
+    A new write of the same is refused."""
+    from sentry.data_rules import written
+
+    assert len(_LONG) == 2517
+    org = written.check_stored(
+        ORGANISATION, "", {"name": "Old policy", "version": "v0"}, "old", [rule("OLD", _LONG)], []
+    )
+    bot = written.check_stored(
+        AGENT, "old-bot", {"name": "Old policy", "version": "v0"}, "old", [rule("OLD", _LONG)], []
+    )
+    assert org.complete and bot.complete
+    composed = written.compose_policy(org.write, [bot.write])
+    assert [r["rule_id"] for r in composed.policy["rules"]] == ["org/OLD", "agent/old-bot/OLD"]
+    assert composed.sentences(["org/OLD", "agent/old-bot/OLD"]) == [_LONG]
+    with pytest.raises(WriteRefused, match="source_text is 2517 characters"):
+        written.check_write(write(rule("NEW", _LONG)), scope_kind=ORGANISATION)
+    with pytest.raises(WriteRefused, match="source_text is 2517 characters"):
+        written.check_write(write(rule("NEW", _LONG), scope=agent_scope("bot")), scope_kind=AGENT, agent_name="bot")
+
+
+@pytest.mark.postgres
+def test_a_stored_row_over_the_cap_is_still_read_by_the_postgres_store(postgres_pool, caplog):
+    from sentry.store.postgres import PostgresRuleStore
+
+    _insert_row(postgres_pool, ORGANISATION, "", [rule("OLD", _LONG)])
+    _insert_row(postgres_pool, AGENT, "old-bot", [rule("OLD", _LONG)])
+    store = PostgresRuleStore(postgres_pool)
+    with caplog.at_level("ERROR", logger="sentry.data_rules.written"):
+        composed = store.composed()
+    assert not [r for r in caplog.records if r.name == "sentry.data_rules.written"]
+    assert [r["rule_id"] for r in composed.policy["rules"]] == ["org/OLD", "agent/old-bot/OLD"]
+    assert store.stored(AGENT, "old-bot").rules[0]["source_text"] == _LONG
+    with pytest.raises(WriteRefused, match="source_text is 2517 characters"):
+        store.replace(write(rule("NEW", _LONG), scope=agent_scope("bot")), scope_kind=AGENT, agent_name="bot")
+    # Another scope's write still composes with the long stored rules, and keeps them.
+    kept = store.replace(write(rule(), scope=agent_scope("bot")), scope_kind=AGENT, agent_name="bot")
+    assert "agent/old-bot/OLD" in [r["rule_id"] for r in kept.policy["rules"]]
+    assert "org/OLD" in [r["rule_id"] for r in kept.policy["rules"]]
+
+
+@pytest.mark.opa
+def test_stored_rules_over_the_cap_are_enforced(opa):
+    from sentry.data_rules import written
+    from tests.store._writes import flow
+
+    mask = rule("OLD", _LONG, rule_decision={"enforcement_type": "mask", "explanation": "m", "confidence": 1.0})
+    org = written.read_stored(ORGANISATION, "", {"name": "Old policy", "version": "v0"}, "old", [mask], [])
+    bot = written.read_stored(
+        AGENT, "old-bot", {"name": "Old policy", "version": "v0"}, "old", [rule("OLD", _LONG)], []
+    )
+    assert opa.put_policy(written.compose_policy(org, [bot]).rego).status_code == 200
+    decision = opa.decide(flow())
+    assert decision.enforcement_type == "mask" and decision.triggered_rules == ["org/OLD"]
+    decision = opa.decide(flow(agent="old-bot"))
+    assert decision.enforcement_type == "block"
+    assert sorted(decision.triggered_rules) == ["agent/old-bot/OLD", "org/OLD"]
+
+
+def test_a_mixed_stored_row_keeps_its_long_valid_rule_and_skips_only_the_invalid_one(caplog):
+    """The per-rule fallback re-checks each rule as stored too: a row with a 2517-character valid
+    rule and an invalid one keeps the long rule and skips the other."""
+    from sentry.data_rules import written
+
+    allow = rule("OLD-ALLOW", rule_decision={"enforcement_type": "allow"})
+    policy = {"name": "Old policy", "version": "v0"}
+    with caplog.at_level("ERROR", logger="sentry.data_rules.written"):
+        for kind, agent in ((ORGANISATION, ""), (AGENT, "old-bot")):
+            read = written.check_stored(kind, agent, policy, "old", [rule("OLD", _LONG), allow], [])
+            assert [r["rule_id"] for r in read.write.rules] == ["OLD"], kind
+            assert read.write.rules[0]["source_text"] == _LONG
+            assert read.skipped == ("OLD-ALLOW",) and read.settled
+    assert all("OLD-ALLOW" in r.getMessage() for r in caplog.records if r.name == "sentry.data_rules.written")
+
+
+@pytest.mark.postgres
+def test_the_postgres_store_keeps_a_mixed_rows_long_valid_rule(postgres_pool):
+    from sentry.store.postgres import PostgresRuleStore
+
+    allow = rule("OLD-ALLOW", rule_decision={"enforcement_type": "allow"})
+    _insert_row(postgres_pool, ORGANISATION, "", [rule("OLD", _LONG), allow])
+    _insert_row(postgres_pool, AGENT, "old-bot", [allow, rule("OLD", _LONG)])
+    composed = PostgresRuleStore(postgres_pool).composed()
+    assert [r["rule_id"] for r in composed.policy["rules"]] == ["org/OLD", "agent/old-bot/OLD"]

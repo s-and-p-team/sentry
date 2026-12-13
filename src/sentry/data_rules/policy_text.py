@@ -5,7 +5,8 @@ The scenarios are ``tests/fixtures/policy_text/scenarios.json``;
 how a split's output is compared with them is dg's docs/policy-text-rules.md,
 section 5. This module is that comparison, and the caller's rule for dg's
 decision (section 4), so the split's own tests can run the same checks dg's
-do. Standard library only: it can be vendored as one file.
+do. A rule's shape is the write's own check (:func:`sentry.data_rules.written.rule_shape_errors`),
+reused, not restated.
 
 Interface::
 
@@ -15,8 +16,12 @@ Interface::
 
 *scenario* is one entry of the fixture's ``scenarios``; *output* is what the
 split produced for its text, shaped as dg's rules write
-(``{"rules": [...], "unclear": [{"text", "reason"}], ...}``), optionally with
-``"elsewhere": [{"text", "to"}]`` for sentences it sent to another component
+(``{"scope": {...}, "rules": [...], "unclear": [{"text", "reason"}], ...}``). Its
+``scope`` must be the scenario's (an agent's scenario submitted as the organisation's
+fails), and each rule is held to the shape the write takes (at most one data item, one
+destination and one entity category, each an object: every entry is read, not only the
+first). It may also carry ``"elsewhere": [{"text", "to"}]`` for sentences it sent
+to another component
 (an access-control sentence to aiac). :func:`check_all` runs a whole fixture;
 ``python -m sentry.data_rules.policy_text <fixture> <outputs>``
 prints a line per scenario, where *outputs* maps each scenario id to its
@@ -35,13 +40,17 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from sentry.data_rules import written
 from sentry.severity import PERMISSIVE_ENFORCEMENT
 
 __all__ = [
     "MatchResult",
     "normal_form",
     "merge",
+    "shape_problems",
     "check_rules",
+    "check_scope",
+    "scope_problems",
     "check_unclear",
     "check_elsewhere",
     "check_output",
@@ -86,6 +95,18 @@ class MatchResult:
 
 def _first(value: Any) -> dict[str, Any]:
     return value[0] if isinstance(value, list) and value and isinstance(value[0], dict) else {}
+
+
+def shape_problems(rule: Any, where: str = "rule") -> list[str]:
+    """Why *rule* is not shaped as the write takes a rule from text: the write's own check of
+    a rule's shape (:func:`sentry.data_rules.written.rule_shape_errors`: the fields a rule
+    from text may use, at most one data item and one destination, each an object with only
+    the fields the write takes, an item's ``entities`` absent or one entry naming only a
+    category, a ``data_lineage`` naming transformations only, no empty list in a condition),
+    every entry read. Not its id, sentence, scope or decision: the comparison holds those to
+    the scenario. The comparison (:func:`normal_form`) reads the first entry; an entry past
+    it, or one the write refuses, would otherwise go unchecked."""
+    return written.rule_shape_errors(rule, where)
 
 
 def normal_form(rule: dict[str, Any], scope: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -167,8 +188,15 @@ def _rule_holds(expected: dict[str, Any], record: dict[str, Any]) -> list[str]:
 
 
 def check_rules(scenario: dict[str, Any], rules: list[dict[str, Any]]) -> list[str]:
-    """The split's rules against ``match.rules``: merged, then paired one to
-    one with the expected rules."""
+    """The split's rules against ``match.rules``: each held to the write's shape
+    (:func:`shape_problems`), then merged, then paired one to one with the expected rules.
+    The scenario's scope supplies an agent's rules their ``processing_agents``: an output
+    submitted for another scope fails :func:`check_scope`."""
+    if not isinstance(rules, list):
+        return ["rules is not a list"]
+    shape = [p for i, r in enumerate(rules) for p in shape_problems(r, f"rules[{i}]")]
+    if shape:
+        return shape
     records = merge([normal_form(r, scenario.get("scope")) for r in rules])
     expected = scenario["match"]["rules"]
     if len(records) != len(expected):
@@ -187,12 +215,15 @@ def check_rules(scenario: dict[str, Any], rules: list[dict[str, Any]]) -> list[s
 
 def check_unclear(scenario: dict[str, Any], unclear: list[dict[str, Any]]) -> list[str]:
     spec = scenario["match"]["unclear"]
+    if not isinstance(unclear, list):
+        return ["unclear is not a list"]
     problems = []
     texts = []
     for entry in unclear:
         if not isinstance(entry, dict) or not str(entry.get("reason") or "").strip():
             problems.append(f"an unclear entry has no reason: {entry!r}")
-        texts.append(entry.get("text") if isinstance(entry, dict) else None)
+        text = entry.get("text") if isinstance(entry, dict) else None
+        texts.append(text if isinstance(text, str) else None)
     for slot in spec["must_report"]:
         if not set(slot) & set(texts):
             problems.append(f"not reported: {slot[0]!r}")
@@ -203,20 +234,46 @@ def check_unclear(scenario: dict[str, Any], unclear: list[dict[str, Any]]) -> li
 
 def check_elsewhere(scenario: dict[str, Any], output: dict[str, Any]) -> list[str]:
     """A sentence another component takes must not be a dg rule nor unclear
-    to dg; when the output says where it sent sentences, it must name it."""
+    to dg; when the output says where it sent sentences, it must name it. An entry that is
+    not an object is skipped here (:func:`check_rules` reports a rule that is not one)."""
     must = (scenario["match"].get("elsewhere") or {}).get("must_route") or []
     problems = []
+    rules = output.get("rules")
+    rules = [r for r in rules if isinstance(r, dict)] if isinstance(rules, list) else []
     sent = output.get("elsewhere")
+    if sent is not None and not isinstance(sent, list):
+        return ["elsewhere is not a list"]
+    sent = None if sent is None else [e for e in sent if isinstance(e, dict)]
     for item in must:
-        if any(r.get("source_text") == item["text"] for r in output.get("rules") or []):
+        if any(r.get("source_text") == item["text"] for r in rules):
             problems.append(f"written to dg, but it goes to {item['to']}: {item['text']!r}")
         if sent is not None and not any(s.get("text") == item["text"] and s.get("to") == item["to"] for s in sent):
             problems.append(f"not sent to {item['to']}: {item['text']!r}")
     return problems
 
 
+def scope_problems(expected: Any, submitted: Any) -> list[str]:
+    """The *submitted* scope against the *expected* one: the same, as the write's path holds
+    it (an agent's sentence written for the organisation, or for another agent, fails; so
+    does no scope at all). Empty when they are the same."""
+    if submitted != expected:
+        return [f"scope is {json.dumps(submitted)}, expected {json.dumps(expected)}"]
+    return []
+
+
+def check_scope(scenario: dict[str, Any], output: dict[str, Any]) -> list[str]:
+    """The output's ``scope`` against the scenario's (:func:`scope_problems`)."""
+    return scope_problems(scenario.get("scope"), output.get("scope"))
+
+
 def check_output(scenario: dict[str, Any], output: dict[str, Any]) -> MatchResult:
+    """*output* against *scenario*: its scope (:func:`check_scope`; an output with no
+    ``scope`` fails), its rules (:func:`check_rules`), its unclear sentences and where it
+    sent the others."""
+    if not isinstance(output, dict):
+        return MatchResult(False, ["an output is an object"])
     problems = [
+        *check_scope(scenario, output),
         *check_rules(scenario, output.get("rules") or []),
         *check_unclear(scenario, output.get("unclear") or []),
         *check_elsewhere(scenario, output),

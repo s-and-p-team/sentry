@@ -12,11 +12,12 @@ scenario's.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 
-from sentry.data_rules import policy_text, written
+from sentry.data_rules import catalog, policy_text, written
 from sentry.data_rules.rego import FALLBACK_RULE_ID
 
 pytestmark = pytest.mark.opa
@@ -77,3 +78,37 @@ def test_a_refusal_quotes_the_sentence_in_dgs_own_explanation(opa):
     decision = opa.decide(scenario["probes"][0]["opa_input"])
     assert decision.enforcement_type == "mask"
     assert decision.explanation == scenario["text"]
+
+
+def test_written_rules_combine_most_restrictive_under_a_first_fires_catalogue(opa, tmp_path):
+    """Review of dg PR #419 (P2a): the composed policy copied the catalogue's combining mode,
+    so under ``first_fires`` the organisation's earlier mask won over the agent's later block.
+    Composed with written rules, the most restrictive outcome wins, whatever the catalogue says."""
+    source = tmp_path / "catalog.json"
+    source.write_text(json.dumps({**catalog.load_rules_source(), "rule_combining_mode": "first_fires"}))
+    scenario = next(s for s in SCENARIOS if s["id"] == 39)
+    org = written.check_write(
+        {
+            "policy": {"name": "Security policy", "version": "org-mask"},
+            "scope": {"kind": "organisation"},
+            "writer": "fixture",
+            "rules": [
+                {
+                    "rule_id": "M1",
+                    "source_text": "Personal data shared outside is masked.",
+                    "event_type": "external_sharing",
+                    "rule_decision": {"enforcement_type": "mask"},
+                }
+            ],
+            "unclear": [],
+        },
+        scope_kind="organisation",
+    )
+    _, agents = _write(scenario)
+    policy = written.compose(org, agents, source=source)
+    assert policy["rule_combining_mode"] == "most_restrictive"
+    assert [r["rule_id"] for r in policy["rules"]] == ["org/M1", "agent/qa-signoff/R1"]
+    assert opa.put_policy(written.compile_composed(policy)).status_code == 200
+    decision = opa.decide(scenario["probes"][0]["opa_input"])
+    assert sorted(decision.triggered_rules) == ["agent/qa-signoff/R1", "org/M1"]
+    assert decision.enforcement_type == "block"

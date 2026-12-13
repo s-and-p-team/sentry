@@ -12,6 +12,8 @@ import itertools
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from sentry.data_rules.policy_text import scope_problems
+
 LIST_FIELDS = ("regulatory_tags", "list_of_entities", "types", "categories", "transformations")
 DATA_FIELDS = ("regulatory_tags", "list_of_entities", "entity_category", "classification_level")
 DESTINATION_FIELDS = ("types", "categories", "trust_level", "trust_level_category", "event_type")
@@ -147,15 +149,19 @@ def _same_sentence(a: str, b: str) -> bool:
 def mismatches(
     match: Mapping[str, Any],
     scope: Mapping[str, Any],
+    submitted_scope: Any,
     data_rules: list[dict],
     reported: list[tuple[str, str]],
     role_texts: list[str],
 ) -> list[str]:
     """Why a split's output does not meet a scenario's ``match``, empty when it does.
 
-    ``data_rules`` are the split's data rules (dg's format), ``reported`` its reported sentences as
-    (text, reason), and ``role_texts`` the texts of its access-control rules."""
-    out = []
+    ``scope`` is the scenario's, ``submitted_scope`` the one the output was written for: they must
+    be the same (``policy_text.scope_problems``, the reusable checker's own comparison), and the
+    rules are read in the scenario's (an agent's scope supplies their agent). ``data_rules`` are
+    the split's data rules (dg's format), ``reported`` its reported sentences as (text, reason), and
+    ``role_texts`` the texts of its access-control rules."""
+    out = list(scope_problems(scope, submitted_scope))
     rules = merged([normal(r, scope) for r in data_rules])
     expected = match.get("rules") or {}
     if _pairs(rules, expected) is None:

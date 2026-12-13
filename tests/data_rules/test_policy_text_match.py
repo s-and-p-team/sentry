@@ -19,7 +19,11 @@ SCENARIOS = {s["id"]: s for s in policy_text.load_fixture(FIXTURE)["scenarios"]}
 
 
 def _expected_output(s):
-    out = {"rules": copy.deepcopy(s["expected_rules"]), "unclear": copy.deepcopy(s["expected_unclear"])}
+    out = {
+        "scope": copy.deepcopy(s["scope"]),
+        "rules": copy.deepcopy(s["expected_rules"]),
+        "unclear": copy.deepcopy(s["expected_unclear"]),
+    }
     if s.get("expected_elsewhere"):
         out["elsewhere"] = copy.deepcopy(s["expected_elsewhere"])
     return out
@@ -201,6 +205,54 @@ def test_a_source_text_not_verbatim_fails():
     assert not _check(30, lambda o: o["rules"][0].update(source_text="no email addresses on github")).ok
 
 
+def test_an_agent_scenario_submitted_for_the_organisation_fails():
+    """Review of dg PR #419 (P2g): the checker took the scope from the fixture, so scenario 39,
+    qa-signoff's agent policy, passed when submitted as the organisation's."""
+    result = _check(39, lambda o: o.__setitem__("scope", {"kind": "organisation"}))
+    assert not result.ok and result.problems[0].startswith("scope is "), result.problems
+
+
+def test_an_agent_scenario_submitted_for_another_agent_fails():
+    def other(out):
+        out["scope"] = {"kind": "agent", "processing_agents": ["issue-workbench"]}
+        out["rules"][0].pop("processing_agents")
+
+    assert not _check(39, other).ok
+
+
+def test_an_organisation_scenario_submitted_for_an_agent_fails():
+    assert not _check(1, lambda o: o.__setitem__("scope", {"kind": "agent", "processing_agents": ["qa-signoff"]})).ok
+
+
+def test_an_output_with_no_scope_fails():
+    result = _check(1, lambda o: o.pop("scope"))
+    assert not result.ok and "scope is null" in result.problems[0]
+
+
+def test_a_second_invalid_data_item_fails():
+    """Review of dg PR #419 (P2g): only the first data item was read, so a second one (which
+    the write refuses) passed the checker."""
+    result = _check(4, lambda o: o["rules"][0]["data_items"].append({"regulatory_tags": ["PHI"]}))
+    assert not result.ok and "data_items has at most one entry" in "; ".join(result.problems)
+
+
+def test_a_second_data_item_fails_even_a_copy_of_the_first():
+    assert not _check(4, lambda o: o["rules"][0]["data_items"].append(copy.deepcopy(o["rules"][0]["data_items"][0]))).ok
+
+
+def test_a_data_item_that_is_not_an_object_fails():
+    assert not _check(4, lambda o: o["rules"][0]["data_items"].insert(0, "PII")).ok
+
+
+def test_a_second_destination_or_entity_fails():
+    assert not _check(5, lambda o: o["rules"][0]["data_destinations"].append({"data_destination_types": ["x"]})).ok
+    assert not _check(16, lambda o: o["rules"][0]["data_items"][0]["entities"].append({"category": "x"})).ok
+
+
+def test_a_rule_that_is_not_an_object_fails():
+    assert not _check(4, lambda o: o["rules"].append("R2")).ok
+
+
 # --- the whole fixture, and the command line ---------------------------------------------
 
 
@@ -259,3 +311,80 @@ def test_the_caller_lets_a_permissive_outcome_through(outcome):
 def test_no_outcome_or_an_unknown_one_is_undecided_never_allowed(outcome):
     said = policy_text.caller_verdict(outcome, ["s"])
     assert said["verdict"] == "undecided" and said["reason"]
+
+
+@pytest.mark.parametrize(
+    "entities",
+    [[], [{"category": "person.contact", "entity_type": "EMAIL"}], [{"entity_type": "EMAIL"}], "person.contact"],
+    ids=["empty", "category-and-more", "no-category", "not-a-list"],
+)
+def test_entities_the_write_refuses_fail(entities):
+    """The write takes an item's entities only as one entry naming only a category."""
+    assert not _check(16, lambda o: o["rules"][0]["data_items"][0].__setitem__("entities", entities)).ok
+
+
+_ITEM = {"entities": [{"category": "person.contact"}]}
+_REFUSED_SHAPES = {
+    "entities-empty": {"data_items": [{"entities": []}]},
+    "entities-extra-key": {"data_items": [{"entities": [{"category": "person.contact", "x": 1}]}]},
+    "entities-not-a-list": {"data_items": [{"entities": {"category": "person.contact"}}]},
+    "two-items": {"data_items": [{"regulatory_tags": ["PII"]}, {"regulatory_tags": ["PHI"]}]},
+    "two-destinations": {"data_destinations": [{"data_destination_types": ["github"]}] * 2},
+    "items-not-a-list": {"data_items": {"regulatory_tags": ["PII"]}},
+    "items-null": {"data_items": None},
+    "destinations-null": {"data_destinations": None},
+    "item-not-an-object": {"data_items": ["PII"]},
+    "destination-not-an-object": {"data_destinations": ["github"]},
+    "extra-rule-key": {"scope": [{"action_type": "send"}]},
+    "extra-item-key": {"data_items": [{**_ITEM, "data_classification": "x"}]},
+    "extra-destination-key": {"data_destinations": [{"data_destination_types": ["github"], "data_destination_x": 1}]},
+    "lineage-other-than-transformations": {"data_lineage": {"transformations": ["RAW"], "steps": ["x"]}},
+}
+
+
+@pytest.mark.parametrize("name", sorted(_REFUSED_SHAPES))
+def test_the_checker_refuses_exactly_the_shapes_the_write_refuses(name):
+    """Review rounds 1 and 2 of fix/dg-419-review: the checker restated the write's shape by
+    hand and drifted from it; it reuses the write's own check now (written.rule_shape_errors)."""
+    from sentry.data_rules import written
+
+    base = SCENARIOS[16]["expected_rules"][0]
+    bad = {**copy.deepcopy(base), **_REFUSED_SHAPES[name]}
+    body = {"policy": {"name": "p", "version": "v"}, "scope": {"kind": "organisation"}, "writer": "w", "rules": [bad]}
+    with pytest.raises(written.WriteRefused):
+        written.compose_policy(written.check_write(body, scope_kind="organisation"), [])
+    assert policy_text.shape_problems(bad)
+    assert not _check(16, lambda o: o["rules"].__setitem__(0, copy.deepcopy(bad))).ok
+
+
+def test_the_checker_takes_the_shape_the_write_takes():
+    assert policy_text.shape_problems(SCENARIOS[16]["expected_rules"][0]) == []
+    assert _check(16).ok
+
+
+def test_an_output_or_rules_of_the_wrong_type_fail_closed():
+    assert policy_text.check_output(SCENARIOS[1], ["not", "an", "object"]).problems == ["an output is an object"]
+    result = _check(1, lambda o: o.__setitem__("rules", {"R1": o["rules"][0]}))
+    assert not result.ok and "rules is not a list" in result.problems
+
+
+@pytest.mark.parametrize(
+    "rules",
+    [lambda r: [r, "R2"], lambda r: [r, None], lambda r: {"R1": r}],
+    ids=["a-string-rule", "a-null-rule", "rules-a-dict"],
+)
+def test_malformed_rules_fail_the_scenario_with_must_route_rather_than_crash(rules):
+    """Review round 2: on scenario 42 (its access-control sentence must go to aiac),
+    check_elsewhere read every rule as an object and raised, aborting check_all and the CLI."""
+    assert SCENARIOS[42]["match"]["elsewhere"]["must_route"]
+    result = _check(42, lambda o: o.__setitem__("rules", rules(o["rules"][0])))
+    assert not result.ok and result.problems
+    outputs = {"42": {**_expected_output(SCENARIOS[42]), "rules": rules(SCENARIOS[42]["expected_rules"][0])}}
+    assert not policy_text.check_all({"scenarios": [SCENARIOS[42]]}, outputs)[42].ok
+
+
+def test_malformed_routes_or_unclear_entries_fail_rather_than_crash():
+    assert not _check(42, lambda o: o.__setitem__("elsewhere", {"text": "x"})).ok
+    assert _check(42, lambda o: o["elsewhere"].append("aiac")).ok, "a stray entry beside the route is skipped"
+    assert not _check(44, lambda o: o.__setitem__("unclear", {"text": "x", "reason": "r"})).ok
+    assert not _check(44, lambda o: o.__setitem__("unclear", [{"text": ["a"], "reason": "r"}])).ok
