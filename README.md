@@ -604,7 +604,10 @@ policy.sentences(["agent/support-bot/R1", "0000"])
   written) and every agent's, keyed `org/<rule_id>` and `agent/<agent>/<rule_id>`. Each
   written rule's `rule_decision.explanation` is its sentence. `check_write` caps a rule id at
   64 characters (`MAX_RULE_ID`) and an agent name at 185 (`MAX_AGENT_NAME`), so every key
-  is at most the 256 characters the OPA client takes as a fired rule's id. Once anything is
+  is at most the 256 characters the OPA client takes as a fired rule's id. An agent name is
+  bare (letters, digits, `.`, `_`, `-`) or namespaced, `<namespace>:<name>` (a Kubernetes
+  namespace, one `:`, a name; `written.agent_name_ok`). No bare name holds a `:`, so a name
+  stored before the namespaced form can never equal a namespaced one. Once anything is
   written (the organisation's rules or any agent's), the composed policy combines
   `most_restrictive` (`WRITTEN_COMBINING_MODE`) whatever the catalogue's
   `rule_combining_mode`: under a `first_fires` catalogue an earlier organisation mask would
