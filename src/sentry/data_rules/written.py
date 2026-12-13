@@ -48,6 +48,7 @@ __all__ = [
     "DEFAULT_RISK_LEVEL",
     "WRITTEN_COMBINING_MODE",
     "MAX_AGENT_NAME",
+    "agent_name_ok",
     "MAX_RULE_ID",
     "MAX_SOURCE_TEXT",
     "RULE_FIELDS",
@@ -107,7 +108,20 @@ MAX_AGENT_NAME = _MAX_IDENTIFIER - len("agent/") - len("/") - MAX_RULE_ID
 # keeps being enforced, never skipped on read.
 MAX_SOURCE_TEXT = 2000
 _RULE_ID = re.compile(rf"[A-Za-z0-9][A-Za-z0-9._-]{{0,{MAX_RULE_ID - 1}}}")
-_AGENT_NAME = re.compile(rf"[A-Za-z0-9][A-Za-z0-9._-]{{0,{MAX_AGENT_NAME - 1}}}")
+# An agent name is a bare name (letters, digits, '.', '_', '-'), or a namespaced one,
+# ``<namespace>:<name>``: a Kubernetes namespace (a lowercase DNS label, 1 to 63
+# characters), one ':', and a name. Neither part can hold a ':', so a name splits at it
+# one way only, and a bare name stored before the namespaced form (which never held a
+# ':') can never equal a namespaced one. At most MAX_AGENT_NAME characters either way.
+_NAMESPACE = r"[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?"
+_AGENT_NAME = re.compile(rf"(?:{_NAMESPACE}:)?[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+def agent_name_ok(name: object) -> bool:
+    """Whether *name* is an agent name: bare or ``<namespace>:<name>``, within
+    :data:`MAX_AGENT_NAME` characters."""
+    return isinstance(name, str) and len(name) <= MAX_AGENT_NAME and _AGENT_NAME.fullmatch(name) is not None
+
 
 # The subset of dg's rule format a rule written from text may use.
 RULE_FIELDS = frozenset(
@@ -396,9 +410,12 @@ def check_write(body: Any, *, scope_kind: str, agent_name: str = "", stored: boo
     A rule's ``source_text`` is at most :data:`MAX_SOURCE_TEXT` characters in a new write.
     *stored* is true when a store re-checks a row it already holds (:func:`check_stored`):
     the cap is not applied, so a rule accepted before it keeps being read and enforced."""
-    if scope_kind == AGENT and not (isinstance(agent_name, str) and _AGENT_NAME.fullmatch(agent_name)):
+    if scope_kind == AGENT and not agent_name_ok(agent_name):
         raise WriteRefused(
-            [f"agent name {agent_name!r} is not a name (1 to {MAX_AGENT_NAME} letters, digits, '.', '_' or '-')"]
+            [
+                f"agent name {agent_name!r} is not a name: 1 to {MAX_AGENT_NAME} letters, digits, '.', '_' or '-',"
+                " optionally after a Kubernetes namespace and one ':' (<namespace>:<name>)"
+            ]
         )
     check_scope(scope_kind, agent_name)
     if not isinstance(body, dict):

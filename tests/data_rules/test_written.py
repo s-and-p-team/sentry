@@ -211,6 +211,54 @@ def test_an_agent_write_names_its_agent():
     assert w.keyed_rules()[0]["processing_agents"] == [{"agent_name": "bot"}]
 
 
+@pytest.mark.parametrize("name", ["team1:qa-bot", "a:b", "team-a:bot.v2", "team1:qa_bot"])
+def test_an_agent_may_be_named_by_its_namespace_and_name(name):
+    """``<namespace>:<name>``: a lowercase DNS label, one ':', a name. It keys and scopes
+    its rules like a bare name."""
+    w = written.check_write(
+        _write(_rule(processing_agents=[{"agent_name": name}]), scope=_agent_scope(name)),
+        scope_kind="agent",
+        agent_name=name,
+    )
+    assert w.keyed_rules()[0]["rule_id"] == f"agent/{name}/R1"
+    assert w.keyed_rules()[0]["processing_agents"] == [{"agent_name": name}]
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        ":bot",
+        "team1:",
+        "team1::bot",
+        "a:b:c",
+        "Team1:bot",
+        "team_1:bot",
+        "-team:bot",
+        "team-:bot",
+        "team1:-bot",
+        "x" * 64 + ":bot",
+        "team1: bot",
+    ],
+)
+def test_a_namespaced_agent_name_is_one_dns_label_one_colon_and_a_name(name):
+    assert not written.agent_name_ok(name)
+    with pytest.raises(written.WriteRefused, match="is not a name"):
+        written.check_write(_write(_rule(), scope=_agent_scope(name)), scope_kind="agent", agent_name=name)
+
+
+def test_a_bare_name_stored_before_namespaces_never_equals_a_namespaced_one():
+    """No bare name holds a ':', so an old bare name can never be read as a namespaced
+    identity, and both forms stay valid."""
+    assert written.agent_name_ok("team.bot") and written.agent_name_ok("team:bot")
+    assert "team.bot" != "team:bot" and ":" not in "team.bot"
+
+
+def test_a_namespaced_agent_name_past_the_cap_is_refused():
+    name = "team1:" + "a" * (written.MAX_AGENT_NAME - len("team1:") + 1)
+    assert len(name) == written.MAX_AGENT_NAME + 1 and not written.agent_name_ok(name)
+    assert written.agent_name_ok(name[:-1])
+
+
 def test_every_reason_is_reported():
     body = {**_write(_rule("bad id!", source_text="")), "writer": ""}
     with pytest.raises(written.WriteRefused) as refused:
