@@ -39,18 +39,21 @@ def world():
 def test_scenario(world, scenario_id):
     s = world["scenarios"][scenario_id]
     operations, agents, roles = scenarios.facts(s, world["environment"])
+    # The scope the split writes for, and so the one its output is submitted with: the
+    # scenario's, which the matcher checks it against.
+    scope = s["scope"]
     found = split(
         s["text"],
         operations,
         agents,
         roles,
-        scope=s["scope"],
+        scope=scope,
         policy_version=f"scenario-{scenario_id}",
         settings=world["settings"],
     )
     found = checked(found, operations, agents, roles)
     reported = [(u.text, u.reason) for u in found.unclear] + [(m.split(": ", 1)[-1], m) for m in found.unmatched]
-    problems = mismatches(s["match"], s["scope"], found.data_rules, reported, [r.text for r in found.role_rules])
+    problems = mismatches(s["match"], s["scope"], scope, found.data_rules, reported, [r.text for r in found.role_rules])
     out = os.environ.get("POLICY_TEXT_RESULTS")
     if out:
         Path(out).mkdir(parents=True, exist_ok=True)

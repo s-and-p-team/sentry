@@ -48,6 +48,7 @@ __all__ = [
     "shape_problems",
     "check_rules",
     "check_scope",
+    "scope_problems",
     "check_unclear",
     "check_elsewhere",
     "check_output",
@@ -259,15 +260,18 @@ def check_elsewhere(scenario: dict[str, Any], output: dict[str, Any]) -> list[st
     return problems
 
 
-def check_scope(scenario: dict[str, Any], output: dict[str, Any]) -> list[str]:
-    """The output's ``scope`` against the scenario's: the same, as the write's path holds it
-    (an agent's sentence written for the organisation, or for another agent, fails; so does
-    an output that states no scope)."""
-    expected = scenario.get("scope")
-    submitted = output.get("scope")
+def scope_problems(expected: Any, submitted: Any) -> list[str]:
+    """The *submitted* scope against the *expected* one: the same, as the write's path holds
+    it (an agent's sentence written for the organisation, or for another agent, fails; so
+    does no scope at all). Empty when they are the same."""
     if submitted != expected:
         return [f"scope is {json.dumps(submitted)}, expected {json.dumps(expected)}"]
     return []
+
+
+def check_scope(scenario: dict[str, Any], output: dict[str, Any]) -> list[str]:
+    """The output's ``scope`` against the scenario's (:func:`scope_problems`)."""
+    return scope_problems(scenario.get("scope"), output.get("scope"))
 
 
 def check_output(scenario: dict[str, Any], output: dict[str, Any]) -> MatchResult:

@@ -69,11 +69,11 @@ def test_an_alternative_requires_the_fields_it_does_not_name_absent():
             }
         }
     }
-    assert mismatches(match, ORG, [rule(regulatory_tags=["PII"])], [], []) == []
-    assert mismatches(match, ORG, [rule(regulatory_tags=["PII"], list_of_entities=["EMAIL"])], [], [])
-    assert mismatches(match, ORG, [rule(regulatory_tags=["PII"], types=["github"])], [], [])
-    assert mismatches(match, ORG, [], [], []), "a missing rule"
-    assert mismatches(match, ORG, [rule(regulatory_tags=["PII"])] * 2 + [rule(classification_level="X")], [], [])
+    assert mismatches(match, ORG, ORG, [rule(regulatory_tags=["PII"])], [], []) == []
+    assert mismatches(match, ORG, ORG, [rule(regulatory_tags=["PII"], list_of_entities=["EMAIL"])], [], [])
+    assert mismatches(match, ORG, ORG, [rule(regulatory_tags=["PII"], types=["github"])], [], [])
+    assert mismatches(match, ORG, ORG, [], [], []), "a missing rule"
+    assert mismatches(match, ORG, ORG, [rule(regulatory_tags=["PII"])] * 2 + [rule(classification_level="X")], [], [])
 
 
 def test_unclear_and_elsewhere():
@@ -82,12 +82,12 @@ def test_unclear_and_elsewhere():
         "unclear": {"must_report": [["A.", "B."]], "may_report": ["A.", "B."]},
         "elsewhere": {"must_route": [{"text": "Only testers close an issue.", "to": "access_control"}]},
     }
-    assert mismatches(match, ORG, [], [("B.", "why")], ["Only testers close an issue"]) == []
-    assert mismatches(match, ORG, [], [], ["Only testers close an issue"])
-    assert mismatches(match, ORG, [], [("B.", "why"), ("C.", "why")], ["Only testers close an issue"])
-    assert mismatches(match, ORG, [], [("B.", " ")], ["Only testers close an issue"])
-    assert mismatches(match, ORG, [], [("B.", "why")], [])
-    assert mismatches({"rules": {}}, ORG, [], [("B.", "why")], [])
+    assert mismatches(match, ORG, ORG, [], [("B.", "why")], ["Only testers close an issue"]) == []
+    assert mismatches(match, ORG, ORG, [], [], ["Only testers close an issue"])
+    assert mismatches(match, ORG, ORG, [], [("B.", "why"), ("C.", "why")], ["Only testers close an issue"])
+    assert mismatches(match, ORG, ORG, [], [("B.", " ")], ["Only testers close an issue"])
+    assert mismatches(match, ORG, ORG, [], [("B.", "why")], [])
+    assert mismatches({"rules": {}}, ORG, ORG, [], [("B.", "why")], [])
 
 
 def test_every_scenarios_expected_output_meets_its_match():
@@ -96,7 +96,22 @@ def test_every_scenarios_expected_output_meets_its_match():
     for s in data["scenarios"]:
         reported = [(u["text"], u["reason"]) for u in s["expected_unclear"]]
         routed = [r["text"] for r in s.get("expected_elsewhere") or []]
-        assert mismatches(s["match"], s["scope"], s["expected_rules"], reported, routed) == [], s["id"]
+        assert mismatches(s["match"], s["scope"], s["scope"], s["expected_rules"], reported, routed) == [], s["id"]
+
+
+def test_the_submitted_scope_must_be_the_scenarios():
+    """As the reusable checker's check_scope (review of dg PR #419, P2g): scenario 39, qa-signoff's
+    agent policy, written for the organisation or for another agent fails; so does no scope."""
+    s = next(s for s in scenarios.fixture()["scenarios"] if s["id"] == 39)
+    without_agent = [{k: v for k, v in r.items() if k != "processing_agents"} for r in s["expected_rules"]]
+    assert mismatches(s["match"], s["scope"], s["scope"], without_agent, [], []) == []
+    for submitted in (ORG, {"kind": "agent", "processing_agents": ["issue-workbench"]}, None):
+        problems = mismatches(s["match"], s["scope"], submitted, without_agent, [], [])
+        assert problems and problems[0].startswith("scope is "), (submitted, problems)
+    org = next(s for s in scenarios.fixture()["scenarios"] if s["scope"] == ORG)
+    reported = [(u["text"], u["reason"]) for u in org["expected_unclear"]]
+    routed = [r["text"] for r in org.get("expected_elsewhere") or []]
+    assert mismatches(org["match"], ORG, s["scope"], org["expected_rules"], reported, routed)
 
 
 def test_every_scenarios_expected_rules_pass_the_splits_own_check_against_dgs_schema():
