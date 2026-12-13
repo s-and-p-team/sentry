@@ -233,7 +233,7 @@ def test_a_second_invalid_data_item_fails():
     """Review of dg PR #419 (P2g): only the first data item was read, so a second one (which
     the write refuses) passed the checker."""
     result = _check(4, lambda o: o["rules"][0]["data_items"].append({"regulatory_tags": ["PHI"]}))
-    assert not result.ok and "data_items has 2 entries" in "; ".join(result.problems)
+    assert not result.ok and "data_items has at most one entry" in "; ".join(result.problems)
 
 
 def test_a_second_data_item_fails_even_a_copy_of_the_first():
@@ -323,30 +323,43 @@ def test_entities_the_write_refuses_fail(entities):
     assert not _check(16, lambda o: o["rules"][0]["data_items"][0].__setitem__("entities", entities)).ok
 
 
-def test_the_checker_refuses_exactly_the_shapes_the_write_refuses():
+_ITEM = {"entities": [{"category": "person.contact"}]}
+_REFUSED_SHAPES = {
+    "entities-empty": {"data_items": [{"entities": []}]},
+    "entities-extra-key": {"data_items": [{"entities": [{"category": "person.contact", "x": 1}]}]},
+    "entities-not-a-list": {"data_items": [{"entities": {"category": "person.contact"}}]},
+    "two-items": {"data_items": [{"regulatory_tags": ["PII"]}, {"regulatory_tags": ["PHI"]}]},
+    "two-destinations": {"data_destinations": [{"data_destination_types": ["github"]}] * 2},
+    "items-not-a-list": {"data_items": {"regulatory_tags": ["PII"]}},
+    "items-null": {"data_items": None},
+    "destinations-null": {"data_destinations": None},
+    "item-not-an-object": {"data_items": ["PII"]},
+    "destination-not-an-object": {"data_destinations": ["github"]},
+    "extra-rule-key": {"scope": [{"action_type": "send"}]},
+    "extra-item-key": {"data_items": [{**_ITEM, "data_classification": "x"}]},
+    "extra-destination-key": {"data_destinations": [{"data_destination_types": ["github"], "data_destination_x": 1}]},
+    "lineage-other-than-transformations": {"data_lineage": {"transformations": ["RAW"], "steps": ["x"]}},
+}
+
+
+@pytest.mark.parametrize("name", sorted(_REFUSED_SHAPES))
+def test_the_checker_refuses_exactly_the_shapes_the_write_refuses(name):
+    """Review rounds 1 and 2 of fix/dg-419-review: the checker restated the write's shape by
+    hand and drifted from it; it reuses the write's own check now (written.rule_shape_errors)."""
     from sentry.data_rules import written
 
     base = SCENARIOS[16]["expected_rules"][0]
-    shapes = {
-        "entities-empty": {"data_items": [{"entities": []}]},
-        "entities-extra-key": {"data_items": [{"entities": [{"category": "person.contact", "x": 1}]}]},
-        "two-items": {"data_items": [{"regulatory_tags": ["PII"]}, {"regulatory_tags": ["PHI"]}]},
-        "two-destinations": {"data_destinations": [{"data_destination_types": ["github"]}] * 2},
-        "items-not-a-list": {"data_items": {"regulatory_tags": ["PII"]}},
-    }
-    for name, fields in shapes.items():
-        bad = {**copy.deepcopy(base), **fields}
-        body = {
-            "policy": {"name": "p", "version": "v"},
-            "scope": {"kind": "organisation"},
-            "writer": "w",
-            "rules": [bad],
-            "unclear": [],
-        }
-        with pytest.raises(written.WriteRefused):
-            written.check_write(body, scope_kind="organisation")
-        assert policy_text.shape_problems(bad), name
-    assert policy_text.shape_problems(base) == []
+    bad = {**copy.deepcopy(base), **_REFUSED_SHAPES[name]}
+    body = {"policy": {"name": "p", "version": "v"}, "scope": {"kind": "organisation"}, "writer": "w", "rules": [bad]}
+    with pytest.raises(written.WriteRefused):
+        written.compose_policy(written.check_write(body, scope_kind="organisation"), [])
+    assert policy_text.shape_problems(bad)
+    assert not _check(16, lambda o: o["rules"].__setitem__(0, copy.deepcopy(bad))).ok
+
+
+def test_the_checker_takes_the_shape_the_write_takes():
+    assert policy_text.shape_problems(SCENARIOS[16]["expected_rules"][0]) == []
+    assert _check(16).ok
 
 
 def test_an_output_or_rules_of_the_wrong_type_fail_closed():

@@ -585,7 +585,7 @@ policy.sentences(["agent/support-bot/R1", "0000"])
   (`MAX_SOURCE_TEXT`: a verdict quotes the sentences of the rules that fired, and the gate
   reads at most 64 KiB of it, so each quotation is bounded and dg budgets the whole; the
   cap holds new writes only: a stored row re-checked on read, `check_stored`, keeps a
-  longer rule it was accepted with, enforced, never skipped), and
+  longer rule it was accepted with, enforced, never skipped.), and
   a scope that is `organisation` (no agent name)
   or `agent` (with one; `check_scope`, what the Postgres table's CHECKs hold a row to, so
   both stores refuse the same writes). A rule's `rule_decision.risk_level` is one of the
@@ -637,11 +637,14 @@ rules write, `{"scope", "rules", "unclear", ...}`. Its `scope` must be the scena
 `tests/policy_split/scenario_match.py` shares): an agent's scenario submitted as the
 organisation's, or for another agent, fails. **Contract change:** an output with no
 `scope` now fails too; before, the checker took the scope from the fixture, so a caller of
-`check_output` or `check_all` must now include it. Every rule is held to exactly the shape
-the write takes (`shape_problems`): an object, whose `data_items` and `data_destinations`
-are each absent or a list of at most one object, and whose every data item's `entities` is
-absent or exactly one entry naming only a `category` (`[]`, or an entry with any other key,
-fails). Every entry is read, so a second data item fails as the write refuses it. It also
+`check_output` or `check_all` must now include it. Every rule is held to the write's own
+check of a rule's shape (`shape_problems` is `written.rule_shape_errors`, which
+`check_write` runs too, so the two cannot drift): only the fields a rule from text may use,
+at most one data item and one destination, each an object with only the fields the write
+takes, an item's `entities` absent or exactly one entry naming only a `category`, a
+`data_lineage` naming `transformations` only, and no empty list in a condition. Every entry
+is read, so a second data item fails as the write refuses it. Its id, sentence, scope and
+decision are compared with the scenario instead. It also
 holds the caller's rule for the first version:
 
 ```python

@@ -5,7 +5,8 @@ The scenarios are ``tests/fixtures/policy_text/scenarios.json``;
 how a split's output is compared with them is dg's docs/policy-text-rules.md,
 section 5. This module is that comparison, and the caller's rule for dg's
 decision (section 4), so the split's own tests can run the same checks dg's
-do. Standard library only: it can be vendored as one file.
+do. A rule's shape is the write's own check (:func:`sentry.data_rules.written.rule_shape_errors`),
+reused, not restated.
 
 Interface::
 
@@ -39,6 +40,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from sentry.data_rules import written
 from sentry.severity import PERMISSIVE_ENFORCEMENT
 
 __all__ = [
@@ -95,49 +97,16 @@ def _first(value: Any) -> dict[str, Any]:
     return value[0] if isinstance(value, list) and value and isinstance(value[0], dict) else {}
 
 
-def _at_most_one_object(rule: dict[str, Any], field: str, where: str) -> list[str]:
-    """Why *rule*'s ``data_items`` or ``data_destinations`` is not what the write takes
-    (``written.check_write``): absent, or a list of at most one entry, each an object."""
-    if field not in rule:
-        return []
-    value = rule[field]
-    if not isinstance(value, list):
-        return [f"{where}.{field} is not a list"]
-    problems = [
-        f"{where}.{field}[{i}] is not an object" for i, entry in enumerate(value) if not isinstance(entry, dict)
-    ]
-    if len(value) > 1:
-        problems.append(f"{where}.{field} has {len(value)} entries; a rule written from text has at most one")
-    return problems
-
-
-def _one_category(entities: Any, where: str) -> list[str]:
-    """Why a data item's ``entities`` is not what the write takes: absent (or null), or
-    exactly one entry naming its category and nothing else."""
-    if entities is None:
-        return []
-    if isinstance(entities, list) and len(entities) == 1 and isinstance(entities[0], dict):
-        if set(entities[0]) == {"category"}:
-            return []
-    return [f"{where} is one entry naming only a category, not {json.dumps(entities, default=repr)[:200]}"]
-
-
 def shape_problems(rule: Any, where: str = "rule") -> list[str]:
-    """Why *rule* is not shaped as the write takes a rule from text (``written.check_write``),
-    every entry read: an object, whose ``data_items`` and ``data_destinations`` are each
-    absent or a list of at most one object, and whose every data item's ``entities`` is
-    absent or exactly one entry naming only a ``category`` (``[]`` fails, as the write
-    refuses it). The comparison (:func:`normal_form`) reads the first entry; an entry past
+    """Why *rule* is not shaped as the write takes a rule from text: the write's own check of
+    a rule's shape (:func:`sentry.data_rules.written.rule_shape_errors`: the fields a rule
+    from text may use, at most one data item and one destination, each an object with only
+    the fields the write takes, an item's ``entities`` absent or one entry naming only a
+    category, a ``data_lineage`` naming transformations only, no empty list in a condition),
+    every entry read. Not its id, sentence, scope or decision: the comparison holds those to
+    the scenario. The comparison (:func:`normal_form`) reads the first entry; an entry past
     it, or one the write refuses, would otherwise go unchecked."""
-    if not isinstance(rule, dict):
-        return [f"{where} is not an object"]
-    problems = _at_most_one_object(rule, "data_items", where)
-    problems += _at_most_one_object(rule, "data_destinations", where)
-    items = rule.get("data_items")
-    for i, item in enumerate(items if isinstance(items, list) else []):
-        if isinstance(item, dict):
-            problems += _one_category(item.get("entities"), f"{where}.data_items[{i}].entities")
-    return problems
+    return written.rule_shape_errors(rule, where)
 
 
 def normal_form(rule: dict[str, Any], scope: dict[str, Any] | None = None) -> dict[str, Any]:

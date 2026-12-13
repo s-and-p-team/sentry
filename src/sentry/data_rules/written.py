@@ -61,6 +61,7 @@ __all__ = [
     "unstorable",
     "check_scope",
     "check_write",
+    "rule_shape_errors",
     "has_a_condition",
     "names_the_data",
     "read_stored",
@@ -242,32 +243,30 @@ def has_a_condition(rule: Any) -> bool:
     )
 
 
-def _check_rule(rule: Any, i: int, write_scope: tuple[str, str], *, stored: bool = False) -> list[str]:
-    where = f"rules[{i}]"
+def rule_shape_errors(rule: Any, where: str = "rule") -> list[str]:
+    """Why *rule* is not shaped as a rule written from text, each reason below *where*:
+    the fields it may use, at most one ``data_items`` entry (an object, with only
+    :data:`ITEM_FIELDS`, and ``entities`` absent or one entry naming only a category), at
+    most one ``data_destinations`` entry (an object, with only :data:`DEST_FIELDS`), a
+    ``data_lineage`` naming ``transformations`` only, and no empty list in a condition.
+
+    The part of :func:`check_write`'s check of each rule that is about its shape, not its
+    id, sentence, scope or decision: the one statement of it, which the policy-text checker
+    (:func:`sentry.data_rules.policy_text.shape_problems`) reuses, so the two cannot drift."""
     if not isinstance(rule, dict):
         return [f"{where}: a rule is an object"]
     errors = []
     extra = set(rule) - RULE_FIELDS
     if extra:
         errors.append(f"{where}: a rule written from text does not use {', '.join(sorted(extra))}")
-    if not isinstance(rule.get("rule_id"), str) or not _RULE_ID.fullmatch(rule["rule_id"]):
-        errors.append(f"{where}: rule_id is 1 to {MAX_RULE_ID} letters, digits, '.', '_' or '-'")
-    if not _nonempty_str(rule.get("source_text")):
-        errors.append(f"{where}: source_text, the sentence verbatim, is required")
-    elif not stored and len(rule["source_text"]) > MAX_SOURCE_TEXT:
-        errors.append(
-            f"{where}: source_text is {len(rule['source_text'])} characters; a sentence is at most "
-            f"{MAX_SOURCE_TEXT} (a verdict quotes it)"
-        )
-    if not has_a_condition(rule):
-        errors.append(f"{where}: {NAMES_A_CONDITION}")
     items = rule.get("data_items", [])
     if not isinstance(items, list) or len(items) > 1:
         errors.append(f"{where}: data_items has at most one entry")
     else:
         for item in items:
             if not isinstance(item, dict):
-                continue  # the rule schema refuses it, when the write is compiled
+                errors.append(f"{where}.data_items[0]: an entry is an object")
+                continue
             extra = set(item) - ITEM_FIELDS
             if extra:
                 errors.append(f"{where}.data_items[0]: does not use {', '.join(sorted(extra))}")
@@ -284,22 +283,44 @@ def _check_rule(rule: Any, i: int, write_scope: tuple[str, str], *, stored: bool
         errors.append(f"{where}: data_destinations has at most one entry")
     else:
         for dest in dests:
-            if isinstance(dest, dict) and set(dest) - DEST_FIELDS:
+            if not isinstance(dest, dict):
+                errors.append(f"{where}.data_destinations[0]: an entry is an object")
+            elif set(dest) - DEST_FIELDS:
                 errors.append(
                     f"{where}.data_destinations[0]: does not use {', '.join(sorted(set(dest) - DEST_FIELDS))}"
                 )
     lineage = rule.get("data_lineage")
     if lineage is not None and (not isinstance(lineage, dict) or set(lineage) != {"transformations"}):
         errors.append(f"{where}.data_lineage: names transformations only")
+    errors.extend(
+        f"{path}: an empty list, which a rule written from text never matches"
+        for path in empty_condition_lists(rule, where)
+    )
+    return errors
+
+
+def _check_rule(rule: Any, i: int, write_scope: tuple[str, str], *, stored: bool = False) -> list[str]:
+    where = f"rules[{i}]"
+    if not isinstance(rule, dict):
+        return [f"{where}: a rule is an object"]
+    errors = []
+    if not isinstance(rule.get("rule_id"), str) or not _RULE_ID.fullmatch(rule["rule_id"]):
+        errors.append(f"{where}: rule_id is 1 to {MAX_RULE_ID} letters, digits, '.', '_' or '-'")
+    if not _nonempty_str(rule.get("source_text")):
+        errors.append(f"{where}: source_text, the sentence verbatim, is required")
+    elif not stored and len(rule["source_text"]) > MAX_SOURCE_TEXT:
+        errors.append(
+            f"{where}: source_text is {len(rule['source_text'])} characters; a sentence is at most "
+            f"{MAX_SOURCE_TEXT} (a verdict quotes it)"
+        )
+    if not has_a_condition(rule):
+        errors.append(f"{where}: {NAMES_A_CONDITION}")
+    errors.extend(rule_shape_errors(rule, where))
     agents = rule.get("processing_agents")
     if agents is not None:
         kind, name = write_scope
         if kind != AGENT or agents != [{"agent_name": name}]:
             errors.append(f"{where}: processing_agents is set by an agent's scope, and names that agent only")
-    errors.extend(
-        f"{path}: an empty list, which a rule written from text never matches"
-        for path in empty_condition_lists(rule, where)
-    )
     decision = rule.get("rule_decision")
     if not isinstance(decision, dict) or decision.get("enforcement_type") not in ENFORCEMENT_TYPES:
         errors.append(f"{where}: rule_decision.enforcement_type is one of {', '.join(ENFORCEMENT_TYPES)}")
