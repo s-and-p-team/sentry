@@ -599,7 +599,11 @@ policy.sentences(["agent/support-bot/R1", "0000"])
   `most_restrictive` (`WRITTEN_COMBINING_MODE`) whatever the catalogue's
   `rule_combining_mode`: under a `first_fires` catalogue an earlier organisation mask would
   otherwise win over a later agent block. The catalogue alone keeps its own mode.
-- `compile_composed` compiles with the schema check; a failure is a `WriteRefused`.
+- `compile_composed` compiles with the schema check; a failure is a `WriteRefused`. A
+  policy that fails the schema is refused with every error, one per invalid field of every
+  rule, each by its path (`rules/1/event_type: 'x' is not one of ...`;
+  `sentry.data_rules.rego.schema_errors`), so a writer sees every invalid rule in one
+  refusal, not only the first.
 - `ComposedPolicy.sentences(triggered_rule_ids)` maps fired rules to their sentences, in
   order, each once, from memory. Shipped rules have none. `decide()` reads them from OPA
   instead (below): a write renumbers the rule ids, so the copy one replica holds is stale

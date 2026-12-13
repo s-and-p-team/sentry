@@ -35,7 +35,7 @@ import jsonschema
 
 from sentry.data_rules import catalog
 from sentry.data_rules.opa import _MAX_IDENTIFIER
-from sentry.data_rules.rego import compile_policy, empty_condition_lists, validate_rule
+from sentry.data_rules.rego import compile_policy, empty_condition_lists, schema_errors, validate_rule
 from sentry.severity import RISK_LEVEL_ORDER
 from sentry.util.text import SURROGATE_OR_NUL, is_text
 
@@ -721,14 +721,23 @@ def compose(org: Write | None, agents: list[Write], *, source: catalog.Source = 
 
 
 def compile_composed(policy: dict[str, Any]) -> str:
-    """Compile with dg's compiler; a failure is the write's refusal."""
+    """Compile with dg's compiler, after the schema check; a failure is the write's
+    refusal. A policy that fails the schema is refused with every error, each by its path
+    (``rules/<i>/<field>: <message>``; :func:`~sentry.data_rules.rego.schema_errors`), not
+    only the first: every invalid rule of a write is named in one refusal."""
+    errors = schema_errors(policy)
+    if errors:
+        raise WriteRefused([_schema_reason(error) for error in errors])
     try:
-        return compile_policy(policy, validate=True)
-    except jsonschema.ValidationError as exc:
-        path = "/".join(str(p) for p in exc.absolute_path)
-        raise WriteRefused([f"{path or 'policy'}: {exc.message}"]) from exc
+        return compile_policy(policy, validate=False)
     except (NotImplementedError, ValueError) as exc:
         raise WriteRefused([str(exc)]) from exc
+
+
+def _schema_reason(error: jsonschema.ValidationError) -> str:
+    """A schema error as a write's reason: its path in the policy, and its message."""
+    path = "/".join(str(p) for p in error.absolute_path)
+    return f"{path or 'policy'}: {error.message}"
 
 
 def stored_write(org: Write | None, agents: Iterable[Write], scope_kind: str, agent_name: str = "") -> Write | None:

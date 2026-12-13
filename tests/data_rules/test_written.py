@@ -747,3 +747,35 @@ def test_written_rules_compose_most_restrictive_whatever_the_catalogues_mode(tmp
     # Nothing written: the catalogue alone keeps its own mode.
     assert written.compose(None, [], source=source)["rule_combining_mode"] == "first_fires"
     assert written.WRITTEN_COMBINING_MODE == "most_restrictive"
+
+
+def test_a_write_is_refused_with_every_rules_schema_error():
+    """Review of dg PR #419 (P3): two independently invalid enum values were refused with the
+    first schema error only, so the writer found the second on a retry."""
+    body = _write(
+        _rule("R1", event_type="not-an-event"),
+        _rule("R2", data_destinations=[{"data_destination_categories": ["nowhere"]}]),
+    )
+    with pytest.raises(written.WriteRefused) as refused:
+        _check_and_compile(body, scope_kind="organisation")
+    errors = refused.value.errors
+    assert len(errors) == 2, errors
+    assert errors[0].startswith("rules/0/event_type: 'not-an-event' is not one of")
+    assert errors[1].startswith("rules/1/data_destinations/0/data_destination_categories/0: 'nowhere' is not one of")
+
+
+def test_two_schema_errors_in_one_rule_are_both_reported():
+    body = _write(
+        _rule("R1", event_type="not-an-event", data_destinations=[{"data_destination_categories": ["nowhere"]}])
+    )
+    with pytest.raises(written.WriteRefused) as refused:
+        _check_and_compile(body, scope_kind="organisation")
+    paths = sorted(e.split(":", 1)[0] for e in refused.value.errors)
+    assert paths == ["rules/0/data_destinations/0/data_destination_categories/0", "rules/0/event_type"]
+
+
+def test_a_policy_that_passes_the_schema_has_no_schema_errors():
+    from sentry.data_rules.rego import schema_errors
+
+    assert schema_errors(catalog.load_rules_source()) == []
+    assert schema_errors({}) and all(e.message for e in schema_errors({}))
