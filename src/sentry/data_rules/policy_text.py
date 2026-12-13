@@ -95,32 +95,48 @@ def _first(value: Any) -> dict[str, Any]:
     return value[0] if isinstance(value, list) and value and isinstance(value[0], dict) else {}
 
 
-def _one_object(value: Any, where: str) -> list[str]:
-    """Why *value* (a rule's ``data_items``, ``data_destinations`` or an item's
-    ``entities``) is not what a write takes: absent, or a list of at most one object."""
-    if value is None:
+def _at_most_one_object(rule: dict[str, Any], field: str, where: str) -> list[str]:
+    """Why *rule*'s ``data_items`` or ``data_destinations`` is not what the write takes
+    (``written.check_write``): absent, or a list of at most one entry, each an object."""
+    if field not in rule:
         return []
+    value = rule[field]
     if not isinstance(value, list):
-        return [f"{where} is not a list"]
-    problems = [f"{where}[{i}] is not an object" for i, entry in enumerate(value) if not isinstance(entry, dict)]
+        return [f"{where}.{field} is not a list"]
+    problems = [
+        f"{where}.{field}[{i}] is not an object" for i, entry in enumerate(value) if not isinstance(entry, dict)
+    ]
     if len(value) > 1:
-        problems.append(f"{where} has {len(value)} entries; a rule written from text has at most one")
+        problems.append(f"{where}.{field} has {len(value)} entries; a rule written from text has at most one")
     return problems
 
 
+def _one_category(entities: Any, where: str) -> list[str]:
+    """Why a data item's ``entities`` is not what the write takes: absent (or null), or
+    exactly one entry naming its category and nothing else."""
+    if entities is None:
+        return []
+    if isinstance(entities, list) and len(entities) == 1 and isinstance(entities[0], dict):
+        if set(entities[0]) == {"category"}:
+            return []
+    return [f"{where} is one entry naming only a category, not {json.dumps(entities, default=repr)[:200]}"]
+
+
 def shape_problems(rule: Any, where: str = "rule") -> list[str]:
-    """Why *rule* is not shaped as a write takes a rule from text, every entry read: an
-    object, with at most one data item, one destination, and in every data item at most
-    one entity category, each an object. The comparison (:func:`normal_form`) reads the
-    one entry; an entry past it would otherwise go unchecked, though the write refuses it."""
+    """Why *rule* is not shaped as the write takes a rule from text (``written.check_write``),
+    every entry read: an object, whose ``data_items`` and ``data_destinations`` are each
+    absent or a list of at most one object, and whose every data item's ``entities`` is
+    absent or exactly one entry naming only a ``category`` (``[]`` fails, as the write
+    refuses it). The comparison (:func:`normal_form`) reads the first entry; an entry past
+    it, or one the write refuses, would otherwise go unchecked."""
     if not isinstance(rule, dict):
         return [f"{where} is not an object"]
-    problems = _one_object(rule.get("data_items"), f"{where}.data_items")
-    problems += _one_object(rule.get("data_destinations"), f"{where}.data_destinations")
+    problems = _at_most_one_object(rule, "data_items", where)
+    problems += _at_most_one_object(rule, "data_destinations", where)
     items = rule.get("data_items")
     for i, item in enumerate(items if isinstance(items, list) else []):
         if isinstance(item, dict):
-            problems += _one_object(item.get("entities"), f"{where}.data_items[{i}].entities")
+            problems += _one_category(item.get("entities"), f"{where}.data_items[{i}].entities")
     return problems
 
 
@@ -202,19 +218,17 @@ def _rule_holds(expected: dict[str, Any], record: dict[str, Any]) -> list[str]:
     return why
 
 
-def check_rules(
-    scenario: dict[str, Any], rules: list[dict[str, Any]], scope: dict[str, Any] | None = None
-) -> list[str]:
+def check_rules(scenario: dict[str, Any], rules: list[dict[str, Any]]) -> list[str]:
     """The split's rules against ``match.rules``: each held to the write's shape
     (:func:`shape_problems`), then merged, then paired one to one with the expected rules.
-    *scope* is the scope the rules were submitted for (the scenario's when not given): an
-    agent's scope supplies the rules' ``processing_agents``."""
+    The scenario's scope supplies an agent's rules their ``processing_agents``: an output
+    submitted for another scope fails :func:`check_scope`."""
     if not isinstance(rules, list):
         return ["rules is not a list"]
     shape = [p for i, r in enumerate(rules) for p in shape_problems(r, f"rules[{i}]")]
     if shape:
         return shape
-    records = merge([normal_form(r, scenario.get("scope") if scope is None else scope) for r in rules])
+    records = merge([normal_form(r, scenario.get("scope")) for r in rules])
     expected = scenario["match"]["rules"]
     if len(records) != len(expected):
         return [f"{len(records)} rule(s) after merging, {len(expected)} expected"]
@@ -275,15 +289,14 @@ def check_scope(scenario: dict[str, Any], output: dict[str, Any]) -> list[str]:
 
 
 def check_output(scenario: dict[str, Any], output: dict[str, Any]) -> MatchResult:
-    """*output* against *scenario*: its scope (:func:`check_scope`), its rules
-    (:func:`check_rules`, for the scope it was submitted for), its unclear sentences and
-    where it sent the others."""
+    """*output* against *scenario*: its scope (:func:`check_scope`; an output with no
+    ``scope`` fails), its rules (:func:`check_rules`), its unclear sentences and where it
+    sent the others."""
     if not isinstance(output, dict):
         return MatchResult(False, ["an output is an object"])
-    submitted = output.get("scope")
     problems = [
         *check_scope(scenario, output),
-        *check_rules(scenario, output.get("rules") or [], submitted if isinstance(submitted, dict) else {}),
+        *check_rules(scenario, output.get("rules") or []),
         *check_unclear(scenario, output.get("unclear") or []),
         *check_elsewhere(scenario, output),
     ]

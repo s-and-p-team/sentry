@@ -311,3 +311,45 @@ def test_the_caller_lets_a_permissive_outcome_through(outcome):
 def test_no_outcome_or_an_unknown_one_is_undecided_never_allowed(outcome):
     said = policy_text.caller_verdict(outcome, ["s"])
     assert said["verdict"] == "undecided" and said["reason"]
+
+
+@pytest.mark.parametrize(
+    "entities",
+    [[], [{"category": "person.contact", "entity_type": "EMAIL"}], [{"entity_type": "EMAIL"}], "person.contact"],
+    ids=["empty", "category-and-more", "no-category", "not-a-list"],
+)
+def test_entities_the_write_refuses_fail(entities):
+    """The write takes an item's entities only as one entry naming only a category."""
+    assert not _check(16, lambda o: o["rules"][0]["data_items"][0].__setitem__("entities", entities)).ok
+
+
+def test_the_checker_refuses_exactly_the_shapes_the_write_refuses():
+    from sentry.data_rules import written
+
+    base = SCENARIOS[16]["expected_rules"][0]
+    shapes = {
+        "entities-empty": {"data_items": [{"entities": []}]},
+        "entities-extra-key": {"data_items": [{"entities": [{"category": "person.contact", "x": 1}]}]},
+        "two-items": {"data_items": [{"regulatory_tags": ["PII"]}, {"regulatory_tags": ["PHI"]}]},
+        "two-destinations": {"data_destinations": [{"data_destination_types": ["github"]}] * 2},
+        "items-not-a-list": {"data_items": {"regulatory_tags": ["PII"]}},
+    }
+    for name, fields in shapes.items():
+        bad = {**copy.deepcopy(base), **fields}
+        body = {
+            "policy": {"name": "p", "version": "v"},
+            "scope": {"kind": "organisation"},
+            "writer": "w",
+            "rules": [bad],
+            "unclear": [],
+        }
+        with pytest.raises(written.WriteRefused):
+            written.check_write(body, scope_kind="organisation")
+        assert policy_text.shape_problems(bad), name
+    assert policy_text.shape_problems(base) == []
+
+
+def test_an_output_or_rules_of_the_wrong_type_fail_closed():
+    assert policy_text.check_output(SCENARIOS[1], ["not", "an", "object"]).problems == ["an output is an object"]
+    result = _check(1, lambda o: o.__setitem__("rules", {"R1": o["rules"][0]}))
+    assert not result.ok and "rules is not a list" in result.problems
