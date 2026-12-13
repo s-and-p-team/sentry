@@ -46,6 +46,7 @@ __all__ = [
     "AGENT",
     "ENFORCEMENT_TYPES",
     "DEFAULT_RISK_LEVEL",
+    "WRITTEN_COMBINING_MODE",
     "MAX_AGENT_NAME",
     "MAX_RULE_ID",
     "RULE_FIELDS",
@@ -84,6 +85,11 @@ ENFORCEMENT_TYPES = ("block", "mask", "redact", "require_approval", "escalate")
 # template's (sentry.policy_split.dg_rules.RISK_LEVEL). A level it states is one of the
 # schema's riskLevelValues (RISK_LEVEL_ORDER: every one but "").
 DEFAULT_RISK_LEVEL = "high"
+
+#: How a policy with written rules (the organisation's or an agent's) combines the rules
+#: that fire: the most restrictive outcome wins, whatever the catalogue's own
+#: ``rule_combining_mode`` (:func:`compose`).
+WRITTEN_COMBINING_MODE = "most_restrictive"
 
 # A rule's key, ``org/<rule_id>`` or ``agent/<agent>/<rule_id>``, comes back from OPA as a
 # triggered rule, which the OPA client takes only up to _MAX_IDENTIFIER (256) characters
@@ -693,7 +699,11 @@ def compose(org: Write | None, agents: list[Write], *, source: catalog.Source = 
 
     The envelope, and the organisation's rules while none is written, come from the
     catalogue at *source* (:func:`catalog.load_rules_source`; the shipped one by
-    default)."""
+    default). Its ``rule_combining_mode`` is the catalogue's only while nothing is written:
+    once the organisation or any agent has written, it is :data:`WRITTEN_COMBINING_MODE`
+    (``most_restrictive``), whatever the catalogue says. Under ``first_fires`` an earlier
+    rule's mask would win over a later agent's block; the written-policy contract has the
+    most restrictive outcome win."""
     catalogue = catalog.load_rules_source(source)
     # The envelope is copied; the catalogue's rules only when they are the organisation's,
     # never when a written organisation replaces them.
@@ -703,6 +713,8 @@ def compose(org: Write | None, agents: list[Write], *, source: catalog.Source = 
     for agent in sorted(agents, key=lambda w: w.agent_name):
         rules.extend(agent.keyed_rules())  # one list, grown: never rebuilt per agent
     policy["rules"] = rules
+    if org is not None or agents:
+        policy["rule_combining_mode"] = WRITTEN_COMBINING_MODE
     org_version = f"{org.policy['name']}@{org.policy['version']}" if org is not None else policy["version"]
     policy["version"] = composed_version(org_version, agents)
     return policy
