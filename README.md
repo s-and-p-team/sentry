@@ -620,8 +620,13 @@ policy.sentences(["agent/support-bot/R1", "0000"])
 
 `sentry.data_rules.policy_text` compares a split's output with the reviewed scenarios
 (`check_output(scenario, output)`, `check_all`, `python -m sentry.data_rules.policy_text
-<fixture> <outputs>`), as dg's contract section 5 describes. It also holds the caller's rule
-for the first version:
+<fixture> <outputs>`), as dg's contract section 5 describes. An output is shaped as dg's
+rules write: its `scope` must be the scenario's (`check_scope`: an agent's scenario
+submitted as the organisation's, or with no scope, fails), and every rule is held to the
+shape the write takes (`shape_problems`: an object, with at most one data item, one
+destination and one entity category per item, each an object; every entry is read, so a
+second data item fails as the write refuses it). It also holds the caller's rule for the
+first version:
 
 ```python
 from sentry.data_rules.policy_text import caller_verdict

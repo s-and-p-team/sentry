@@ -19,7 +19,11 @@ SCENARIOS = {s["id"]: s for s in policy_text.load_fixture(FIXTURE)["scenarios"]}
 
 
 def _expected_output(s):
-    out = {"rules": copy.deepcopy(s["expected_rules"]), "unclear": copy.deepcopy(s["expected_unclear"])}
+    out = {
+        "scope": copy.deepcopy(s["scope"]),
+        "rules": copy.deepcopy(s["expected_rules"]),
+        "unclear": copy.deepcopy(s["expected_unclear"]),
+    }
     if s.get("expected_elsewhere"):
         out["elsewhere"] = copy.deepcopy(s["expected_elsewhere"])
     return out
@@ -199,6 +203,54 @@ def test_a_wrong_outcome_fails():
 
 def test_a_source_text_not_verbatim_fails():
     assert not _check(30, lambda o: o["rules"][0].update(source_text="no email addresses on github")).ok
+
+
+def test_an_agent_scenario_submitted_for_the_organisation_fails():
+    """Review of dg PR #419 (P2g): the checker took the scope from the fixture, so scenario 39,
+    qa-signoff's agent policy, passed when submitted as the organisation's."""
+    result = _check(39, lambda o: o.__setitem__("scope", {"kind": "organisation"}))
+    assert not result.ok and result.problems[0].startswith("scope is "), result.problems
+
+
+def test_an_agent_scenario_submitted_for_another_agent_fails():
+    def other(out):
+        out["scope"] = {"kind": "agent", "processing_agents": ["issue-workbench"]}
+        out["rules"][0].pop("processing_agents")
+
+    assert not _check(39, other).ok
+
+
+def test_an_organisation_scenario_submitted_for_an_agent_fails():
+    assert not _check(1, lambda o: o.__setitem__("scope", {"kind": "agent", "processing_agents": ["qa-signoff"]})).ok
+
+
+def test_an_output_with_no_scope_fails():
+    result = _check(1, lambda o: o.pop("scope"))
+    assert not result.ok and "scope is null" in result.problems[0]
+
+
+def test_a_second_invalid_data_item_fails():
+    """Review of dg PR #419 (P2g): only the first data item was read, so a second one (which
+    the write refuses) passed the checker."""
+    result = _check(4, lambda o: o["rules"][0]["data_items"].append({"regulatory_tags": ["PHI"]}))
+    assert not result.ok and "data_items has 2 entries" in "; ".join(result.problems)
+
+
+def test_a_second_data_item_fails_even_a_copy_of_the_first():
+    assert not _check(4, lambda o: o["rules"][0]["data_items"].append(copy.deepcopy(o["rules"][0]["data_items"][0]))).ok
+
+
+def test_a_data_item_that_is_not_an_object_fails():
+    assert not _check(4, lambda o: o["rules"][0]["data_items"].insert(0, "PII")).ok
+
+
+def test_a_second_destination_or_entity_fails():
+    assert not _check(5, lambda o: o["rules"][0]["data_destinations"].append({"data_destination_types": ["x"]})).ok
+    assert not _check(16, lambda o: o["rules"][0]["data_items"][0]["entities"].append({"category": "x"})).ok
+
+
+def test_a_rule_that_is_not_an_object_fails():
+    assert not _check(4, lambda o: o["rules"].append("R2")).ok
 
 
 # --- the whole fixture, and the command line ---------------------------------------------
