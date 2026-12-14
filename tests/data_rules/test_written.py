@@ -906,7 +906,7 @@ def test_an_operator_catalogue_naming_a_written_rules_prefix_loads_and_composes(
     assert [r["rule_id"] for r in catalog.list_rules(source=path)] == ["org/legacy", "agent/bot/R9"]
     from sentry.data_rules.compile import compile_bundle
 
-    assert '_rule_origins := {}' in compile_bundle(path)
+    assert "_rule_origins := {}" in compile_bundle(path)
     agent = written.check_write(_write(_rule(), scope=_agent_scope("bot")), scope_kind="agent", agent_name="bot")
     composed = written.compose_policy(None, [agent], source=path)
     assert '_rule_origins := {"agent/bot/R1": "written"}' in composed.rego

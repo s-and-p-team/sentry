@@ -126,3 +126,16 @@ def test_every_scenarios_expected_rules_pass_the_splits_own_check_against_dgs_sc
         _, agents, roles = scenarios.facts(s, data["environment"])
         for expected in s["expected_rules"]:
             assert errors_of(expected, vocabulary, scope=s["scope"], agents=agents, roles=roles) == [], s["id"]
+
+
+def test_every_fixture_agent_is_described_and_named_as_dg_stores_it():
+    """dg#420 review 3, 11: one fixture with dg; each agent named <namespace>:<name>, and
+    described, so the live split is given each agent's description, never its name alone."""
+    from sentry.data_rules import written
+
+    fixture = scenarios.fixture()
+    named = set(fixture["environment"]["agents"])
+    for scenario in fixture["scenarios"]:
+        named |= set(scenario["scope"].get("processing_agents") or [])
+    assert named == set(scenarios.AGENT_DESCRIPTIONS)
+    assert all(":" in name and written.agent_name_ok(name) for name in named)
