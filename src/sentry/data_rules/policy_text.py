@@ -59,6 +59,7 @@ __all__ = [
     "caller_verdict",
     "SOFT_OUTCOMES",
     "REFUSED_OUTCOMES",
+    "main",
 ]
 
 # What the caller refuses in the first version besides a block, and how it
@@ -317,17 +318,38 @@ def caller_verdict(enforcement_type: str | None, sentences: list[str]) -> dict[s
     return {"verdict": "undecided", "reason": f"the enforcement type {enforcement_type!r} is not known"}
 
 
-def _main(argv: list[str]) -> int:
+def main(argv: list[str]) -> int:
+    """``python -m sentry.data_rules.policy_text <fixture.json> <outputs.json>``: a line per
+    scenario, and the exit status: 0 when every scenario passed, 1 when any failed or the
+    fixture holds none, 2 for a usage error or an input that cannot be read (a missing file,
+    JSON that does not parse, a fixture with no ``scenarios``), so a CI job never reads a
+    run that evaluated nothing as a pass."""
     if len(argv) != 2:
         print("usage: python -m sentry.data_rules.policy_text <fixture.json> <outputs.json>", file=sys.stderr)
         return 2
-    results = check_all(load_fixture(argv[0]), json.loads(Path(argv[1]).read_text(encoding="utf-8")))
+    try:
+        fixture = load_fixture(argv[0])
+        outputs = json.loads(Path(argv[1]).read_text(encoding="utf-8"))
+        if not isinstance(fixture, dict) or not isinstance(fixture.get("scenarios"), list):
+            raise ValueError(f"{argv[0]} holds no list of scenarios")
+        if not isinstance(outputs, dict):
+            raise ValueError(f"{argv[1]} is not an object of outputs by scenario id")
+        results = check_all(fixture, outputs)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        print(f"policy_text: {exc}", file=sys.stderr)
+        return 2
     for sid, result in results.items():
         print(f"{sid:>3} {'pass' if result.ok else 'FAIL'}" + ("" if result.ok else ": " + "; ".join(result.problems)))
     failed = sum(not r.ok for r in results.values())
     print(f"{len(results) - failed} passed, {failed} failed")
+    if not results:
+        print("policy_text: the fixture holds no scenario", file=sys.stderr)
+        return 1
     return 1 if failed else 0
 
 
+_main = main  # the name it had
+
+
 if __name__ == "__main__":
-    raise SystemExit(_main(sys.argv[1:]))
+    raise SystemExit(main(sys.argv[1:]))
