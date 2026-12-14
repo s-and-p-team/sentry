@@ -396,7 +396,29 @@ def test_the_checker_takes_the_shape_the_write_takes():
 def test_an_output_or_rules_of_the_wrong_type_fail_closed():
     assert policy_text.check_output(SCENARIOS[1], ["not", "an", "object"]).problems == ["an output is an object"]
     result = _check(1, lambda o: o.__setitem__("rules", {"R1": o["rules"][0]}))
-    assert not result.ok and "rules is not a list" in result.problems
+    assert not result.ok and "the write refuses it: rules is a list" in result.problems
+
+
+def test_success_requires_a_rule_the_write_takes():
+    """dg#420 review 3, 9: with scenario 1's rule_id removed (or given twice), the meaning still
+    matches, but dg's write refuses the rule: the checker fails it, naming the write's reason."""
+    assert _check(1).ok
+    result = _check(1, lambda o: o["rules"][0].pop("rule_id"))
+    assert not result.ok
+    assert any(p.startswith("the write refuses it: rules[0]: rule_id is 1 to 64") for p in result.problems), result
+
+    def twice(o):
+        o["rules"].append(copy.deepcopy(o["rules"][0]))
+
+    doubled = _check(1, twice)
+    assert not doubled.ok and any("rule_id given twice" in p for p in doubled.problems), doubled
+
+
+def test_success_requires_the_rule_schema():
+    """A rule the meaning comparison would read as expected but the rule schema refuses (an
+    unknown risk level) fails too."""
+    result = _check(1, lambda o: o["rules"][0]["rule_decision"].__setitem__("risk_level", "severe"))
+    assert not result.ok and any("risk_level" in p for p in result.problems), result
 
 
 @pytest.mark.parametrize(

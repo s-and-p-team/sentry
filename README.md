@@ -662,8 +662,12 @@ check of a rule's shape (`shape_problems` is `written.rule_shape_errors`, which
 at most one data item and one destination, each an object with only the fields the write
 takes, an item's `entities` absent or exactly one entry naming only a `category`, a
 `data_lineage` naming `transformations` only, and no empty list in a condition. Every entry
-is read, so a second data item fails as the write refuses it. Its id, sentence, scope and
-decision are compared with the scenario instead. A malformed output (rules, routes or
+is read, so a second data item fails as the write refuses it. Before its meaning is
+compared, the output is held to dg's whole write check (`write_problems`, which runs
+`written.check_write` on the output's rules and unclear sentences as a write of the
+scenario's scope): a rule with no `rule_id`, an id given twice, or a rule the rule schema
+refuses fails the scenario, so success means a rule dg's write takes. Its sentence, scope and
+decision are compared with the scenario. A malformed output (rules, routes or
 unclear entries that are not objects or lists) fails its scenario, never raises. It also
 holds the caller's rule for the first version:
 
