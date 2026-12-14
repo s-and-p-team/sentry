@@ -78,6 +78,11 @@
                     "type": "array",
                     "items": { "$ref": "policy.schema.json#/$defs/processingAgent" }
                 },
+                "verified_processing_agents": {
+                    "description": "The processing agents whose identity the caller verified, when it names an agent it has not verified in processing_agents (to apply that agent's restrictive rules): a rule's unless.processing_agents is read against these when the flow states them, else against processing_agents. An input-only field: no rule of policy.schema.json states it.",
+                    "type": "array",
+                    "items": { "$ref": "policy.schema.json#/$defs/processingAgent" }
+                },
                 "scope": {
                     "type": "array",
                     "items": { "$ref": "policy.schema.json#/$defs/scopeEntry" }

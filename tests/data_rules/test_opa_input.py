@@ -591,6 +591,32 @@ def test_build_opa_input_processing_agents_from_caller_and_callee():
     ]
 
 
+def test_build_opa_input_states_the_exemption_agents_apart_only_when_given():
+    """The agents an exception reads (``verified_processing_agents``) are stated beside the
+    agents in scope only when the caller gives them, and change the fingerprint."""
+    common = dict(
+        legs=[_leg("request")],
+        span_ids=[],
+        classifications={},
+        caller_entity_id="a",
+        callee_entity_id="b",
+        catalogue=CATALOGUE,
+        processing_agent_names=("ns:a", "ns:b"),
+    )
+    plain = _only_flow(opa_input.build_opa_input(**common))
+    assert "verified_processing_agents" not in plain
+    split = _only_flow(opa_input.build_opa_input(**common, exemption_agent_names=("ns:a", "(unknown)")))
+    assert split["processing_agents"] == [{"agent_name": "ns:a"}, {"agent_name": "ns:b"}]
+    assert split["verified_processing_agents"] == [{"agent_name": "ns:a"}, {"agent_name": "(unknown)"}]
+    fp = dict(common)
+    for key in ("span_ids",):
+        fp.pop(key)
+    legs, classifications = fp.pop("legs"), fp.pop("classifications")
+    assert opa_input.fingerprint(legs, classifications, **fp) != opa_input.fingerprint(
+        legs, classifications, **fp, exemption_agent_names=("ns:a", "(unknown)")
+    )
+
+
 def test_build_opa_input_omits_processing_agents_entirely_when_both_entity_ids_are_none():
     """Neither entity id is known — no ``processing_agents`` key at all, not
     an empty list, matching the rest of this module's "absent means absent"

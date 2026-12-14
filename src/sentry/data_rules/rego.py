@@ -72,7 +72,7 @@ from sentry.severity import (
     stated_risk_level,
 )
 
-__all__ = ["FALLBACK_RULE_ID", "compile_policy", "schema_errors", "validate_rule"]
+__all__ = ["EXEMPTION_AGENTS", "FALLBACK_RULE_ID", "compile_policy", "schema_errors", "validate_rule"]
 
 # The rule id the compiled bundle's ``default policy_decision`` reports in
 # ``triggered_rules`` to say "no catalog rule fired". A sentinel, not a rule:
@@ -457,6 +457,11 @@ def _unless_name(index: int) -> str:
 
 _UNLESS_FIELDS: frozenset[str] = frozenset({"accessing_user_roles", "processing_agents"})
 
+#: The flow field an exception's ``processing_agents`` is read against when the flow states
+#: it (else ``processing_agents``): the agents whose identity the caller verified. A rule's
+#: positive ``processing_agents`` (an agent's scope) always reads ``processing_agents``.
+EXEMPTION_AGENTS = "verified_processing_agents"
+
 
 def _has_exception(rule: dict[str, Any]) -> bool:
     """Whether *rule* has an exception: an ``unless`` with a non-empty list of roles or
@@ -484,7 +489,13 @@ def _unless_block(rule_id: str, unless: dict[str, Any], index: int, *, permissiv
       flow names is listed; a flow naming no agent does not meet it, so the rule applies;
     - ``processing_agents``, for a **permissive** rule: **any** processing agent is
       listed, so "allow unless the support agent" does not allow when the support agent
-      is among them; a flow naming no agent meets it, and the permission does not apply."""
+      is among them; a flow naming no agent meets it, and the permission does not apply.
+
+    The agents an exception reads are the flow's :data:`EXEMPTION_AGENTS` when it states
+    them, else its ``processing_agents``: a caller that names an agent it has not verified
+    in ``processing_agents``, to select that agent's restrictive rules, states the verified
+    agents alone in :data:`EXEMPTION_AGENTS`, so the unverified one never meets an
+    exception (dg's held call to a callee named by its Service host)."""
     _check_supported_fields(rule_id, unless, _UNLESS_FIELDS, path="unless")
     name = _unless_name(index)
     blocks = []
@@ -504,15 +515,16 @@ def _unless_block(rule_id: str, unless: dict[str, Any], index: int, *, permissiv
             )
     if unless.get("processing_agents"):
         agents = _lit(unless["processing_agents"])
+        named = f'object.get(flow, "{EXEMPTION_AGENTS}", object.get(flow, "processing_agents", []))'
         if permissive:
-            named = 'object.get(flow, "processing_agents", [])'
             blocks.append(f"{name}(flow) if {{\n    count({named}) == 0\n}}")
             blocks.append(f"{name}(flow) if {{\n    some a in {named}\n    a.agent_name in {agents}\n}}")
         else:
             blocks.append(
                 f"{name}(flow) if {{\n"
-                f"    count(flow.processing_agents) > 0\n"
-                f"    every a in flow.processing_agents {{ a.agent_name in {agents} }}\n"
+                f"    exempting := {named}\n"
+                f"    count(exempting) > 0\n"
+                f"    every a in exempting {{ a.agent_name in {agents} }}\n"
                 f"}}"
             )
     return "\n\n".join(blocks)

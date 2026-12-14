@@ -7,7 +7,7 @@ import copy
 import pytest
 
 from sentry.data_rules import catalog
-from sentry.data_rules.rego import FALLBACK_RULE_ID, compile_policy
+from sentry.data_rules.rego import EXEMPTION_AGENTS, FALLBACK_RULE_ID, compile_policy
 from tests.data_rules._engine_inputs import engine_input
 
 pytestmark = pytest.mark.opa
@@ -651,3 +651,67 @@ def test_the_support_agent_among_the_agents_cancels_an_allow_ahead_of_a_block(op
     decision = opa.decide({"flows": {"request": {"event_type": "external_sharing", "processing_agents": [REVIEW]}}})
     assert decision.triggered_rules == ["ALLOW-SHARING", "BLOCK-SHARING"]
     assert decision.enforcement_type == ("allow" if mode == "first_fires" else "block")
+
+
+# The exception reads the verified agents (EXEMPTION_AGENTS) when the flow states them: an
+# agent named in processing_agents only to select its restrictive rules (dg's held call to a
+# callee named by its Service host, verified as "(unknown)") never meets an exception.
+_UNVERIFIED_SUPPORT = {"processing_agents": [SUPPORT], EXEMPTION_AGENTS: [{"agent_name": "(unknown)"}]}
+
+
+@pytest.mark.parametrize("mode", ["first_fires", "most_restrictive"])
+def test_an_unverified_agent_never_meets_a_restrictive_rules_exception(opa, mode):
+    """ "Block unless the support agent", for a flow whose support agent is a stand-in: the
+    block applies (it would not, read against processing_agents alone)."""
+    _two_rule_policy(
+        opa,
+        mode=mode,
+        first=("BLOCK-SHARING", "block", {"event_type": "external_sharing", "unless": {"processing_agents": _LISTED}}),
+        second=("NEVER", "allow", {"event_type": "never_sent"}),
+    )
+    assert _fired(opa, {"event_type": "external_sharing", "processing_agents": [SUPPORT]}) == [FALLBACK_RULE_ID]
+    assert _fired(opa, {"event_type": "external_sharing", **_UNVERIFIED_SUPPORT}) == ["BLOCK-SHARING"]
+    # The verified agents alone decide the exception: verified as the support agent, it is met.
+    verified = {"processing_agents": [SUPPORT], EXEMPTION_AGENTS: [SUPPORT]}
+    assert _fired(opa, {"event_type": "external_sharing", **verified}) == [FALLBACK_RULE_ID]
+
+
+@pytest.mark.parametrize("mode", ["first_fires", "most_restrictive"])
+def test_an_unverified_agent_still_selects_its_own_restrictive_rules(opa, mode):
+    """A callee-scoped block (its agent policy: the agent in the rule's processing_agents)
+    fires for the stand-in, whatever the verified agents are; and a callee-scoped block with
+    an exception for that same agent is not exempted by the stand-in."""
+    _two_rule_policy(
+        opa,
+        mode=mode,
+        first=("AGENT-BLOCK", "block", {"event_type": "external_sharing", "processing_agents": [SUPPORT]}),
+        second=(
+            "AGENT-BLOCK-UNLESS",
+            "block",
+            {
+                "event_type": "external_sharing",
+                "processing_agents": [SUPPORT],
+                "unless": {"processing_agents": _LISTED},
+            },
+        ),
+    )
+    assert _fired(opa, {"event_type": "external_sharing", **_UNVERIFIED_SUPPORT}) == [
+        "AGENT-BLOCK",
+        "AGENT-BLOCK-UNLESS",
+    ]
+
+
+@pytest.mark.parametrize("mode", ["first_fires", "most_restrictive"])
+def test_an_unverified_agent_never_cancels_nor_meets_a_permissive_rules_exception_by_its_name(opa, mode):
+    """ "Allow unless the support agent": read against the verified agents, so the stand-in's
+    name neither cancels it nor is required; an empty verified list meets it (no agent known:
+    the permission does not apply)."""
+    _two_rule_policy(
+        opa,
+        mode=mode,
+        first=("ALLOW-SHARING", "allow", {"event_type": "external_sharing", "unless": {"processing_agents": _LISTED}}),
+        second=("NEVER", "block", {"event_type": "never_sent"}),
+    )
+    assert _fired(opa, {"event_type": "external_sharing", **_UNVERIFIED_SUPPORT}) == ["ALLOW-SHARING"]
+    none_verified = {"processing_agents": [REVIEW], EXEMPTION_AGENTS: []}
+    assert _fired(opa, {"event_type": "external_sharing", **none_verified}) == [FALLBACK_RULE_ID]
