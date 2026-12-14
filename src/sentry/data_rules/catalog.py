@@ -42,9 +42,6 @@ from sentry.severity import ENFORCEMENT_ORDER, RISK_LEVEL_ORDER, rank_map
 
 __all__ = [
     "CatalogUnavailable",
-    "RESERVED_RULE_ID_PREFIXES",
-    "ReservedRuleId",
-    "check_operator_rule_ids",
     "Source",
     "load_rules_source",
     "bundle_version",
@@ -75,37 +72,6 @@ class CatalogUnavailable(FileNotFoundError):
     remove (on dg's cluster, the window before the ``opa-policy`` ConfigMap exists)."""
 
 
-#: The rule-id prefixes a composed policy keys written rules by (``org/<id>``,
-#: ``agent/<agent>/<id>``: :meth:`sentry.data_rules.written.Write.prefix`). An operator's
-#: catalogue may not use them, so a rule's id alone tells a written rule from an operator's
-#: (dg's verdict answers a written rule's outcome as a block, an operator rule's as it is).
-RESERVED_RULE_ID_PREFIXES: tuple[str, ...] = ("org/", "agent/")
-
-
-class ReservedRuleId(ValueError):
-    """An operator's catalogue names a rule with a prefix written rules are keyed by
-    (:data:`RESERVED_RULE_ID_PREFIXES`)."""
-
-
-def check_operator_rule_ids(envelope: Any, where: str = "the rule catalogue") -> None:
-    """:class:`ReservedRuleId` when a rule of the operator's catalogue *envelope* has an id
-    starting with ``org/`` or ``agent/``; anything else in it is the schema's to check."""
-    rules = envelope.get("rules") if isinstance(envelope, Mapping) else None
-    reserved = [
-        rule["rule_id"]
-        for rule in (rules if isinstance(rules, list) else [])
-        if isinstance(rule, Mapping)
-        and isinstance(rule.get("rule_id"), str)
-        and rule["rule_id"].startswith(RESERVED_RULE_ID_PREFIXES)
-    ]
-    if reserved:
-        names = ", ".join(repr(r[:80]) for r in reserved[:5])
-        raise ReservedRuleId(
-            f"{where} names rule(s) {names}: the prefixes {' and '.join(RESERVED_RULE_ID_PREFIXES)} are reserved "
-            "for rules written from a policy's text; rename them"
-        )
-
-
 # The shipped catalogue, parsed once; and per path, (path, inode, mtime_ns, size)
 # of the file a memo was parsed from, with the parsed envelope.
 _shipped: dict[str, Any] | None = None
@@ -117,10 +83,8 @@ def load_rules_source(source: Source = None) -> dict[str, Any]:
     ``rules``, ...), not only its rule list.
 
     With no *source*, the shipped catalogue. With a path, that file, memoized on its
-    identity (an operator's catalogue whose rule ids use a written rule's prefix is
-    :class:`ReservedRuleId`, :func:`check_operator_rule_ids`): a ``stat`` per call is the
-    whole cost of noticing that the file behind the path was replaced. The same object is
-    returned while the file is unchanged;
+    identity: a ``stat`` per call is the whole cost of noticing that the file behind
+    the path was replaced. The same object is returned while the file is unchanged;
     a caller that changes it deep-copies it first. With an envelope already loaded
     (a mapping, such as a composed policy), that envelope itself, unchanged.
     """
@@ -129,9 +93,7 @@ def load_rules_source(source: Source = None) -> dict[str, Any]:
         return dict(source)
     if source is None:
         if _shipped is None:
-            shipped = vocabulary.shipped_rules()
-            check_operator_rule_ids(shipped, "the shipped rule catalogue")
-            _shipped = shipped
+            _shipped = vocabulary.shipped_rules()
         return _shipped
     path = Path(source)
     try:
@@ -142,10 +104,7 @@ def load_rules_source(source: Source = None) -> dict[str, Any]:
     cached = _memo.get(key[0])
     if cached is None or cached[0] != key:
         with path.open(encoding="utf-8") as f:
-            loaded = json.load(f)
-        # Refused before it is kept: a file fixed in place is read again.
-        check_operator_rule_ids(loaded, f"the rule catalogue at {path}")
-        cached = (key, loaded)
+            cached = (key, json.load(f))
         _memo[key[0]] = cached
     return cached[1]
 

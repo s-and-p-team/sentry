@@ -237,3 +237,18 @@ def test_a_written_rule_compiles_to_the_same_text_whatever_its_key_order():
     )
     rule["rule_decision"]["reason_code"] = "x"
     assert _compile(rule) == _compile(_reversed_keys(rule))
+
+
+def test_every_decision_states_each_fired_rules_origin() -> None:
+    """dg#420 review 3, 12: a rule's origin is its rule_origin (an operator's when it states
+    none), and every decision states it for each fired rule; the fallback states none."""
+    rego = _compile(_written(rule_origin="written"), {"rule_id": "org/legacy", "rule_decision": dict(_DECISION)})
+    assert '_rule_origins := {"org/R1": "written"}' in rego
+    assert '"rule_origins": {id: object.get(_rule_origins, id, "operator") | some id in ids}' in rego
+    assert '"rule_origins": {}' in rego  # the fallback
+
+
+def test_a_written_rules_origin_is_compiled_as_metadata_not_a_condition() -> None:
+    plain = _compile(_written())
+    stated = _compile(_written(rule_origin="written"))
+    assert plain.split("_rule_decisions")[0] == stated.split("_rule_decisions")[0]

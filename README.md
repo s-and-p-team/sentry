@@ -601,10 +601,14 @@ policy.sentences(["agent/support-bot/R1", "0000"])
   refuse such a write with `WriteRefused`, never a database error. It raises `WriteRefused`
   with every reason.
 - `compose` puts together the organisation's rules (the shipped catalogue's while none is
-  written) and every agent's, keyed `org/<rule_id>` and `agent/<agent>/<rule_id>`. The two
-  prefixes are reserved: an operator's catalogue naming a rule `org/...` or `agent/...` is
-  refused when loaded or compiled (`catalog.ReservedRuleId`), so a rule's id tells a written
-  rule from an operator's. Each
+  written) and every agent's, keyed `org/<rule_id>` and `agent/<agent>/<rule_id>`. Each
+  written rule carries `rule_origin: "written"` (a write cannot state it; a catalogue rule
+  that states none is an operator's), and every decision states each fired rule's origin
+  (`rule_origins`), so a consumer tells a written rule from an operator's by its origin, never
+  by its id: an operator's catalogue may name a rule `org/legacy`. A written rule whose key is
+  also an operator rule's id is refused (`compile_composed`: one id cannot name two rules of
+  two origins); a stored policy that collides with a catalogue changed since is not composed,
+  so OPA keeps what it serves. Each
   written rule's `rule_decision.explanation` is its sentence. `check_write` caps a rule id at
   64 characters (`MAX_RULE_ID`) and an agent name at 185 (`MAX_AGENT_NAME`), so every key
   is at most the 256 characters the OPA client takes as a fired rule's id. An agent name is

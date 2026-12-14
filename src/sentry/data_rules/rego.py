@@ -75,6 +75,9 @@ from sentry.severity import (
 __all__ = [
     "EXEMPTION_AGENTS",
     "FALLBACK_RULE_ID",
+    "ORIGIN_OPERATOR",
+    "ORIGIN_WRITTEN",
+    "RULE_ORIGINS",
     "compile_policy",
     "rule_schema_errors",
     "schema_errors",
@@ -86,6 +89,15 @@ __all__ = [
 # consumers that count fired rules (the engine's stored records) must not
 # count it.
 FALLBACK_RULE_ID = "0000"
+
+#: Where a rule came from (its ``rule_origin``, which every decision states for each fired
+#: rule in ``rule_origins``): an operator's catalogue (the shipped one, a file; the default,
+#: for a rule that states none) or a policy's text (a written rule, keyed ``org/<id>`` or
+#: ``agent/<agent>/<id>`` by :meth:`sentry.data_rules.written.Write.keyed_rules`, which sets
+#: it). A consumer tells a written rule from an operator's by this, never by its id.
+ORIGIN_OPERATOR = "operator"
+ORIGIN_WRITTEN = "written"
+RULE_ORIGINS = (ORIGIN_OPERATOR, ORIGIN_WRITTEN)
 
 _PACKAGE = "data_governance"
 
@@ -161,6 +173,7 @@ _RULE_METADATA_FIELDS = (
     "rule_sources",
     "rule_decision",
     "source_text",
+    "rule_origin",
 )
 
 # What dg's flow says of a payload's state when it knows nothing more
@@ -715,6 +728,7 @@ def _fallback_decision(policy: dict[str, Any], *, mode: str) -> dict[str, Any]:
         "triggered_rules": [FALLBACK_RULE_ID],
         "rule_combining_mode": mode,
         "rule_explanations": {},
+        "rule_origins": {},
         **_policy_version(policy),
     }
 
@@ -771,10 +785,20 @@ def _combining_block(policy: dict[str, Any]) -> str:
         if isinstance(rule.get("source_text"), str) and rule["source_text"]
     )
 
+    # rule_id -> its origin, for the rules not an operator's (rule_origin, ORIGIN_WRITTEN): every
+    # decision answers each fired rule's origin (rule_origins), an operator's by default.
+    origins_by_id = ", ".join(
+        f"{_lit(rule['rule_id'])}: {_lit(rule['rule_origin'])}"
+        for rule in rules
+        if rule.get("rule_origin", ORIGIN_OPERATOR) != ORIGIN_OPERATOR
+    )
+    origin_of = f"object.get(_rule_origins, id, {_lit(ORIGIN_OPERATOR)})"
+
     lines = [
         f"_rule_decisions := {{{decisions_by_id}}}",
         f"_rule_order := {{{order_by_id}}}",
         f"_rule_explanations := {{{explanations_by_id}}}",
+        f"_rule_origins := {{{origins_by_id}}}",
         # The ranks a decision reads (sentry.severity.RISK_LEVEL_DECISION_RANK): the literal
         # "unknown" is as severe as an unrecognised level, never below "none".
         f"_risk_level_rank := {_rank_literal(RISK_LEVEL_DECISION_RANK)}",
@@ -796,6 +820,7 @@ def _combining_block(policy: dict[str, Any]) -> str:
             '        "triggered_rules": sort([id | some id in triggered_rules]),\n'
             '        "rule_combining_mode": "first_fires",\n'
             '        "rule_explanations": {id: said | some id in triggered_rules; said := _rule_explanations[id]},\n'
+            f'        "rule_origins": {{id: {origin_of} | some id in triggered_rules}},\n'
             f"{version}"
             "    })\n"
             "}\n"
@@ -847,6 +872,7 @@ def _combining_block(policy: dict[str, Any]) -> str:
             '        "triggered_rules": ids,\n'
             '        "rule_combining_mode": "most_restrictive",\n'
             '        "rule_explanations": {id: said | some id in ids; said := _rule_explanations[id]},\n'
+            f'        "rule_origins": {{id: {origin_of} | some id in ids}},\n'
             f"{version}"
             "    }\n"
             "}\n"

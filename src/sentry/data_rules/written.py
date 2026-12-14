@@ -36,6 +36,8 @@ import jsonschema
 from sentry.data_rules import catalog
 from sentry.data_rules.opa import _MAX_IDENTIFIER
 from sentry.data_rules.rego import (
+    ORIGIN_OPERATOR,
+    ORIGIN_WRITTEN,
     compile_policy,
     empty_condition_lists,
     rule_schema_errors,
@@ -50,6 +52,8 @@ log = logging.getLogger(__name__)
 __all__ = [
     "ORGANISATION",
     "AGENT",
+    "ORIGIN_OPERATOR",
+    "ORIGIN_WRITTEN",
     "ENFORCEMENT_TYPES",
     "DEFAULT_RISK_LEVEL",
     "WRITTEN_COMBINING_MODE",
@@ -186,11 +190,15 @@ class Write:
 
     def keyed_rules(self) -> list[dict[str, Any]]:
         """The rules as dg compiles them: keyed by scope, the explanation the
-        sentence, an agent's scope its ``processing_agents``."""
+        sentence, an agent's scope its ``processing_agents``, and their origin
+        :data:`ORIGIN_WRITTEN` (``rule_origin``, which every decision states for each fired
+        rule: a consumer tells a written rule by it, never by its key; a write cannot state
+        it, :data:`RULE_FIELDS`)."""
         out = []
         for rule in self.rules:
             keyed = copy.deepcopy(rule)
             keyed["rule_id"] = self.prefix + rule["rule_id"]
+            keyed["rule_origin"] = ORIGIN_WRITTEN
             keyed.setdefault("rule_name", keyed["rule_id"])
             keyed.setdefault("rule_categories", [])
             keyed.setdefault(
@@ -804,14 +812,40 @@ def compile_composed(policy: dict[str, Any]) -> str:
     """Compile with dg's compiler, after the schema check; a failure is the write's
     refusal. A policy that fails the schema is refused with every error, each by its path
     (``rules/<i>/<field>: <message>``; :func:`~sentry.data_rules.rego.schema_errors`), not
-    only the first: every invalid rule of a write is named in one refusal."""
-    errors = schema_errors(policy)
+    only the first: every invalid rule of a write is named in one refusal.
+
+    A written rule whose key is also another rule's id (an operator's catalogue naming a rule
+    ``agent/<agent>/<id>``, say, while that agent writes ``<id>``) is refused too
+    (:func:`_collisions`): one id would name two rules of two origins, and a decision could not
+    say which fired. Fail closed and explicit: the write is refused, naming the id; a stored
+    policy that collides with a catalogue changed since is not composed (its store's read
+    raises the refusal), so OPA keeps the policy it serves."""
+    errors = schema_errors(policy) + _collisions(policy)
     if errors:
-        raise WriteRefused([_schema_reason(error) for error in errors])
+        raise WriteRefused([e if isinstance(e, str) else _schema_reason(e) for e in errors])
     try:
         return compile_policy(policy, validate=False)
     except (NotImplementedError, ValueError) as exc:
         raise WriteRefused([str(exc)]) from exc
+
+
+def _collisions(policy: Any) -> list[str]:
+    """Why *policy* names one id for a written rule and another rule: each such id once, in
+    order. Operator rules sharing an id among themselves are the catalogue's own (compiled as
+    before)."""
+    rules = policy.get("rules") if isinstance(policy, dict) else None
+    if not isinstance(rules, list):
+        return []
+    seen: dict[str, list[Any]] = {}
+    for rule in rules:
+        if isinstance(rule, dict) and isinstance(rule.get("rule_id"), str):
+            seen.setdefault(rule["rule_id"], []).append(rule.get("rule_origin", ORIGIN_OPERATOR))
+    return [
+        f"rule id {_clip(rule_id, 300)!r} names a written rule and an operator's rule: rename the operator's rule "
+        "in the catalogue, or write the rule under another id"
+        for rule_id, origins in seen.items()
+        if len(origins) > 1 and ORIGIN_WRITTEN in origins
+    ]
 
 
 def _schema_reason(error: jsonschema.ValidationError) -> str:
