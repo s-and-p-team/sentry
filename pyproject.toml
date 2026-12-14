@@ -93,8 +93,9 @@ include = ["src/sentry", "tests", "README.md"]
 line-length = 120
 target-version = "py311"
 force-exclude = true
-# A verbatim copy of dg's reference tool, kept unformatted (the logic parity fixture).
-extend-exclude = ["tests/classification/fixtures"]
+# A verbatim copy of dg's reference tool, kept unformatted (the logic parity fixture), and the
+# demo's film scripts, which are not part of the package.
+extend-exclude = ["tests/classification/fixtures", "demos"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "W"]
