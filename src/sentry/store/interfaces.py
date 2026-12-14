@@ -36,6 +36,7 @@ from sentry.data_rules.written import ComposedPolicy, Write
 __all__ = [
     "BeforeCommit",
     "DestinationStore",
+    "MayReplace",
     "RuleStore",
     "check_entries",
     "check_writer",
@@ -77,6 +78,11 @@ def put_back(log: logging.Logger, what: str, exc: BaseException, publish: Callab
         )
 
 
+#: Called with the stored writer of the scope a write replaces (``None``: none stored);
+#: raises to refuse the write (:meth:`RuleStore.replace`).
+MayReplace = Callable[[str | None], None]
+
+
 @runtime_checkable
 class RuleStore(Protocol):
     """The organisation's write and every agent's (module docstring)."""
@@ -99,12 +105,19 @@ class RuleStore(Protocol):
         scope_kind: str,
         agent_name: str = "",
         before_commit: BeforeCommit | None = None,
+        may_replace: MayReplace | None = None,
     ) -> ComposedPolicy:
         """Check *body* as the write of its scope, compose and compile the whole policy
         with it, run *before_commit*, and keep it. Returns the policy it composed to
         (its ``stored(scope_kind, agent_name)`` is the new write). Raises
         :class:`~sentry.data_rules.written.WriteRefused`, or whatever *before_commit*
-        raised, and then nothing has changed."""
+        raised, and then nothing has changed.
+
+        *may_replace*, when given, is called under the store's write lock, before anything
+        is composed, with the writer of the scope's stored write as stored (``None`` when
+        none is): whatever it raises refuses the write, and nothing has changed. A caller
+        that lets only a scope's first writer replace it checks that here, serialised with
+        every other writer, on the store's own connection (dg's write ownership)."""
         ...
 
     def publish_composed(self, publish: BeforeCommit) -> ComposedPolicy:

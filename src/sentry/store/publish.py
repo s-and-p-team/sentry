@@ -38,7 +38,7 @@ from sentry.data_rules.opa import (
     OpaPolicyRefused,
 )
 from sentry.data_rules.written import ComposedPolicy
-from sentry.store.interfaces import RuleStore
+from sentry.store.interfaces import MayReplace, RuleStore
 
 __all__ = ["PublishFailed", "publish", "publish_stored", "republish_if_stale", "served_policy", "write_and_publish"]
 
@@ -86,16 +86,19 @@ def write_and_publish(
     agent_name: str = "",
     opa: OpaClient | str,
     policy_id: str = DEFAULT_POLICY_ID,
+    may_replace: MayReplace | None = None,
 ) -> ComposedPolicy:
     """Check, compose, compile, publish and store one write. Raises
-    :class:`~sentry.data_rules.written.WriteRefused` or :class:`PublishFailed`, and
-    then nothing has changed. Returns the policy now served, for the verdict path to
-    hold (:meth:`~sentry.data_rules.written.ComposedPolicy.sentences`)."""
+    :class:`~sentry.data_rules.written.WriteRefused` or :class:`PublishFailed` (or what
+    *may_replace* raised, :meth:`~sentry.store.RuleStore.replace`), and then nothing has
+    changed. Returns the policy now served, for the verdict path to hold
+    (:meth:`~sentry.data_rules.written.ComposedPolicy.sentences`)."""
     return store.replace(
         body,
         scope_kind=scope_kind,
         agent_name=agent_name,
         before_commit=lambda composed: publish(composed.rego, opa, policy_id=policy_id),
+        may_replace=may_replace,
     )
 
 

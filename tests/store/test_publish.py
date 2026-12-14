@@ -570,3 +570,53 @@ def test_republish_if_stale_restores_the_stored_policy_in_opa(rule_store, opa):
     assert opa.delete_policy().status_code == 200
     assert republish_if_stale(rule_store, opa.base_url) is True
     assert opa.decide(flow()).triggered_rules == ["org/R1"]
+
+
+class _Refused(Exception):
+    pass
+
+
+def test_may_replace_sees_the_scopes_stored_writer_and_can_refuse(rule_store):
+    """dg's write ownership: checked under the store's write lock, on the store's connection."""
+    seen: list = []
+
+    def owned_by(writer):
+        def check(stored_writer):
+            seen.append(stored_writer)
+            if stored_writer not in (None, writer):
+                raise _Refused(stored_writer)
+
+        return check
+
+    write_and_publish(
+        rule_store, write(rule()), scope_kind=ORGANISATION, opa=_mock_opa(200, []), may_replace=owned_by("sentry")
+    )
+    other = {**write(rule("R2"), version="v2"), "writer": "other"}
+    puts: list[httpx.Request] = []
+    with pytest.raises(_Refused):
+        write_and_publish(
+            rule_store, other, scope_kind=ORGANISATION, opa=_mock_opa(200, puts), may_replace=owned_by("other")
+        )
+    assert puts == [], "refused before anything was published"
+    assert rule_store.stored(ORGANISATION).policy["version"] == "v1"
+    assert seen == [None, "sentry"]
+
+
+@pytest.mark.postgres
+def test_a_write_and_its_ownership_check_take_one_connection(postgres_database):
+    """dg#419 re-review: with a pool of one connection, a write whose ownership is checked in
+    may_replace completes (the check runs on the store's own connection)."""
+    from sentry.store.postgres import PostgresRuleStore, create_pool, migrate
+
+    migrate(postgres_database)
+    pool = create_pool(postgres_database, max_size=1, timeout=2)
+    try:
+        store = PostgresRuleStore(pool)
+        write_and_publish(
+            store, write(rule()), scope_kind=ORGANISATION, opa=_mock_opa(200, []), may_replace=lambda w: None
+        )
+        with pool.connection() as conn, conn.transaction():
+            composed = store.composed(conn)  # read on the caller's connection: no second one
+        assert [r["rule_id"] for r in composed.policy["rules"]] == ["org/R1"]
+    finally:
+        pool.close()

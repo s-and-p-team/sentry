@@ -25,7 +25,14 @@ from sentry.store.catalogue import (
     CatalogueUnavailable,
     live_catalogue,
 )
-from sentry.store.interfaces import BeforeCommit, DestinationStore, RuleStore, check_entries, check_writer
+from sentry.store.interfaces import (
+    BeforeCommit,
+    DestinationStore,
+    MayReplace,
+    RuleStore,
+    check_entries,
+    check_writer,
+)
 from sentry.store.memory import MemoryDestinationStore, MemoryRuleStore
 from sentry.store.publish import (
     PublishFailed,
@@ -43,6 +50,7 @@ __all__ = [
     "CachedCatalogue",
     "CatalogueUnavailable",
     "DestinationStore",
+    "MayReplace",
     "MemoryDestinationStore",
     "MemoryRuleStore",
     "PublishFailed",

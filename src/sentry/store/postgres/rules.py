@@ -57,7 +57,7 @@ from sentry.data_rules.written import (
     replace_scope,
     stored_write,
 )
-from sentry.store.interfaces import BeforeCommit, clear_refusal, put_back
+from sentry.store.interfaces import BeforeCommit, MayReplace, clear_refusal, put_back
 
 __all__ = ["LOCK_KEY", "PostgresRuleStore"]
 
@@ -73,6 +73,8 @@ _SELECT_SQL = _COLUMNS + _ORDER
 # organisation's is an agent's, as _load reads them).
 _SELECT_ORGANISATION_SQL = _COLUMNS + " WHERE scope_kind = 'organisation'" + _ORDER
 _SELECT_AGENT_SQL = _COLUMNS + " WHERE scope_kind <> 'organisation' AND agent_name = %s" + _ORDER
+# The writer of one scope's stored row, as stored (whatever the write check makes of the row).
+_SCOPE_WRITER_SQL = "SELECT writer FROM written_rules WHERE scope_kind = %s AND agent_name = %s"
 _UPSERT_SQL = (
     "INSERT INTO written_rules (scope_kind, agent_name, policy_name, policy_version, writer, rules, unclear) "
     "VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s::jsonb) "
@@ -198,11 +200,15 @@ class PostgresRuleStore:
         with self._pool.connection() as conn, conn.transaction():
             return self._load(conn)
 
-    def composed(self) -> ComposedPolicy:
+    def composed(self, conn: psycopg.Connection[Any] | None = None) -> ComposedPolicy:
         """The policy composed from every stored write. Its writes (``organisation``,
         ``agents``) are the ones the store keeps, not copies: read them, never change them
-        (:meth:`stored` hands out a copy)."""
-        org, agents = self._stored_writes()
+        (:meth:`stored` hands out a copy).
+
+        *conn*, when given, is a connection of the caller's, inside its own transaction: the
+        rows are read on it, and no connection of the pool's is taken (a caller inside a
+        transaction of the same pool would otherwise hold two)."""
+        org, agents = self._stored_writes() if conn is None else self._load(conn)
         return compose_policy(org, agents, source=self._rules_source)
 
     def stored(self, scope_kind: str, agent_name: str = "") -> Write | None:
@@ -226,6 +232,7 @@ class PostgresRuleStore:
         scope_kind: str,
         agent_name: str = "",
         before_commit: BeforeCommit | None = None,
+        may_replace: MayReplace | None = None,
     ) -> ComposedPolicy:
         new = check_write(body, scope_kind=scope_kind, agent_name=agent_name)
         # Whether OPA may hold the new policy, and why: before_commit returned (and the
@@ -235,6 +242,9 @@ class PostgresRuleStore:
         try:
             with self._pool.connection() as conn, conn.transaction():
                 conn.execute("SELECT pg_advisory_xact_lock(%s)", (LOCK_KEY,))
+                if may_replace is not None:
+                    row = conn.execute(_SCOPE_WRITER_SQL, (new.scope_kind, new.agent_name)).fetchone()
+                    may_replace(None if row is None else row[0])
                 org, agents = replace_scope(*self._load(conn), new)
                 composed = compose_policy(org, agents, source=self._rules_source)
                 conn.execute(
