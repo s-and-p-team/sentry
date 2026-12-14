@@ -169,6 +169,16 @@ def test_parses_the_fired_rules_origins():
     assert bare.evaluate(interaction_id="ix1", opa_input=_opa_input()).rule_origins == {}
 
 
+def test_parses_the_policy_revision():
+    """dg#420 review 3, 3: OPA states the revision of the compiled policy that answered."""
+    body = _full_decision_body()
+    body["result"]["policy_revision"] = "9ce755f4c135cd7ca79fd19291c30cad"
+    decision = _client(lambda r: httpx.Response(200, json=body)).evaluate(interaction_id="ix1", opa_input=_opa_input())
+    assert decision.policy_revision == "9ce755f4c135cd7ca79fd19291c30cad"
+    bare = _client(lambda r: httpx.Response(200, json=_full_decision_body()))
+    assert bare.evaluate(interaction_id="ix1", opa_input=_opa_input()).policy_revision is None
+
+
 def test_missing_result_key_raises_response_error():
     client = _client(lambda r: httpx.Response(200, json={}))
     with pytest.raises(OpaResponseError):
@@ -200,6 +210,9 @@ def test_missing_risk_level_raises_response_error():
         ("rule_explanations", {"org/R1": 3}),
         ("rule_explanations", {"org/R1": "a\u0000b"}),
         ("rule_explanations", {"x" * 257: "S."}),
+        ("policy_revision", 3),
+        ("policy_revision", ""),
+        ("policy_revision", "x" * 257),
         ("rule_origins", ["written"]),
         ("rule_origins", {"org/R1": "author"}),
         ("rule_origins", {"org/R1": None}),

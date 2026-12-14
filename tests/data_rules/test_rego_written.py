@@ -252,3 +252,34 @@ def test_a_written_rules_origin_is_compiled_as_metadata_not_a_condition() -> Non
     plain = _compile(_written())
     stated = _compile(_written(rule_origin="written"))
     assert plain.split("_rule_decisions")[0] == stated.split("_rule_decisions")[0]
+
+
+def _revisions(rego: str) -> set[str]:
+    import re
+
+    return set(re.findall(r'"policy_revision": "([0-9a-f]{32})"', rego))
+
+
+def test_two_policies_with_one_version_state_two_revisions() -> None:
+    """dg#420 review 3, 3: a writer may replace its rules and keep its policy's name and
+    version; the revision every decision states (the fallback's and the combined one's) is
+    the compiled module's, so it differs."""
+    one = compile_policy({**_policy(_written()), "version": "Test@v1"}, validate=False)
+    other = compile_policy({**_policy(_written(event_type="external_sharing")), "version": "Test@v1"}, validate=False)
+    assert len(_revisions(one)) == 1 and len(_revisions(other)) == 1
+    assert _revisions(one) != _revisions(other)
+    assert one.count(next(iter(_revisions(one)))) == 2  # the fallback and the combined decision
+    assert compile_policy({**_policy(_written()), "version": "Test@v1"}, validate=False) == one
+    assert "@@policy_revision@@" not in one
+
+
+def test_a_sentence_quoting_the_revision_key_is_left_as_written() -> None:
+    said = 'x "policy_revision": "@@policy_revision@@" y'
+    rego = _compile(_written(source_text=said))
+    assert json_lit(said) in rego
+
+
+def json_lit(value: str) -> str:
+    import json
+
+    return json.dumps(value)

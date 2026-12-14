@@ -907,3 +907,16 @@ def test_a_decision_states_each_fired_rules_origin(opa):
     assert opa.put_policy(compile_policy(_policy(rules[:1]), validate=False)).status_code == 200
     assert opa.decide(flow).rule_origins == {"org/legacy": "operator"}
     assert opa.decide({"flows": {"request": {"event_type": "internal_view"}}}).rule_origins == {}
+
+
+def test_two_policies_with_one_version_answer_with_two_revisions(opa):
+    """dg#420 review 3, 3: the decision names the compiled policy's revision, so two answers
+    from two policies that state the same version can be told apart."""
+    flow = {"flows": {"request": {"event_type": "external_sharing"}}}
+    answers = []
+    for rules in ([_rule("R1", event_type="external_sharing")], [_rule("R2", event_type="external_sharing")]):
+        assert opa.put_policy(compile_policy(_policy(rules, version="Test@v1"), validate=False)).status_code == 200
+        answers.append(opa.decide(flow))
+    assert [a.policy_version for a in answers] == ["Test@v1", "Test@v1"]
+    assert all(a.policy_revision for a in answers)
+    assert answers[0].policy_revision != answers[1].policy_revision

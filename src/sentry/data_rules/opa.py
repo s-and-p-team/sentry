@@ -142,6 +142,11 @@ class OpaDecision:
     #: or :data:`~sentry.data_rules.rego.ORIGIN_WRITTEN`); empty for a policy compiled before it
     #: was emitted, and a rule it does not name is an operator's.
     rule_origins: dict[str, str] = dataclasses.field(default_factory=dict)
+    #: The revision of the compiled policy that answered (``policy_revision``:
+    #: :func:`sentry.data_rules.rego.policy_revision`), distinct for two policies that compile
+    #: differently whatever their ``policy_version``; ``None`` for a policy compiled before it
+    #: was emitted.
+    policy_revision: str | None = None
 
 
 _SHOWN = 300  # characters of what OPA answered kept as an error's detail, never in its message
@@ -278,6 +283,7 @@ def _parse_decision(body: Any) -> OpaDecision:
         policy_version=_optional_str(result, "policy_version"),
         rule_explanations=_explanations(result),
         rule_origins=_origins(result),
+        policy_revision=_optional_str(result, "policy_revision", _is_identifier),
     )
 
 

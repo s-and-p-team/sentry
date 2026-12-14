@@ -57,6 +57,7 @@ backslash in a policy value cannot break out into injected Rego.
 from __future__ import annotations
 
 import functools
+import hashlib
 import json
 from typing import Any
 
@@ -78,6 +79,7 @@ __all__ = [
     "ORIGIN_OPERATOR",
     "ORIGIN_WRITTEN",
     "RULE_ORIGINS",
+    "policy_revision",
     "compile_policy",
     "rule_schema_errors",
     "schema_errors",
@@ -98,6 +100,11 @@ FALLBACK_RULE_ID = "0000"
 ORIGIN_OPERATOR = "operator"
 ORIGIN_WRITTEN = "written"
 RULE_ORIGINS = (ORIGIN_OPERATOR, ORIGIN_WRITTEN)
+
+# Every decision's ``policy_revision`` is emitted as this placeholder, then replaced by the
+# digest of the module that holds it (compile_policy): emitted only as the value of the
+# ``"policy_revision"`` key, which no string literal of the policy's can hold unescaped.
+_REVISION_PLACEHOLDER = "@@policy_revision@@"
 
 _PACKAGE = "data_governance"
 
@@ -730,6 +737,7 @@ def _fallback_decision(policy: dict[str, Any], *, mode: str) -> dict[str, Any]:
         "rule_explanations": {},
         "rule_origins": {},
         **_policy_version(policy),
+        "policy_revision": _REVISION_PLACEHOLDER,
     }
 
 
@@ -765,6 +773,7 @@ def _combining_block(policy: dict[str, Any]) -> str:
     fallback = _fallback_decision(policy, mode=mode)
     rules = policy["rules"]
     version = "".join(f'        "policy_version": {_lit(v)},\n' for v in _policy_version(policy).values())
+    version += f'        "policy_revision": {_lit(_REVISION_PLACEHOLDER)},\n'
 
     # rule_id -> rule_decision, so the combining rule can look up each
     # firing rule's decision by id without re-deriving it from the rule
@@ -927,4 +936,20 @@ def compile_policy(
         parts.append("triggered_rules contains id if {\n    some id in set()\n}")
         parts.append("")
     parts.append(combining)
-    return "\n".join(parts).rstrip() + "\n"
+    return _with_revision("\n".join(parts).rstrip() + "\n")
+
+
+def policy_revision(rego: str) -> str:
+    """The revision a compiled module states in every decision (``policy_revision``): the first
+    32 hex digits of the SHA-256 of the module as compiled, its own revision left as the
+    placeholder. Two policies that compile to different Rego have different revisions, even
+    when they state the same ``version`` (a writer that replaced its rules and kept its
+    policy's name and version), so a caller comparing two answers can tell whether one policy
+    gave both."""
+    return hashlib.sha256(rego.encode()).hexdigest()[:32]
+
+
+def _with_revision(rego: str) -> str:
+    """*rego* with each decision's placeholder revision replaced by :func:`policy_revision`."""
+    placeholder = f'"policy_revision": {_lit(_REVISION_PLACEHOLDER)}'
+    return rego.replace(placeholder, f'"policy_revision": {_lit(policy_revision(rego))}')

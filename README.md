@@ -639,6 +639,12 @@ policy.sentences(["agent/support-bot/R1", "0000"])
   `[agent, name, version]` in name order (`Security policy@v3+agents:5f0c...`):
   deterministic, bounded, and changed by any agent's write. The client's
   `OpaDecision.policy_version` is it.
+- Every decision also carries `policy_revision` (`OpaDecision.policy_revision`): 32 hex
+  digits of the SHA-256 of the compiled module (`rego.policy_revision`). A writer can replace
+  its rules and keep its policy's name and version, so two answers that state one
+  `policy_version` may still come from two policies; their revisions differ. A caller that
+  combines two answers compares revisions, not versions. And `rule_origins`
+  (`OpaDecision.rule_origins`): each fired rule's origin, `operator` or `written` (above).
 
 #### Policy-text checker and the caller's rule
 
@@ -776,6 +782,8 @@ answer = opa.evaluate(interaction_id="ix-1", opa_input=flow)
 answer.enforcement_type, answer.risk_level, answer.triggered_rules
 answer.rule_explanations                                # {"org/R1": "the sentence"}: the fired written rules'
 answer.policy_version                                   # "Security policy@v3+agents:5f0c...": the policy served
+answer.policy_revision                                  # "9ce755f4...": the compiled module that answered
+answer.rule_origins                                     # {"org/R1": "written", "DG-001": "operator"}
 opa.put_policy(rego)                                    # PUT /v1/policies/data_governance, no retry
 ```
 
