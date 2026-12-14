@@ -15,7 +15,7 @@ import pytest
 from sentry.data_rules.opa import OpaClient
 from sentry.data_rules.rego import FALLBACK_RULE_ID
 from sentry.data_rules.written import ORGANISATION, WriteRefused
-from sentry.store import PublishFailed, publish, publish_stored, write_and_publish
+from sentry.store import PublishFailed, publish, publish_stored, republish_if_stale, write_and_publish
 from tests.store._writes import agent_scope, flow, rule, write
 
 AGENT = "agent"
@@ -501,3 +501,122 @@ def test_a_publish_failure_never_quotes_opas_answer_its_detail_does(rule_store):
         write_and_publish(rule_store, write(rule()), scope_kind=ORGANISATION, opa=_mock_opa(400, []))
     assert "rego_parse_error" not in str(failed.value)
     assert "rego_parse_error" in failed.value.detail
+
+
+class _ServingOpa:
+    """A mock OPA serving *serving* (``None``: no policy, 404) to a GET, applying each PUT;
+    *status* answers every GET instead when it is given."""
+
+    def __init__(self, serving: str | None, status: int | None = None) -> None:
+        self.serving, self.status, self.seen = serving, status, []
+
+    def client(self) -> OpaClient:
+        def handler(request: httpx.Request) -> httpx.Response:
+            self.seen.append(request.method)
+            if request.method == "PUT":
+                self.serving = request.content.decode()
+                return httpx.Response(200)
+            if self.status is not None:
+                return httpx.Response(self.status, text="busy")
+            if self.serving is None:
+                return httpx.Response(404, json={"code": "resource_not_found"})
+            return httpx.Response(200, json={"result": {"id": "data_governance", "raw": self.serving}})
+
+        http = httpx.Client(base_url="http://opa.test", transport=httpx.MockTransport(handler))
+        return OpaClient(http_client=http, decision_path="/unused", max_retries=0)
+
+
+def test_republish_if_stale_publishes_when_opa_has_no_policy(rule_store):
+    composed = write_and_publish(rule_store, write(rule()), scope_kind=ORGANISATION, opa=_mock_opa(200, []))
+    opa = _ServingOpa(None)
+    assert republish_if_stale(rule_store, opa.client()) is True
+    assert opa.seen == ["GET", "PUT"] and opa.serving == composed.rego
+
+
+def test_republish_if_stale_leaves_opa_serving_the_stored_policy(rule_store):
+    composed = write_and_publish(rule_store, write(rule()), scope_kind=ORGANISATION, opa=_mock_opa(200, []))
+    opa = _ServingOpa(composed.rego + "\n")
+    assert republish_if_stale(rule_store, opa.client()) is False
+    assert opa.seen == ["GET"]
+
+
+def test_republish_if_stale_puts_the_stored_policy_over_another_one(rule_store):
+    """dg#419 re-review: a write reported as failed whose put back failed too leaves OPA
+    serving a policy that is not stored, and OPA answers 200. That is stale too."""
+    composed = write_and_publish(rule_store, write(rule()), scope_kind=ORGANISATION, opa=_mock_opa(200, []))
+    opa = _ServingOpa("package data_governance\n# the failed write's policy\n")
+    assert republish_if_stale(rule_store, opa.client()) is True
+    assert opa.seen == ["GET", "PUT"] and opa.serving == composed.rego
+    assert republish_if_stale(rule_store, opa.client()) is False
+
+
+def test_republish_if_stale_raises_when_opa_cannot_say_what_it_serves(rule_store):
+    opa = _ServingOpa(None, status=503)
+    with pytest.raises(PublishFailed, match="503"):
+        republish_if_stale(rule_store, opa.client())
+    assert opa.seen == ["GET"]
+
+
+@pytest.mark.opa
+def test_republish_if_stale_restores_the_stored_policy_in_opa(rule_store, opa):
+    write_and_publish(rule_store, write(rule()), scope_kind=ORGANISATION, opa=opa.base_url)
+    from sentry.data_rules.written import compose_policy
+
+    assert opa.put_policy(compose_policy(None, []).rego).status_code == 200  # another policy, 200
+    assert opa.decide(flow()).triggered_rules != ["org/R1"]
+    assert republish_if_stale(rule_store, opa.base_url) is True
+    assert opa.decide(flow()).triggered_rules == ["org/R1"]
+    assert republish_if_stale(rule_store, opa.base_url) is False
+    assert opa.delete_policy().status_code == 200
+    assert republish_if_stale(rule_store, opa.base_url) is True
+    assert opa.decide(flow()).triggered_rules == ["org/R1"]
+
+
+class _Refused(Exception):
+    pass
+
+
+def test_may_replace_sees_the_scopes_stored_writer_and_can_refuse(rule_store):
+    """dg's write ownership: checked under the store's write lock, on the store's connection."""
+    seen: list = []
+
+    def owned_by(writer):
+        def check(stored_writer):
+            seen.append(stored_writer)
+            if stored_writer not in (None, writer):
+                raise _Refused(stored_writer)
+
+        return check
+
+    write_and_publish(
+        rule_store, write(rule()), scope_kind=ORGANISATION, opa=_mock_opa(200, []), may_replace=owned_by("sentry")
+    )
+    other = {**write(rule("R2"), version="v2"), "writer": "other"}
+    puts: list[httpx.Request] = []
+    with pytest.raises(_Refused):
+        write_and_publish(
+            rule_store, other, scope_kind=ORGANISATION, opa=_mock_opa(200, puts), may_replace=owned_by("other")
+        )
+    assert puts == [], "refused before anything was published"
+    assert rule_store.stored(ORGANISATION).policy["version"] == "v1"
+    assert seen == [None, "sentry"]
+
+
+@pytest.mark.postgres
+def test_a_write_and_its_ownership_check_take_one_connection(postgres_database):
+    """dg#419 re-review: with a pool of one connection, a write whose ownership is checked in
+    may_replace completes (the check runs on the store's own connection)."""
+    from sentry.store.postgres import PostgresRuleStore, create_pool, migrate
+
+    migrate(postgres_database)
+    pool = create_pool(postgres_database, max_size=1, timeout=2)
+    try:
+        store = PostgresRuleStore(pool)
+        write_and_publish(
+            store, write(rule()), scope_kind=ORGANISATION, opa=_mock_opa(200, []), may_replace=lambda w: None
+        )
+        with pool.connection() as conn, conn.transaction():
+            composed = store.composed(conn)  # read on the caller's connection: no second one
+        assert [r["rule_id"] for r in composed.policy["rules"]] == ["org/R1"]
+    finally:
+        pool.close()

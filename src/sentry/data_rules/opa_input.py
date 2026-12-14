@@ -30,6 +30,7 @@ from typing import Any, Final
 
 from sentry.classification.verdict import Verdict
 from sentry.data_rules import destinations, labels
+from sentry.data_rules.rego import EXEMPTION_AGENTS
 from sentry.people import People, persons, principal
 from sentry.severity import (
     ENFORCEMENT_ORDER,
@@ -511,6 +512,7 @@ def build_opa_input(
     inherited: labels.Inherited | None = None,
     processing_agent_names: tuple[str, ...] | None = None,
     people: People | None = None,
+    exemption_agent_names: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     """Build the OPA runtime evaluation input for one interaction, conforming
     to ``opa_input.schema.json`` (which shares ``policy.schema.json``'s
@@ -554,6 +556,15 @@ def build_opa_input(
     when the caller gives them (dg's ``evidence`` does), else the two entity
     ids as given.
 
+    *exemption_agent_names* (optional), when given, are the agents a rule's
+    ``unless.processing_agents`` is read against, stated in each flow as
+    ``verified_processing_agents`` (:data:`sentry.data_rules.rego.EXEMPTION_AGENTS`), while
+    ``processing_agents`` still selects the rules an agent is in scope of. A caller that puts
+    an agent it has not verified in *processing_agent_names*, to apply that agent's
+    restrictive rules, passes the verified agents here, so the unverified agent's exceptions
+    never apply. ``None`` (the default) states no such field: exceptions read
+    ``processing_agents``, as before.
+
     A destination's types, category and trust level come from *catalogue*
     (:class:`sentry.data_rules.destinations.Catalogue`, dg's
     docs/policy-text-rules.md), which the caller builds: the operator's entries
@@ -596,6 +607,8 @@ def build_opa_input(
     ]
     if processing_agents:
         interaction["processing_agents"] = processing_agents
+    if exemption_agent_names is not None:
+        interaction[EXEMPTION_AGENTS] = [{"agent_name": name} for name in exemption_agent_names if name is not None]
     interaction.update(_people_fields(anchor, people))
 
     present = {*legs_evidenced(legs), *classifications}
@@ -664,6 +677,7 @@ def fingerprint(
     callee_entity_id: str | None = None,
     processing_agent_names: tuple[str, ...] | None = None,
     people: People | None = None,
+    exemption_agent_names: tuple[str, ...] | None = None,
 ) -> str:
     """A SHA-256 digest of the canonical evidence that feeds one
     interaction risk computation: payload identity, classification metadata,
@@ -698,6 +712,7 @@ def fingerprint(
         catalogue=catalogue,
         processing_agent_names=processing_agent_names,
         people=people,
+        exemption_agent_names=exemption_agent_names,
     )
     if caller_entity_id is not None or callee_entity_id is not None:
         normalized["processing_agents"] = {

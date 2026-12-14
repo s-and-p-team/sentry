@@ -25,9 +25,23 @@ from sentry.store.catalogue import (
     CatalogueUnavailable,
     live_catalogue,
 )
-from sentry.store.interfaces import BeforeCommit, DestinationStore, RuleStore, check_entries, check_writer
+from sentry.store.interfaces import (
+    BeforeCommit,
+    DestinationStore,
+    MayReplace,
+    RuleStore,
+    check_entries,
+    check_writer,
+)
 from sentry.store.memory import MemoryDestinationStore, MemoryRuleStore
-from sentry.store.publish import PublishFailed, publish, publish_stored, write_and_publish
+from sentry.store.publish import (
+    PublishFailed,
+    publish,
+    publish_stored,
+    republish_if_stale,
+    served_policy,
+    write_and_publish,
+)
 
 __all__ = [
     "DEFAULT_FAILURE_TTL_SECONDS",
@@ -36,6 +50,7 @@ __all__ = [
     "CachedCatalogue",
     "CatalogueUnavailable",
     "DestinationStore",
+    "MayReplace",
     "MemoryDestinationStore",
     "MemoryRuleStore",
     "PublishFailed",
@@ -45,5 +60,7 @@ __all__ = [
     "live_catalogue",
     "publish",
     "publish_stored",
+    "republish_if_stale",
+    "served_policy",
     "write_and_publish",
 ]

@@ -35,14 +35,16 @@ def compile_bundle(path: str | os.PathLike[str] | None = None) -> str:
     schema and compiled, never memoized, so two calls with different files never
     share a result. This is the one sanctioned way to put a catalogue other than the
     shipped one in front of OPA: the same compiler and the same schema check. Raises
-    ``FileNotFoundError`` for a missing file, ``jsonschema.ValidationError`` for a
-    document that does not conform, and ``NotImplementedError`` for a rule predicate
-    the runtime cannot supply, before any bundle is returned.
+    ``FileNotFoundError`` for a missing file, :class:`~sentry.data_rules.catalog.ReservedRuleId`
+    for a rule id written rules are keyed by (``org/``, ``agent/``),
+    ``jsonschema.ValidationError`` for a document that does not conform, and
+    ``NotImplementedError`` for a rule predicate the runtime cannot supply, before any bundle is returned.
     """
     if path is None:
         return _shipped_bundle()
     with Path(path).open(encoding="utf-8") as f:
         policy = json.load(f)
+    catalog.check_operator_rule_ids(policy, f"the rule catalogue at {path}")
     return compile_policy(policy, validate=True)
 
 

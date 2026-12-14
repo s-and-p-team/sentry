@@ -35,7 +35,13 @@ import jsonschema
 
 from sentry.data_rules import catalog
 from sentry.data_rules.opa import _MAX_IDENTIFIER
-from sentry.data_rules.rego import compile_policy, empty_condition_lists, schema_errors, validate_rule
+from sentry.data_rules.rego import (
+    compile_policy,
+    empty_condition_lists,
+    rule_schema_errors,
+    schema_errors,
+    validate_rule,
+)
 from sentry.severity import RISK_LEVEL_ORDER
 from sentry.util.text import SURROGATE_OR_NUL, is_text
 
@@ -410,17 +416,18 @@ def check_write(body: Any, *, scope_kind: str, agent_name: str = "", stored: boo
     A rule's ``source_text`` is at most :data:`MAX_SOURCE_TEXT` characters in a new write.
     *stored* is true when a store re-checks a row it already holds (:func:`check_stored`):
     the cap is not applied, so a rule accepted before it keeps being read and enforced."""
-    if scope_kind == AGENT and not agent_name_ok(agent_name):
-        raise WriteRefused(
-            [
-                f"agent name {agent_name!r} is not a name: 1 to {MAX_AGENT_NAME} letters, digits, '.', '_' or '-',"
-                " optionally after a Kubernetes namespace and one ':' (<namespace>:<name>)"
-            ]
-        )
-    check_scope(scope_kind, agent_name)
-    if not isinstance(body, dict):
-        raise WriteRefused(["a write is an object"])
     errors = []
+    if scope_kind == AGENT and not agent_name_ok(agent_name):
+        errors.append(
+            f"agent name {_clip(agent_name, 200)!r} is not a name: 1 to {MAX_AGENT_NAME} letters, digits, '.', '_'"
+            " or '-', optionally after a Kubernetes namespace and one ':' (<namespace>:<name>)"
+        )
+    try:
+        check_scope(scope_kind, agent_name)
+    except WriteRefused as refused:
+        raise WriteRefused([*errors, *refused.errors]) from None
+    if not isinstance(body, dict):
+        raise WriteRefused([*errors, "a write is an object"])
     extra = set(body) - {"policy", "scope", "writer", "rules", "unclear"}
     if extra:
         errors.append(f"unknown field(s): {', '.join(sorted(extra))}")
@@ -449,7 +456,10 @@ def check_write(body: Any, *, scope_kind: str, agent_name: str = "", stored: boo
     ):
         errors.append('unclear is a list of {"text": …, "reason": …}')
     for i, rule in enumerate(rules):
-        errors.extend(_check_rule(rule, i, (scope_kind, agent_name), stored=stored))
+        shape = _check_rule(rule, i, (scope_kind, agent_name), stored=stored)
+        # A rule its shape check passes is held to the rule schema here too, so a shape error
+        # in one rule never hides another rule's schema error (dg#419 re-review, P3).
+        errors.extend(shape or _rule_schema_reasons(rule, i, scope_kind, agent_name))
     for field in ("policy", "writer", "rules", "unclear"):
         errors.extend(f"{path}: {UNSTORABLE}" for path in unstorable(body.get(field), field))
     ids = Counter(r["rule_id"] for r in rules if isinstance(r, dict) and isinstance(r.get("rule_id"), str))
@@ -468,6 +478,17 @@ def check_write(body: Any, *, scope_kind: str, agent_name: str = "", stored: boo
         _with_risk_level(rules),
         [dict(u) for u in unclear],
     )
+
+
+def _rule_schema_reasons(rule: dict[str, Any], i: int, scope_kind: str, agent_name: str) -> list[str]:
+    """Every way one rule whose shape check passed fails ``$defs/rule``, keyed as compose
+    keys it (:meth:`Write.keyed_rules`), each as ``rules/<i>/<field>: <message>``."""
+    placeholder = Write(scope_kind, agent_name, {"name": "-", "version": "-"}, "-", _with_risk_level([rule]), [])
+    reasons = []
+    for error in rule_schema_errors(placeholder.keyed_rules()[0]):
+        path = "/".join(str(p) for p in error.absolute_path)
+        reasons.append(f"rules/{i}{'/' + path if path else ''}: {error.message}")
+    return reasons
 
 
 @dataclasses.dataclass(frozen=True)

@@ -84,7 +84,7 @@ def test_unless_compiles_to_a_function_the_rule_negates() -> None:
     assert "not _unless_0(flow)" in rego
     assert rego.count("_unless_0(flow) if {") == 2
     assert 'count([r | some r in p.user_roles; r in ["tester"]]) > 0' in rego
-    assert 'every a in flow.processing_agents { a.agent_name in ["support-bot"] }' in rego
+    assert 'every a in exempting { a.agent_name in ["support-bot"] }' in rego
 
 
 def test_each_rules_exception_is_its_own_function() -> None:
@@ -144,10 +144,10 @@ def test_a_permissive_rules_exception_for_agents_is_met_when_any_agent_is_listed
     rule = _written(unless={"processing_agents": ["support-bot"]})
     rule["rule_decision"] = {**rule["rule_decision"], "enforcement_type": enforcement}
     rego = _compile(rule)
-    named = 'object.get(flow, "processing_agents", [])'
+    named = 'object.get(flow, "verified_processing_agents", object.get(flow, "processing_agents", []))'
     assert f"_unless_0(flow) if {{\n    count({named}) == 0\n}}" in rego
     assert f'_unless_0(flow) if {{\n    some a in {named}\n    a.agent_name in ["support-bot"]\n}}' in rego
-    assert "every a in flow.processing_agents" not in rego
+    assert "every a in" not in rego
 
 
 @pytest.mark.parametrize("enforcement", ["block", "mask", "require_approval", "quarantine", "new", None])
@@ -158,8 +158,10 @@ def test_a_restrictive_or_unknown_rules_exception_for_agents_is_met_only_when_ev
     rule["rule_decision"] = {**rule["rule_decision"], "enforcement_type": enforcement}
     rego = _compile(rule)
     assert (
-        "_unless_0(flow) if {\n    count(flow.processing_agents) > 0\n"
-        '    every a in flow.processing_agents { a.agent_name in ["support-bot"] }\n}'
+        "_unless_0(flow) if {\n"
+        '    exempting := object.get(flow, "verified_processing_agents", object.get(flow, "processing_agents", []))\n'
+        "    count(exempting) > 0\n"
+        '    every a in exempting { a.agent_name in ["support-bot"] }\n}'
     ) in rego
     assert "some a in" not in rego
 
@@ -211,3 +213,27 @@ def test_a_shipped_rule_keeps_its_empty_lists() -> None:
     # A shipped rule reads "all of": every value of no values holds, no condition.
     rule = {"rule_id": "DG-9", "rule_decision": dict(_DECISION), "data_items": [{"list_of_entities": []}]}
     assert "every e in [] {" in compile_policy(_policy(rule), validate=False)
+
+
+def _reversed_keys(value: Any) -> Any:
+    """*value* with every object's keys in reverse order, at any depth (what a store that
+    reorders keys, Postgres's JSONB, hands back)."""
+    if isinstance(value, dict):
+        return {key: _reversed_keys(value[key]) for key in reversed(list(value))}
+    if isinstance(value, list):
+        return [_reversed_keys(v) for v in value]
+    return value
+
+
+def test_a_written_rule_compiles_to_the_same_text_whatever_its_key_order():
+    """dg#419 re-review: the watcher compares OPA's policy with the stored one by its text, so
+    a rule read back from JSONB, its keys reordered, must compile to the text it was published
+    as."""
+    rule = _written(
+        data_items=[{"list_of_entities": ["EMAIL"], "regulatory_tags": ["PII"]}],
+        data_destinations=[{"data_destination_types": ["github"], "data_destination_categories": ["external"]}],
+        processing_agents=[{"agent_name": "ns:bot"}],
+        unless={"accessing_user_roles": ["tester"], "processing_agents": ["ns:other"]},
+    )
+    rule["rule_decision"]["reason_code"] = "x"
+    assert _compile(rule) == _compile(_reversed_keys(rule))

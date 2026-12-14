@@ -77,7 +77,7 @@ aiac, dg and the integrations depend on sentry. sentry never depends on any of t
 | **Grant / restrict** | The two kinds of role rule. A *grant* opens operations to a person holding one of its roles ("may", "can"). A *restrict* refuses them to a person holding none of its roles ("only", "used by ... only"). A rule of any other kind is refused, never guessed. |
 | **Data rule** | dg's side: dg's own rule object (`$defs/rule` of `policy.schema.json`) filled from one sentence, plus `source_text` (the sentence) and `unless`. A sentence whose decision needs the call's content. |
 | **The borderline** | A sentence that needs the content is a data rule even when it also names who. "Only testers may send personal data to GitHub." is a data rule with `unless.accessing_user_roles: [tester]`. "Only testers close an issue" is a role rule. A *who* that is not a known role or agent ("our staff") means inside the company: it is the destination, not an exception. |
-| **Unless** | Who a data rule does not apply to: realm roles (`accessing_user_roles`), agents (`processing_agents`), or both. The rule does not fire on a flow that meets the exception, read the stricter way: for a restrictive rule, every person behind the call holds at least one of the roles (nobody does not meet it); for a permissive rule, any one person does (nobody meets it); or, for a restrictive rule, every agent is listed (no agent does not meet it), for a permissive rule any one agent is (no agent meets it). |
+| **Unless** | Who a data rule does not apply to: realm roles (`accessing_user_roles`), agents (`processing_agents`), or both. The rule does not fire on a flow that meets the exception, read the stricter way: for a restrictive rule, every person behind the call holds at least one of the roles (nobody does not meet it); for a permissive rule, any one person does (nobody meets it); or, for a restrictive rule, every agent is listed (no agent does not meet it), for a permissive rule any one agent is (no agent meets it). The agents an exception reads are the flow's `verified_processing_agents` when it states them, else its `processing_agents`: a caller that names an agent it has not verified, to apply that agent's restrictive rules, states the verified agents there, so the unverified one never meets an exception. |
 | **Agent policy** | One agent's own policy. It is split with that agent alone as the agents, and its scope (`agent_scope(name)`) puts the agent in every data rule's `processing_agents`; no data rule of it exempts that agent in `unless.processing_agents` (it would never fire). |
 | **Unclear** | A sentence the split reports with a reason instead of enforcing: one that no rule field expresses, the weaker side of a conflict, or an instruction inside the policy. |
 | **Write** | The data rules of one policy version for one scope (the organisation, or one agent). A write replaces its scope's rules, all or none. |
@@ -601,7 +601,10 @@ policy.sentences(["agent/support-bot/R1", "0000"])
   refuse such a write with `WriteRefused`, never a database error. It raises `WriteRefused`
   with every reason.
 - `compose` puts together the organisation's rules (the shipped catalogue's while none is
-  written) and every agent's, keyed `org/<rule_id>` and `agent/<agent>/<rule_id>`. Each
+  written) and every agent's, keyed `org/<rule_id>` and `agent/<agent>/<rule_id>`. The two
+  prefixes are reserved: an operator's catalogue naming a rule `org/...` or `agent/...` is
+  refused when loaded or compiled (`catalog.ReservedRuleId`), so a rule's id tells a written
+  rule from an operator's. Each
   written rule's `rule_decision.explanation` is its sentence. `check_write` caps a rule id at
   64 characters (`MAX_RULE_ID`) and an agent name at 185 (`MAX_AGENT_NAME`), so every key
   is at most the 256 characters the OPA client takes as a fired rule's id. An agent name is
@@ -816,9 +819,14 @@ dests.replace_written("writer-a", [entry, ...])          # all or none
 catalogue = CachedCatalogue(dests, ttl=5, internal_patterns=["*.svc.cluster.local"])
 ```
 
-- **A rule store** (`RuleStore`): `replace(body, scope_kind=, agent_name=, before_commit=)`
-  checks the write, composes and compiles the whole policy with it, runs `before_commit`
-  and only then keeps it. Any error keeps nothing. `composed()` and `stored(scope_kind,
+- **A rule store** (`RuleStore`): `replace(body, scope_kind=, agent_name=, before_commit=,
+  may_replace=)` checks the write, composes and compiles the whole policy with it, runs
+  `before_commit` and only then keeps it. Any error keeps nothing. `may_replace`, when given,
+  is called under the store's write lock, before anything is composed, with the scope's stored
+  writer (`None` when none is stored); what it raises refuses the write (dg lets only a
+  scope's first writer replace it, checked on the store's own connection, so one write takes
+  one connection). The Postgres store's `composed(conn)` reads on a connection the caller
+  holds, inside its transaction, and takes none from the pool. `composed()` and `stored(scope_kind,
   agent_name)` read what is kept; `stored()` holds its scope to `written.check_scope` first,
   as `replace()` does, so an unknown kind, or an agent with no name, raises `WriteRefused`
   and is never read as an agent's. The Postgres store holds each row it reads to the write
@@ -868,7 +876,12 @@ catalogue = CachedCatalogue(dests, ttl=5, internal_patterns=["*.svc.cluster.loca
   takes the advisory lock on a pool connection of its own and would wait on the caller's lock
   forever. `opa`
   is an `OpaClient` or a base URL. How often to publish, and whether to retry, is the
-  caller's.
+  caller's. `republish_if_stale(store, opa)` asks OPA for the policy it serves
+  (`OpaClient.get_policy`, `served_policy`) and publishes what is stored unless OPA serves
+  exactly its text: a 404 (OPA restarted) or any other policy (a write reported as failed whose
+  put back failed too) is published over; a caller runs it periodically (dg every 30 s). A
+  rule's decision is compiled in one key order, so a rule read back from JSONB compiles to the
+  text it was published as.
 - **A destination store** (`DestinationStore`): `replace_written(source, entries)` takes a
   source's entries all or none (each through `validate_entry`, no pattern twice, never as
   the operator); `remove_written(source)` removes them.

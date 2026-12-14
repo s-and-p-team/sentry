@@ -269,6 +269,37 @@ def test_the_command_line(tmp_path, capsys):
     assert capsys.readouterr().out.strip().endswith("46 passed, 0 failed")
 
 
+def test_the_command_line_fails_on_inputs_it_cannot_read(tmp_path, capsys):
+    """dg#419 re-review: a run that evaluates nothing never passes."""
+    missing = str(tmp_path / "missing.json")
+    assert policy_text.main([missing, missing]) == 2
+    assert policy_text.main([str(FIXTURE), missing]) == 2
+    bad = tmp_path / "bad.json"
+    bad.write_text("{")
+    assert policy_text.main([str(FIXTURE), str(bad)]) == 2
+    no_scenarios = tmp_path / "fixture.json"
+    no_scenarios.write_text("{}")
+    assert policy_text.main([str(no_scenarios), str(no_scenarios)]) == 2
+    empty = tmp_path / "empty.json"
+    empty.write_text('{"scenarios": []}')
+    assert policy_text.main([str(empty), str(no_scenarios)]) == 1
+    outputs = tmp_path / "outputs.json"
+    outputs.write_text("{}")
+    assert policy_text.main([str(FIXTURE), str(outputs)]) == 1
+    assert policy_text.main([str(FIXTURE)]) == 2
+
+
+def test_the_module_runs_as_a_command(tmp_path):
+    import subprocess
+    import sys
+
+    missing = str(tmp_path / "missing.json")
+    done = subprocess.run(
+        [sys.executable, "-m", "sentry.data_rules.policy_text", missing, missing], capture_output=True
+    )
+    assert done.returncode == 2
+
+
 # --- the caller's rule ---------------------------------------------------------------------
 
 

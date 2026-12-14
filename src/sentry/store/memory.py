@@ -22,7 +22,7 @@ from sentry.data_rules.written import (
     replace_scope,
     stored_write,
 )
-from sentry.store.interfaces import BeforeCommit, check_entries, check_writer, clear_refusal, put_back
+from sentry.store.interfaces import BeforeCommit, MayReplace, check_entries, check_writer, clear_refusal, put_back
 
 log = logging.getLogger(__name__)
 
@@ -66,11 +66,15 @@ class MemoryRuleStore:
         scope_kind: str,
         agent_name: str = "",
         before_commit: BeforeCommit | None = None,
+        may_replace: MayReplace | None = None,
     ) -> ComposedPolicy:
         # The write check's Write owns what it holds (its rules, policy and unclear
         # sentences are its own, never the caller's body), so nothing is copied to keep it.
         new = check_write(body, scope_kind=scope_kind, agent_name=agent_name)
         with self._lock:
+            if may_replace is not None:
+                previous = stored_write(*self._load(), new.scope_kind, new.agent_name)
+                may_replace(None if previous is None else previous.writer)
             org, agents = replace_scope(*self._load(), new)
             composed = compose_policy(org, agents, source=self._rules_source)
             # Once before_commit has published, the keep is an assignment, which cannot

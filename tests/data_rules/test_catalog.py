@@ -737,17 +737,43 @@ def test_the_plain_sort_is_total_over_mixed_types(tmp_path):
 def test_an_envelope_already_loaded_is_listed_like_a_file(tmp_path):
     """A composed policy is an envelope in memory, not a file: ``list_rules`` and
     ``get_rule`` take it directly and give exactly what the same envelope written to a
-    file gives, and the shipped catalogue is untouched."""
+    file gives, and the shipped catalogue is untouched. (A file is an operator's catalogue,
+    whose ids may not use a written rule's prefix, so the id here is a plain one.)"""
     envelope = json.loads(json.dumps(catalog.load_rules_source()))
     first = envelope["rules"][0]
-    first["rule_id"] = "org/R1"
+    first["rule_id"] = "ORG-R1"
     envelope["rules"] = [first]
     path = tmp_path / "composed.json"
     path.write_text(json.dumps(envelope))
 
     from_memory = catalog.list_rules(source=envelope)
     assert from_memory == catalog.list_rules(source=path)
-    assert [rule["rule_id"] for rule in from_memory] == ["org/R1"]
-    assert catalog.get_rule("org/R1", source=envelope) == from_memory[0]
-    assert catalog.get_rule("org/R1") is None
+    assert [rule["rule_id"] for rule in from_memory] == ["ORG-R1"]
+    assert catalog.get_rule("ORG-R1", source=envelope) == from_memory[0]
+    assert catalog.get_rule("ORG-R1") is None
     assert catalog.bundle_version(source=envelope) == envelope.get("version", "")
+
+
+@pytest.mark.parametrize("rule_id", ["org/legacy", "agent/team:bot/R1", "agent/x"])
+def test_an_operator_catalogue_may_not_use_a_written_rules_prefix(tmp_path, rule_id):
+    """dg#419 re-review: a written rule is told from an operator's by its id (org/, agent/),
+    so an operator's catalogue naming one so is refused when loaded and when compiled."""
+    from sentry.data_rules.compile import compile_bundle
+
+    envelope = json.loads(json.dumps(catalog.load_rules_source()))
+    envelope["rules"][0]["rule_id"] = rule_id
+    path = tmp_path / "rules_source.json"
+    path.write_text(json.dumps(envelope))
+    with pytest.raises(catalog.ReservedRuleId, match="reserved"):
+        catalog.load_rules_source(path)
+    with pytest.raises(catalog.ReservedRuleId, match="reserved"):
+        compile_bundle(path)
+    # Fixed in place, it is read again (the refusal was not kept).
+    envelope["rules"][0]["rule_id"] = "org-legacy"
+    path.write_text(json.dumps(envelope) + " ")
+    assert catalog.load_rules_source(path)["rules"][0]["rule_id"] == "org-legacy"
+
+
+def test_a_composed_policy_passed_as_an_envelope_keeps_its_written_ids():
+    composed = {"rules": [{"rule_id": "org/R1"}]}
+    assert catalog.load_rules_source(composed)["rules"][0]["rule_id"] == "org/R1"

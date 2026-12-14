@@ -378,11 +378,16 @@ def test_an_empty_list_in_a_written_rule_is_refused_with_its_path(fields, path):
 def test_the_empty_lists_a_written_rule_may_carry_are_still_taken():
     # Metadata lists and an exception's lists are no condition: allowed_actions: [] is
     # what the split writes, and an unless of empty lists is no exception.
-    rule = _rule(rule_categories=[], rule_sources=[], unless={"accessing_user_roles": []})
+    rule = _rule(rule_categories=[], rule_sources=[])
     rule["rule_decision"]["allowed_actions"] = []
     kept = copy.deepcopy(rule)
     kept["rule_decision"]["risk_level"] = written.DEFAULT_RISK_LEVEL
     assert written.check_write(_write(rule), scope_kind="organisation").rules == [kept]
+    # An unless of empty lists passes the shape check, and the rule schema (minItems) refuses
+    # it, now in the write check as the compile always did (dg#419 re-review, P3).
+    with pytest.raises(written.WriteRefused) as refused:
+        written.check_write(_write(_rule(unless={"accessing_user_roles": []})), scope_kind="organisation")
+    assert refused.value.errors == ["rules/0/unless/accessing_user_roles: [] should be non-empty"]
 
 
 def test_the_write_check_and_the_compiler_read_one_statement_of_the_empty_lists(monkeypatch):
@@ -844,3 +849,25 @@ def test_a_source_text_over_the_cap_is_refused():
     at_cap = "x" * 2000
     assert written.check_write(_write(_rule(text=at_cap)), scope_kind="organisation").rules[0]["source_text"] == at_cap
     assert written.MAX_SOURCE_TEXT == 2000
+
+
+def test_a_shape_error_in_one_rule_never_hides_a_schema_error_in_another():
+    """dg#419 re-review, P3: rules[0] fails the shape check, rules[1] the rule schema alone;
+    both are named in one refusal."""
+    shape = _rule("R1", unknown_field=1)
+    schema = _rule("R2")
+    schema["rule_decision"]["confidence"] = 7
+    with pytest.raises(written.WriteRefused) as refused:
+        written.check_write(_write(shape, schema), scope_kind="organisation")
+    errors = refused.value.errors
+    assert any(e.startswith("rules[0]") for e in errors), errors
+    assert any(e.startswith("rules/1/rule_decision/confidence") for e in errors), errors
+
+
+def test_an_invalid_agent_name_never_hides_the_writes_other_errors():
+    with pytest.raises(written.WriteRefused) as refused:
+        written.check_write(
+            _write(_rule(unknown_field=1), scope=_agent_scope("bad name")), scope_kind="agent", agent_name="bad name"
+        )
+    errors = refused.value.errors
+    assert any("is not a name" in e for e in errors) and any(e.startswith("rules[0]") for e in errors), errors
