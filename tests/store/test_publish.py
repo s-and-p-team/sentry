@@ -620,3 +620,16 @@ def test_a_write_and_its_ownership_check_take_one_connection(postgres_database):
         assert [r["rule_id"] for r in composed.policy["rules"]] == ["org/R1"]
     finally:
         pool.close()
+
+
+def test_a_store_written_before_may_replace_takes_a_write_without_it():
+    """A consumer's RuleStore (or its test double, as DAM's) whose replace() takes no may_replace keeps
+    working: write_and_publish passes it only when given."""
+    from sentry.store.memory import MemoryRuleStore
+
+    class _Before(MemoryRuleStore):
+        def replace(self, body, *, scope_kind, agent_name="", before_commit=None):  # no may_replace
+            return super().replace(body, scope_kind=scope_kind, agent_name=agent_name, before_commit=before_commit)
+
+    composed = write_and_publish(_Before(), write(rule()), scope_kind=ORGANISATION, opa=_mock_opa(200, []))
+    assert composed.stored(ORGANISATION) is not None

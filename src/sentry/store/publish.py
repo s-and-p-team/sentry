@@ -92,13 +92,17 @@ def write_and_publish(
     :class:`~sentry.data_rules.written.WriteRefused` or :class:`PublishFailed` (or what
     *may_replace* raised, :meth:`~sentry.store.RuleStore.replace`), and then nothing has
     changed. Returns the policy now served, for the verdict path to hold
-    (:meth:`~sentry.data_rules.written.ComposedPolicy.sentences`)."""
+    (:meth:`~sentry.data_rules.written.ComposedPolicy.sentences`).
+
+    *may_replace* is passed to the store only when given: a :class:`~sentry.store.RuleStore`
+    written before it (a consumer's own store, or its test double) takes the write as before."""
+    extra = {} if may_replace is None else {"may_replace": may_replace}
     return store.replace(
         body,
         scope_kind=scope_kind,
         agent_name=agent_name,
         before_commit=lambda composed: publish(composed.rego, opa, policy_id=policy_id),
-        may_replace=may_replace,
+        **extra,
     )
 
 
