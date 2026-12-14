@@ -271,12 +271,13 @@ def has_a_condition(rule: Any) -> bool:
     )
 
 
-def rule_shape_errors(rule: Any, where: str = "rule") -> list[str]:
+def rule_shape_errors(rule: Any, where: str = "rule", *, empty_lists: bool = True) -> list[str]:
     """Why *rule* is not shaped as a rule written from text, each reason below *where*:
     the fields it may use, at most one ``data_items`` entry (an object, with only
     :data:`ITEM_FIELDS`, and ``entities`` absent or one entry naming only a category), at
     most one ``data_destinations`` entry (an object, with only :data:`DEST_FIELDS`), a
-    ``data_lineage`` naming ``transformations`` only, and no empty list in a condition.
+    ``data_lineage`` naming ``transformations`` only, and no empty list in a condition (not
+    checked with *empty_lists* false).
 
     The part of :func:`check_write`'s check of each rule that is about its shape, not its
     id, sentence, scope or decision: the one statement of it, which the policy-text checker
@@ -320,10 +321,11 @@ def rule_shape_errors(rule: Any, where: str = "rule") -> list[str]:
     lineage = rule.get("data_lineage")
     if lineage is not None and (not isinstance(lineage, dict) or set(lineage) != {"transformations"}):
         errors.append(f"{where}.data_lineage: names transformations only")
-    errors.extend(
-        f"{path}: an empty list, which a rule written from text never matches"
-        for path in empty_condition_lists(rule, where)
-    )
+    if empty_lists:
+        errors.extend(
+            f"{path}: an empty list, which a rule written from text never matches"
+            for path in empty_condition_lists(rule, where)
+        )
     return errors
 
 
@@ -465,9 +467,13 @@ def check_write(body: Any, *, scope_kind: str, agent_name: str = "", stored: boo
         errors.append('unclear is a list of {"text": …, "reason": …}')
     for i, rule in enumerate(rules):
         shape = _check_rule(rule, i, (scope_kind, agent_name), stored=stored)
-        # A rule its shape check passes is held to the rule schema here too, so a shape error
-        # in one rule never hides another rule's schema error (dg#419 re-review, P3).
-        errors.extend(shape or _rule_schema_reasons(rule, i, scope_kind, agent_name))
+        errors.extend(shape)
+        # Every rule is held to the rule schema here too, its shape check's failures or not:
+        # a shape error never hides a schema error, in another rule (dg#419 re-review, P3) or
+        # in the same one (a missing source_text and an unknown regulatory tag: dg#420
+        # review 3, 10). A field the shape check already refused is left out of the schema's
+        # check (_schema_checkable), so it is named once.
+        errors.extend(_rule_schema_reasons(rule, i, scope_kind, agent_name, checked=bool(shape)))
     for field in ("policy", "writer", "rules", "unclear"):
         errors.extend(f"{path}: {UNSTORABLE}" for path in unstorable(body.get(field), field))
     ids = Counter(r["rule_id"] for r in rules if isinstance(r, dict) and isinstance(r.get("rule_id"), str))
@@ -488,15 +494,48 @@ def check_write(body: Any, *, scope_kind: str, agent_name: str = "", stored: boo
     )
 
 
-def _rule_schema_reasons(rule: dict[str, Any], i: int, scope_kind: str, agent_name: str) -> list[str]:
-    """Every way one rule whose shape check passed fails ``$defs/rule``, keyed as compose
-    keys it (:meth:`Write.keyed_rules`), each as ``rules/<i>/<field>: <message>``."""
+def _rule_schema_reasons(rule: Any, i: int, scope_kind: str, agent_name: str, *, checked: bool = False) -> list[str]:
+    """Every way one rule fails ``$defs/rule``, keyed as compose keys it
+    (:meth:`Write.keyed_rules`), each as ``rules/<i>/<field>: <message>``. *checked*: the rule
+    failed its shape check, so only what that check took is held to the schema
+    (:func:`_schema_checkable`); nothing for a rule that is not an object."""
+    if checked:
+        rule = _schema_checkable(rule)
+        if rule is None:
+            return []
     placeholder = Write(scope_kind, agent_name, {"name": "-", "version": "-"}, "-", _with_risk_level([rule]), [])
     reasons = []
     for error in rule_schema_errors(placeholder.keyed_rules()[0]):
         path = "/".join(str(p) for p in error.absolute_path)
         reasons.append(f"rules/{i}{'/' + path if path else ''}: {error.message}")
     return reasons
+
+
+def _schema_checkable(rule: Any) -> dict[str, Any] | None:
+    """What of *rule*, which failed its shape check (:func:`_check_rule`), the rule schema can
+    still check: its fields of :data:`RULE_FIELDS`, each one the shape check refused left out
+    (a condition field its shape refuses, the agents a scope sets) or put in a form the schema
+    takes (a rule id, a sentence, an enforcement type or a risk level the shape check refused),
+    so each problem is named once, by the check that found it. ``None`` for a rule that is not
+    an object."""
+    if not isinstance(rule, dict):
+        return None
+    out = {k: copy.deepcopy(v) for k, v in rule.items() if k in RULE_FIELDS and k != "processing_agents"}
+    if not isinstance(out.get("rule_id"), str) or not _RULE_ID.fullmatch(out["rule_id"]):
+        out["rule_id"] = "x"
+    if not _nonempty_str(out.get("source_text")):
+        out["source_text"] = "-"
+    decision = out.get("rule_decision")
+    decision = dict(decision) if isinstance(decision, dict) else {}
+    if decision.get("enforcement_type") not in ENFORCEMENT_TYPES:
+        decision["enforcement_type"] = "block"
+    if decision.get("risk_level") not in (None, "", *RISK_LEVEL_ORDER):
+        del decision["risk_level"]
+    out["rule_decision"] = decision
+    for field in ("data_items", "data_destinations", "data_lineage"):
+        if field in out and rule_shape_errors({field: out[field]}, empty_lists=False):
+            del out[field]
+    return out
 
 
 @dataclasses.dataclass(frozen=True)

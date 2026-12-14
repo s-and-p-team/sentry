@@ -921,3 +921,30 @@ def test_a_written_rule_colliding_with_an_operator_rule_is_refused(tmp_path):
     # The organisation's write replaces the catalogue's rules: nothing left to collide with.
     org = written.check_write(_write(_rule()), scope_kind="organisation")
     written.compose_policy(org, [agent], source=path)
+
+
+def test_independent_errors_in_one_rule_are_all_reported():
+    """dg#420 review 3, 10: a missing source_text and an unknown regulatory tag in one rule
+    are both named, each once."""
+    rule = _rule("R1", data_items=[{"regulatory_tags": ["NOT-A-TAG"]}])
+    del rule["source_text"]
+    with pytest.raises(written.WriteRefused) as refused:
+        written.check_write(_write(rule), scope_kind="organisation")
+    errors = refused.value.errors
+    assert any("source_text, the sentence verbatim, is required" in e for e in errors), errors
+    assert any(e.startswith("rules/0/data_items/0/regulatory_tags/0: 'NOT-A-TAG'") for e in errors), errors
+    assert len(errors) == 2, errors
+
+
+def test_a_field_the_shape_check_refuses_is_named_once():
+    rule = _rule("R1", unknown_field=1, data_items=[{"regulatory_tags": ["PII"]}, {"regulatory_tags": ["PII"]}])
+    rule["rule_decision"]["enforcement_type"] = "allow"
+    rule["rule_decision"]["confidence"] = 7
+    with pytest.raises(written.WriteRefused) as refused:
+        written.check_write(_write(rule), scope_kind="organisation")
+    errors = refused.value.errors
+    assert any("does not use unknown_field" in e for e in errors)
+    assert any("data_items has at most one entry" in e for e in errors)
+    assert any("enforcement_type is one of" in e for e in errors)
+    assert any(e.startswith("rules/0/rule_decision/confidence") for e in errors), errors
+    assert len(errors) == 4, errors
