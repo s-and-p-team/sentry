@@ -601,7 +601,10 @@ policy.sentences(["agent/support-bot/R1", "0000"])
   refuse such a write with `WriteRefused`, never a database error. It raises `WriteRefused`
   with every reason.
 - `compose` puts together the organisation's rules (the shipped catalogue's while none is
-  written) and every agent's, keyed `org/<rule_id>` and `agent/<agent>/<rule_id>`. Each
+  written) and every agent's, keyed `org/<rule_id>` and `agent/<agent>/<rule_id>`. The two
+  prefixes are reserved: an operator's catalogue naming a rule `org/...` or `agent/...` is
+  refused when loaded or compiled (`catalog.ReservedRuleId`), so a rule's id tells a written
+  rule from an operator's. Each
   written rule's `rule_decision.explanation` is its sentence. `check_write` caps a rule id at
   64 characters (`MAX_RULE_ID`) and an agent name at 185 (`MAX_AGENT_NAME`), so every key
   is at most the 256 characters the OPA client takes as a fired rule's id. An agent name is
@@ -816,9 +819,14 @@ dests.replace_written("writer-a", [entry, ...])          # all or none
 catalogue = CachedCatalogue(dests, ttl=5, internal_patterns=["*.svc.cluster.local"])
 ```
 
-- **A rule store** (`RuleStore`): `replace(body, scope_kind=, agent_name=, before_commit=)`
-  checks the write, composes and compiles the whole policy with it, runs `before_commit`
-  and only then keeps it. Any error keeps nothing. `composed()` and `stored(scope_kind,
+- **A rule store** (`RuleStore`): `replace(body, scope_kind=, agent_name=, before_commit=,
+  may_replace=)` checks the write, composes and compiles the whole policy with it, runs
+  `before_commit` and only then keeps it. Any error keeps nothing. `may_replace`, when given,
+  is called under the store's write lock, before anything is composed, with the scope's stored
+  writer (`None` when none is stored); what it raises refuses the write (dg lets only a
+  scope's first writer replace it, checked on the store's own connection, so one write takes
+  one connection). The Postgres store's `composed(conn)` reads on a connection the caller
+  holds, inside its transaction, and takes none from the pool. `composed()` and `stored(scope_kind,
   agent_name)` read what is kept; `stored()` holds its scope to `written.check_scope` first,
   as `replace()` does, so an unknown kind, or an agent with no name, raises `WriteRefused`
   and is never read as an agent's. The Postgres store holds each row it reads to the write
@@ -868,7 +876,12 @@ catalogue = CachedCatalogue(dests, ttl=5, internal_patterns=["*.svc.cluster.loca
   takes the advisory lock on a pool connection of its own and would wait on the caller's lock
   forever. `opa`
   is an `OpaClient` or a base URL. How often to publish, and whether to retry, is the
-  caller's.
+  caller's. `republish_if_stale(store, opa)` asks OPA for the policy it serves
+  (`OpaClient.get_policy`, `served_policy`) and publishes what is stored unless OPA serves
+  exactly its text: a 404 (OPA restarted) or any other policy (a write reported as failed whose
+  put back failed too) is published over; a caller runs it periodically (dg every 30 s). A
+  rule's decision is compiled in one key order, so a rule read back from JSONB compiles to the
+  text it was published as.
 - **A destination store** (`DestinationStore`): `replace_written(source, entries)` takes a
   source's entries all or none (each through `validate_entry`, no pattern twice, never as
   the operator); `remove_written(source)` removes them.
