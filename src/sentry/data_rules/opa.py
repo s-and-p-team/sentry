@@ -452,6 +452,32 @@ class OpaClient:
         if response.status_code != 200:
             raise OpaRequestError(f"OPA did not take the policy ({response.status_code})", detail=_brief(response.text))
 
+    def get_policy(self, *, policy_id: str = DEFAULT_POLICY_ID) -> str | None:
+        """The text of the policy *policy_id* OPA serves (``GET /v1/policies/<id>``, its
+        ``raw``), or ``None`` when OPA has none by that id (404: it restarted with no policy).
+        Once, with no retry. :class:`OpaTimeoutError` or :class:`OpaRequestError` when OPA
+        could not be reached or answered anything else; :class:`OpaResponseError` when its
+        answer has no policy text."""
+        try:
+            response = self._http_client.get(f"/v1/policies/{policy_id}")
+        except httpx.TimeoutException as exc:
+            raise OpaTimeoutError(
+                f"OPA did not respond to the policy GET ({type(exc).__name__})", detail=_brief(str(exc))
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise OpaRequestError(f"OPA could not be reached ({type(exc).__name__})", detail=_brief(str(exc))) from exc
+        if response.status_code == 404:
+            return None
+        if response.status_code != 200:
+            raise OpaRequestError(f"OPA answered {response.status_code} for the policy", detail=_brief(response.text))
+        try:
+            raw = response.json()["result"]["raw"]
+        except (ValueError, KeyError, TypeError) as exc:
+            raise OpaResponseError(f"OPA's policy answer has no text ({type(exc).__name__})") from exc
+        if not isinstance(raw, str):
+            raise OpaResponseError("OPA's policy answer has no text")
+        return raw
+
 
 def create_opa_client(
     *,

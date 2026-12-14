@@ -214,3 +214,26 @@ def test_a_shipped_rule_keeps_its_empty_lists() -> None:
     rule = {"rule_id": "DG-9", "rule_decision": dict(_DECISION), "data_items": [{"list_of_entities": []}]}
     assert "every e in [] {" in compile_policy(_policy(rule), validate=False)
 
+
+def _reversed_keys(value: Any) -> Any:
+    """*value* with every object's keys in reverse order, at any depth (what a store that
+    reorders keys, Postgres's JSONB, hands back)."""
+    if isinstance(value, dict):
+        return {key: _reversed_keys(value[key]) for key in reversed(list(value))}
+    if isinstance(value, list):
+        return [_reversed_keys(v) for v in value]
+    return value
+
+
+def test_a_written_rule_compiles_to_the_same_text_whatever_its_key_order():
+    """dg#419 re-review: the watcher compares OPA's policy with the stored one by its text, so
+    a rule read back from JSONB, its keys reordered, must compile to the text it was published
+    as."""
+    rule = _written(
+        data_items=[{"list_of_entities": ["EMAIL"], "regulatory_tags": ["PII"]}],
+        data_destinations=[{"data_destination_types": ["github"], "data_destination_categories": ["external"]}],
+        processing_agents=[{"agent_name": "ns:bot"}],
+        unless={"accessing_user_roles": ["tester"], "processing_agents": ["ns:other"]},
+    )
+    rule["rule_decision"]["reason_code"] = "x"
+    assert _compile(rule) == _compile(_reversed_keys(rule))

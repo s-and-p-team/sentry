@@ -715,7 +715,16 @@ def _stated_decision(decision: Any) -> Any:
     if not isinstance(decision, dict):
         return decision
     level = stated_risk_level(decision.get("risk_level"))
-    return decision if level == decision.get("risk_level") else {**decision, "risk_level": level}
+    stated = decision if level == decision.get("risk_level") else {**decision, "risk_level": level}
+    # In one key order whatever order it was given in (the shipped catalogue's, then any
+    # other key sorted): a rule read back from a store that reorders keys (Postgres's JSONB)
+    # compiles to the same text as when it was written, so OPA's policy can be compared with
+    # the stored one by its text (sentry.store.republish_if_stale).
+    known = [key for key in _DECISION_KEY_ORDER if key in stated]
+    return {key: stated[key] for key in known + sorted(k for k in stated if k not in _DECISION_KEY_ORDER)}
+
+
+_DECISION_KEY_ORDER = ("risk_level", "enforcement_type", "allowed_actions", "explanation", "confidence")
 
 
 def _combining_block(policy: dict[str, Any]) -> str:
