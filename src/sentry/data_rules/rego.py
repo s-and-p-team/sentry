@@ -72,7 +72,14 @@ from sentry.severity import (
     stated_risk_level,
 )
 
-__all__ = ["EXEMPTION_AGENTS", "FALLBACK_RULE_ID", "compile_policy", "schema_errors", "validate_rule"]
+__all__ = [
+    "EXEMPTION_AGENTS",
+    "FALLBACK_RULE_ID",
+    "compile_policy",
+    "rule_schema_errors",
+    "schema_errors",
+    "validate_rule",
+]
 
 # The rule id the compiled bundle's ``default policy_decision`` reports in
 # ``triggered_rules`` to say "no catalog rule fired". A sentinel, not a rule:
@@ -123,6 +130,12 @@ def _shipped_rule_validator() -> jsonschema.protocols.Validator:
     cls = jsonschema.validators.validator_for(schema)
     cls.check_schema(rule)
     return cls(rule)
+
+
+def rule_schema_errors(rule: Any) -> list[jsonschema.ValidationError]:
+    """Every way *rule* fails ``$defs/rule`` of the shipped schema, as :func:`schema_errors`
+    names a policy's: one per failing keyword, each its own ``best_match``."""
+    return [jsonschema.exceptions.best_match([error]) for error in _shipped_rule_validator().iter_errors(rule)]
 
 
 def validate_rule(rule: Any) -> None:
