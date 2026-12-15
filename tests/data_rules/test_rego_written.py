@@ -283,3 +283,15 @@ def json_lit(value: str) -> str:
     import json
 
     return json.dumps(value)
+
+
+def test_the_revision_helper_reproduces_the_revision_a_compiled_module_states() -> None:
+    """dg#420 review 4, 5: ``policy_revision`` of the module as compiled is the revision its
+    decisions report, for the shipped catalogue and for a written policy."""
+    from sentry.data_rules.compile import compile_bundle
+    from sentry.data_rules.rego import policy_revision
+
+    shipped = compile_bundle()
+    assert _revisions(shipped) == {policy_revision(shipped)}
+    written = _compile(_written())
+    assert _revisions(written) == {policy_revision(written)}

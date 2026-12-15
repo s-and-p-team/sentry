@@ -59,6 +59,7 @@ from __future__ import annotations
 import functools
 import hashlib
 import json
+import re
 from typing import Any
 
 import jsonschema
@@ -939,17 +940,27 @@ def compile_policy(
     return _with_revision("\n".join(parts).rstrip() + "\n")
 
 
+# A revision as a compiled module states it: only as the value of the ``"policy_revision"``
+# key, which no string literal of the policy's can hold unescaped (``_lit`` escapes quotes).
+_STATED_REVISION = re.compile(r'"policy_revision": "[0-9a-f]{32}"')
+_PLACEHOLDER_REVISION = f'"policy_revision": {json.dumps(_REVISION_PLACEHOLDER)}'
+
+
 def policy_revision(rego: str) -> str:
     """The revision a compiled module states in every decision (``policy_revision``): the first
     32 hex digits of the SHA-256 of the module as compiled, its own revision left as the
     placeholder. Two policies that compile to different Rego have different revisions, even
     when they state the same ``version`` (a writer that replaced its rules and kept its
     policy's name and version), so a caller comparing two answers can tell whether one policy
-    gave both."""
-    return hashlib.sha256(rego.encode()).hexdigest()[:32]
+    gave both.
+
+    *rego* may be the module as :func:`compile_policy` returns it, its revision already
+    stated: the stated revision is put back as the placeholder before hashing, so
+    ``policy_revision(compile_policy(...))`` is the revision OPA's answers report."""
+    unstated = _STATED_REVISION.sub(lambda _m: _PLACEHOLDER_REVISION, rego)
+    return hashlib.sha256(unstated.encode()).hexdigest()[:32]
 
 
 def _with_revision(rego: str) -> str:
     """*rego* with each decision's placeholder revision replaced by :func:`policy_revision`."""
-    placeholder = f'"policy_revision": {_lit(_REVISION_PLACEHOLDER)}'
-    return rego.replace(placeholder, f'"policy_revision": {_lit(policy_revision(rego))}')
+    return rego.replace(_PLACEHOLDER_REVISION, f'"policy_revision": {_lit(policy_revision(rego))}')

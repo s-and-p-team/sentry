@@ -640,7 +640,9 @@ policy.sentences(["agent/support-bot/R1", "0000"])
   deterministic, bounded, and changed by any agent's write. The client's
   `OpaDecision.policy_version` is it.
 - Every decision also carries `policy_revision` (`OpaDecision.policy_revision`): 32 hex
-  digits of the SHA-256 of the compiled module (`rego.policy_revision`). A writer can replace
+  digits of the SHA-256 of the compiled module, its own revision left out
+  (`rego.policy_revision`; `policy_revision(compile_bundle())` is the revision the module's
+  answers report, so a consumer can verify the module it published). A writer can replace
   its rules and keep its policy's name and version, so two answers that state one
   `policy_version` may still come from two policies; their revisions differ. A caller that
   combines two answers compares revisions, not versions. And `rule_origins`
@@ -665,8 +667,9 @@ takes, an item's `entities` absent or exactly one entry naming only a `category`
 is read, so a second data item fails as the write refuses it. Before its meaning is
 compared, the output is held to dg's whole write check (`write_problems`, which runs
 `written.check_write` on the output's rules and unclear sentences as a write of the
-scenario's scope): a rule with no `rule_id`, an id given twice, or a rule the rule schema
-refuses fails the scenario, so success means a rule dg's write takes. Its sentence, scope and
+scenario's scope, each as received, never defaulted): a rule with no `rule_id`, an id given
+twice, a rule the rule schema refuses, `rules` missing or null, or `unclear` null (it may be
+omitted, as the write allows) fails the scenario, so success means a rule dg's write takes. Its sentence, scope and
 decision are compared with the scenario. A malformed output (rules, routes or
 unclear entries that are not objects or lists) fails its scenario, never raises. It also
 holds the caller's rule for the first version:

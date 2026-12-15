@@ -288,9 +288,13 @@ def write_problems(scenario: dict[str, Any], output: dict[str, Any]) -> list[str
         "policy": output.get("policy", {"name": "policy", "version": "checked"}),
         "scope": expected,
         "writer": output.get("writer", "policy-text checker"),
-        "rules": output.get("rules") or [],
-        "unclear": output.get("unclear") or [],
     }
+    # The rules and the unclear sentences go to the write as received, never defaulted: a
+    # null (or missing) ``rules`` and a null ``unclear`` are refused by the write as by dg's
+    # endpoint (dg#420 review 4, 9). Only ``unclear`` may be omitted, as the write allows.
+    for field in ("rules", "unclear"):
+        if field in output:
+            body[field] = output[field]
     try:
         written.check_write(body, scope_kind=kind, agent_name=name)
     except written.WriteRefused as refused:
@@ -301,7 +305,8 @@ def write_problems(scenario: dict[str, Any], output: dict[str, Any]) -> list[str
 def check_output(scenario: dict[str, Any], output: dict[str, Any]) -> MatchResult:
     """*output* against *scenario*: its scope (:func:`check_scope`; an output with no
     ``scope`` fails), then whether dg's write takes it (:func:`write_problems`: a rule with no
-    ``rule_id``, an id given twice, a shape or schema error), and only then, when it does,
+    ``rule_id``, an id given twice, a shape or schema error, ``rules`` missing or not a list,
+    ``unclear`` present but not a list), and only then, when it does,
     its rules' meaning (:func:`check_rules`), its unclear sentences and where it sent the
     others. An output the write refuses fails, whatever it means: dg could not enforce it."""
     if not isinstance(output, dict):
