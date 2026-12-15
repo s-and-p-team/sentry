@@ -36,6 +36,8 @@ import jsonschema
 from sentry.data_rules import catalog
 from sentry.data_rules.opa import _MAX_IDENTIFIER
 from sentry.data_rules.rego import (
+    ORIGIN_OPERATOR,
+    ORIGIN_WRITTEN,
     compile_policy,
     empty_condition_lists,
     rule_schema_errors,
@@ -50,6 +52,8 @@ log = logging.getLogger(__name__)
 __all__ = [
     "ORGANISATION",
     "AGENT",
+    "ORIGIN_OPERATOR",
+    "ORIGIN_WRITTEN",
     "ENFORCEMENT_TYPES",
     "DEFAULT_RISK_LEVEL",
     "WRITTEN_COMBINING_MODE",
@@ -186,11 +190,15 @@ class Write:
 
     def keyed_rules(self) -> list[dict[str, Any]]:
         """The rules as dg compiles them: keyed by scope, the explanation the
-        sentence, an agent's scope its ``processing_agents``."""
+        sentence, an agent's scope its ``processing_agents``, and their origin
+        :data:`ORIGIN_WRITTEN` (``rule_origin``, which every decision states for each fired
+        rule: a consumer tells a written rule by it, never by its key; a write cannot state
+        it, :data:`RULE_FIELDS`)."""
         out = []
         for rule in self.rules:
             keyed = copy.deepcopy(rule)
             keyed["rule_id"] = self.prefix + rule["rule_id"]
+            keyed["rule_origin"] = ORIGIN_WRITTEN
             keyed.setdefault("rule_name", keyed["rule_id"])
             keyed.setdefault("rule_categories", [])
             keyed.setdefault(
@@ -263,12 +271,13 @@ def has_a_condition(rule: Any) -> bool:
     )
 
 
-def rule_shape_errors(rule: Any, where: str = "rule") -> list[str]:
+def rule_shape_errors(rule: Any, where: str = "rule", *, empty_lists: bool = True) -> list[str]:
     """Why *rule* is not shaped as a rule written from text, each reason below *where*:
     the fields it may use, at most one ``data_items`` entry (an object, with only
     :data:`ITEM_FIELDS`, and ``entities`` absent or one entry naming only a category), at
     most one ``data_destinations`` entry (an object, with only :data:`DEST_FIELDS`), a
-    ``data_lineage`` naming ``transformations`` only, and no empty list in a condition.
+    ``data_lineage`` naming ``transformations`` only, and no empty list in a condition (not
+    checked with *empty_lists* false).
 
     The part of :func:`check_write`'s check of each rule that is about its shape, not its
     id, sentence, scope or decision: the one statement of it, which the policy-text checker
@@ -312,10 +321,11 @@ def rule_shape_errors(rule: Any, where: str = "rule") -> list[str]:
     lineage = rule.get("data_lineage")
     if lineage is not None and (not isinstance(lineage, dict) or set(lineage) != {"transformations"}):
         errors.append(f"{where}.data_lineage: names transformations only")
-    errors.extend(
-        f"{path}: an empty list, which a rule written from text never matches"
-        for path in empty_condition_lists(rule, where)
-    )
+    if empty_lists:
+        errors.extend(
+            f"{path}: an empty list, which a rule written from text never matches"
+            for path in empty_condition_lists(rule, where)
+        )
     return errors
 
 
@@ -457,9 +467,13 @@ def check_write(body: Any, *, scope_kind: str, agent_name: str = "", stored: boo
         errors.append('unclear is a list of {"text": …, "reason": …}')
     for i, rule in enumerate(rules):
         shape = _check_rule(rule, i, (scope_kind, agent_name), stored=stored)
-        # A rule its shape check passes is held to the rule schema here too, so a shape error
-        # in one rule never hides another rule's schema error (dg#419 re-review, P3).
-        errors.extend(shape or _rule_schema_reasons(rule, i, scope_kind, agent_name))
+        errors.extend(shape)
+        # Every rule is held to the rule schema here too, its shape check's failures or not:
+        # a shape error never hides a schema error, in another rule (dg#419 re-review, P3) or
+        # in the same one (a missing source_text and an unknown regulatory tag: dg#420
+        # review 3, 10). A field the shape check already refused is left out of the schema's
+        # check (_schema_checkable), so it is named once.
+        errors.extend(_rule_schema_reasons(rule, i, scope_kind, agent_name, checked=bool(shape)))
     for field in ("policy", "writer", "rules", "unclear"):
         errors.extend(f"{path}: {UNSTORABLE}" for path in unstorable(body.get(field), field))
     ids = Counter(r["rule_id"] for r in rules if isinstance(r, dict) and isinstance(r.get("rule_id"), str))
@@ -480,15 +494,48 @@ def check_write(body: Any, *, scope_kind: str, agent_name: str = "", stored: boo
     )
 
 
-def _rule_schema_reasons(rule: dict[str, Any], i: int, scope_kind: str, agent_name: str) -> list[str]:
-    """Every way one rule whose shape check passed fails ``$defs/rule``, keyed as compose
-    keys it (:meth:`Write.keyed_rules`), each as ``rules/<i>/<field>: <message>``."""
+def _rule_schema_reasons(rule: Any, i: int, scope_kind: str, agent_name: str, *, checked: bool = False) -> list[str]:
+    """Every way one rule fails ``$defs/rule``, keyed as compose keys it
+    (:meth:`Write.keyed_rules`), each as ``rules/<i>/<field>: <message>``. *checked*: the rule
+    failed its shape check, so only what that check took is held to the schema
+    (:func:`_schema_checkable`); nothing for a rule that is not an object."""
+    if checked:
+        rule = _schema_checkable(rule)
+        if rule is None:
+            return []
     placeholder = Write(scope_kind, agent_name, {"name": "-", "version": "-"}, "-", _with_risk_level([rule]), [])
     reasons = []
     for error in rule_schema_errors(placeholder.keyed_rules()[0]):
         path = "/".join(str(p) for p in error.absolute_path)
         reasons.append(f"rules/{i}{'/' + path if path else ''}: {error.message}")
     return reasons
+
+
+def _schema_checkable(rule: Any) -> dict[str, Any] | None:
+    """What of *rule*, which failed its shape check (:func:`_check_rule`), the rule schema can
+    still check: its fields of :data:`RULE_FIELDS`, each one the shape check refused left out
+    (a condition field its shape refuses, the agents a scope sets) or put in a form the schema
+    takes (a rule id, a sentence, an enforcement type or a risk level the shape check refused),
+    so each problem is named once, by the check that found it. ``None`` for a rule that is not
+    an object."""
+    if not isinstance(rule, dict):
+        return None
+    out = {k: copy.deepcopy(v) for k, v in rule.items() if k in RULE_FIELDS and k != "processing_agents"}
+    if not isinstance(out.get("rule_id"), str) or not _RULE_ID.fullmatch(out["rule_id"]):
+        out["rule_id"] = "x"
+    if not _nonempty_str(out.get("source_text")):
+        out["source_text"] = "-"
+    decision = out.get("rule_decision")
+    decision = dict(decision) if isinstance(decision, dict) else {}
+    if decision.get("enforcement_type") not in ENFORCEMENT_TYPES:
+        decision["enforcement_type"] = "block"
+    if decision.get("risk_level") not in (None, "", *RISK_LEVEL_ORDER):
+        del decision["risk_level"]
+    out["rule_decision"] = decision
+    for field in ("data_items", "data_destinations", "data_lineage"):
+        if field in out and rule_shape_errors({field: out[field]}, empty_lists=False):
+            del out[field]
+    return out
 
 
 @dataclasses.dataclass(frozen=True)
@@ -804,14 +851,40 @@ def compile_composed(policy: dict[str, Any]) -> str:
     """Compile with dg's compiler, after the schema check; a failure is the write's
     refusal. A policy that fails the schema is refused with every error, each by its path
     (``rules/<i>/<field>: <message>``; :func:`~sentry.data_rules.rego.schema_errors`), not
-    only the first: every invalid rule of a write is named in one refusal."""
-    errors = schema_errors(policy)
+    only the first: every invalid rule of a write is named in one refusal.
+
+    A written rule whose key is also another rule's id (an operator's catalogue naming a rule
+    ``agent/<agent>/<id>``, say, while that agent writes ``<id>``) is refused too
+    (:func:`_collisions`): one id would name two rules of two origins, and a decision could not
+    say which fired. Fail closed and explicit: the write is refused, naming the id; a stored
+    policy that collides with a catalogue changed since is not composed (its store's read
+    raises the refusal), so OPA keeps the policy it serves."""
+    errors = schema_errors(policy) + _collisions(policy)
     if errors:
-        raise WriteRefused([_schema_reason(error) for error in errors])
+        raise WriteRefused([e if isinstance(e, str) else _schema_reason(e) for e in errors])
     try:
         return compile_policy(policy, validate=False)
     except (NotImplementedError, ValueError) as exc:
         raise WriteRefused([str(exc)]) from exc
+
+
+def _collisions(policy: Any) -> list[str]:
+    """Why *policy* names one id for a written rule and another rule: each such id once, in
+    order. Operator rules sharing an id among themselves are the catalogue's own (compiled as
+    before)."""
+    rules = policy.get("rules") if isinstance(policy, dict) else None
+    if not isinstance(rules, list):
+        return []
+    seen: dict[str, list[Any]] = {}
+    for rule in rules:
+        if isinstance(rule, dict) and isinstance(rule.get("rule_id"), str):
+            seen.setdefault(rule["rule_id"], []).append(rule.get("rule_origin", ORIGIN_OPERATOR))
+    return [
+        f"rule id {_clip(rule_id, 300)!r} names a written rule and an operator's rule: rename the operator's rule "
+        "in the catalogue, or write the rule under another id"
+        for rule_id, origins in seen.items()
+        if len(origins) > 1 and ORIGIN_WRITTEN in origins
+    ]
 
 
 def _schema_reason(error: jsonschema.ValidationError) -> str:

@@ -33,6 +33,7 @@ from typing import Any
 
 import httpx
 
+from sentry.data_rules.rego import RULE_ORIGINS
 from sentry.util.text import is_text
 from sentry.util.upstream import attempts, is_transient, retry_after
 
@@ -137,6 +138,15 @@ class OpaDecision:
     #: Each fired rule written from text, by id, to its sentence, as the policy OPA serves
     #: states it (``rule_explanations``); empty for a policy compiled before it was emitted.
     rule_explanations: dict[str, str] = dataclasses.field(default_factory=dict)
+    #: Each fired rule, by id, to its origin (``rule_origins``: :data:`~sentry.data_rules.rego.ORIGIN_OPERATOR`
+    #: or :data:`~sentry.data_rules.rego.ORIGIN_WRITTEN`); empty for a policy compiled before it
+    #: was emitted, and a rule it does not name is an operator's.
+    rule_origins: dict[str, str] = dataclasses.field(default_factory=dict)
+    #: The revision of the compiled policy that answered (``policy_revision``:
+    #: :func:`sentry.data_rules.rego.policy_revision`), distinct for two policies that compile
+    #: differently whatever their ``policy_version``; ``None`` for a policy compiled before it
+    #: was emitted.
+    policy_revision: str | None = None
 
 
 _SHOWN = 300  # characters of what OPA answered kept as an error's detail, never in its message
@@ -217,6 +227,17 @@ def _explanations(result: dict[str, Any]) -> dict[str, str]:
     return dict(value)
 
 
+def _origins(result: dict[str, Any]) -> dict[str, str]:
+    value = result.get("rule_origins")
+    if value is None:
+        return {}
+    if not isinstance(value, dict) or not all(_is_identifier(k) and v in RULE_ORIGINS for k, v in value.items()):
+        raise OpaResponseError(
+            f"OPA result 'rule_origins' must map rule ids to one of {', '.join(RULE_ORIGINS)}", detail=_brief(result)
+        )
+    return dict(value)
+
+
 def _confidence(result: dict[str, Any]) -> float | None:
     value = result.get("confidence")
     if value is None:
@@ -261,6 +282,8 @@ def _parse_decision(body: Any) -> OpaDecision:
         confidence=_confidence(result),
         policy_version=_optional_str(result, "policy_version"),
         rule_explanations=_explanations(result),
+        rule_origins=_origins(result),
+        policy_revision=_optional_str(result, "policy_revision", _is_identifier),
     )
 
 

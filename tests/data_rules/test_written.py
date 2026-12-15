@@ -871,3 +871,80 @@ def test_an_invalid_agent_name_never_hides_the_writes_other_errors():
         )
     errors = refused.value.errors
     assert any("is not a name" in e for e in errors) and any(e.startswith("rules[0]") for e in errors), errors
+
+
+# --- a rule's origin (dg#420 review 3, 12) ---------------------------------------------
+
+
+def test_a_written_rule_carries_its_origin_and_a_catalogue_rule_carries_none():
+    org = written.check_write(_write(_rule()), scope_kind="organisation")
+    agent = written.check_write(_write(_rule(), scope=_agent_scope("bot")), scope_kind="agent", agent_name="bot")
+    assert [r["rule_origin"] for r in written.compose(org, [agent])["rules"]] == ["written", "written"]
+    shipped = written.compose(None, [agent])
+    assert [r.get("rule_origin", written.ORIGIN_OPERATOR) for r in shipped["rules"]][-1] == "written"
+    assert all("rule_origin" not in r for r in shipped["rules"][:-1])
+
+
+def test_a_write_cannot_state_its_rules_origin():
+    with pytest.raises(written.WriteRefused, match="does not use rule_origin"):
+        written.check_write(_write(_rule(rule_origin="operator")), scope_kind="organisation")
+
+
+def _catalogue_with(tmp_path, *rule_ids):
+    envelope = copy.deepcopy(catalog.load_rules_source())
+    first = envelope["rules"][0]
+    envelope["rules"] = [{**copy.deepcopy(first), "rule_id": rule_id} for rule_id in rule_ids]
+    path = tmp_path / "catalogue.json"
+    path.write_text(json.dumps(envelope))
+    return path
+
+
+def test_an_operator_catalogue_naming_a_written_rules_prefix_loads_and_composes(tmp_path):
+    """The reserved prefixes are gone: an operator's org/legacy is an operator's rule, with
+    written policies off (the catalogue alone) and on (composed with an agent's write)."""
+    path = _catalogue_with(tmp_path, "org/legacy", "agent/bot/R9")
+    assert [r["rule_id"] for r in catalog.list_rules(source=path)] == ["org/legacy", "agent/bot/R9"]
+    from sentry.data_rules.compile import compile_bundle
+
+    assert "_rule_origins := {}" in compile_bundle(path)
+    agent = written.check_write(_write(_rule(), scope=_agent_scope("bot")), scope_kind="agent", agent_name="bot")
+    composed = written.compose_policy(None, [agent], source=path)
+    assert '_rule_origins := {"agent/bot/R1": "written"}' in composed.rego
+
+
+def test_a_written_rule_colliding_with_an_operator_rule_is_refused(tmp_path):
+    """One id for two rules of two origins: the write is refused, naming the id."""
+    path = _catalogue_with(tmp_path, "agent/bot/R1")
+    agent = written.check_write(_write(_rule(), scope=_agent_scope("bot")), scope_kind="agent", agent_name="bot")
+    with pytest.raises(written.WriteRefused, match="'agent/bot/R1' names a written rule and an operator's rule"):
+        written.compose_policy(None, [agent], source=path)
+    # The organisation's write replaces the catalogue's rules: nothing left to collide with.
+    org = written.check_write(_write(_rule()), scope_kind="organisation")
+    written.compose_policy(org, [agent], source=path)
+
+
+def test_independent_errors_in_one_rule_are_all_reported():
+    """dg#420 review 3, 10: a missing source_text and an unknown regulatory tag in one rule
+    are both named, each once."""
+    rule = _rule("R1", data_items=[{"regulatory_tags": ["NOT-A-TAG"]}])
+    del rule["source_text"]
+    with pytest.raises(written.WriteRefused) as refused:
+        written.check_write(_write(rule), scope_kind="organisation")
+    errors = refused.value.errors
+    assert any("source_text, the sentence verbatim, is required" in e for e in errors), errors
+    assert any(e.startswith("rules/0/data_items/0/regulatory_tags/0: 'NOT-A-TAG'") for e in errors), errors
+    assert len(errors) == 2, errors
+
+
+def test_a_field_the_shape_check_refuses_is_named_once():
+    rule = _rule("R1", unknown_field=1, data_items=[{"regulatory_tags": ["PII"]}, {"regulatory_tags": ["PII"]}])
+    rule["rule_decision"]["enforcement_type"] = "allow"
+    rule["rule_decision"]["confidence"] = 7
+    with pytest.raises(written.WriteRefused) as refused:
+        written.check_write(_write(rule), scope_kind="organisation")
+    errors = refused.value.errors
+    assert any("does not use unknown_field" in e for e in errors)
+    assert any("data_items has at most one entry" in e for e in errors)
+    assert any("enforcement_type is one of" in e for e in errors)
+    assert any(e.startswith("rules/0/rule_decision/confidence") for e in errors), errors
+    assert len(errors) == 4, errors

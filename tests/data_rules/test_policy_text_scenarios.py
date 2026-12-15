@@ -107,8 +107,8 @@ def test_written_rules_combine_most_restrictive_under_a_first_fires_catalogue(op
     _, agents = _write(scenario)
     policy = written.compose(org, agents, source=source)
     assert policy["rule_combining_mode"] == "most_restrictive"
-    assert [r["rule_id"] for r in policy["rules"]] == ["org/M1", "agent/qa-signoff/R1"]
+    assert [r["rule_id"] for r in policy["rules"]] == ["org/M1", "agent/team1:qa-signoff/R1"]
     assert opa.put_policy(written.compile_composed(policy)).status_code == 200
     decision = opa.decide(scenario["probes"][0]["opa_input"])
-    assert sorted(decision.triggered_rules) == ["agent/qa-signoff/R1", "org/M1"]
+    assert sorted(decision.triggered_rules) == ["agent/team1:qa-signoff/R1", "org/M1"]
     assert decision.enforcement_type == "block"

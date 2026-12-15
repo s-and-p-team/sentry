@@ -18,9 +18,10 @@ Interface::
 split produced for its text, shaped as dg's rules write
 (``{"scope": {...}, "rules": [...], "unclear": [{"text", "reason"}], ...}``). Its
 ``scope`` must be the scenario's (an agent's scenario submitted as the organisation's
-fails), and each rule is held to the shape the write takes (at most one data item, one
-destination and one entity category, each an object: every entry is read, not only the
-first). It may also carry ``"elsewhere": [{"text", "to"}]`` for sentences it sent
+fails), and the output is held to dg's write check first (:func:`write_problems`:
+every rule has a ``rule_id``, unique, and passes the write's shape and schema checks): an
+output the write refuses fails, whatever it means. So every scenario whose expected output
+passes is one dg's write endpoint takes. It may also carry ``"elsewhere": [{"text", "to"}]`` for sentences it sent
 to another component
 (an access-control sentence to aiac). :func:`check_all` runs a whole fixture;
 ``python -m sentry.data_rules.policy_text <fixture> <outputs>``
@@ -53,6 +54,7 @@ __all__ = [
     "scope_problems",
     "check_unclear",
     "check_elsewhere",
+    "write_problems",
     "check_output",
     "check_all",
     "load_fixture",
@@ -267,12 +269,47 @@ def check_scope(scenario: dict[str, Any], output: dict[str, Any]) -> list[str]:
     return scope_problems(scenario.get("scope"), output.get("scope"))
 
 
+def write_problems(scenario: dict[str, Any], output: dict[str, Any]) -> list[str]:
+    """Why dg's write would refuse *output* for *scenario*'s scope: the write's own check
+    (:func:`sentry.data_rules.written.check_write`: each rule's required ``rule_id``, unique in
+    the write, its sentence, shape, decision and the rule schema, and the unclear sentences),
+    run on the output's ``rules`` and ``unclear`` as a write of the scenario's scope. The
+    output's ``policy`` and ``writer`` are checked when it states them; otherwise a
+    placeholder stands for each (the split's caller supplies them). Empty when the write
+    takes it. The scope itself is :func:`check_scope`'s."""
+    scope = scenario.get("scope") or {}
+    if scope.get("kind") == written.AGENT:
+        agents = scope.get("processing_agents") or [""]
+        kind, name = written.AGENT, agents[0] if isinstance(agents, list) and agents else ""
+    else:
+        kind, name = written.ORGANISATION, ""
+    expected = {"kind": kind} if kind == written.ORGANISATION else {"kind": kind, "processing_agents": [name]}
+    body = {
+        "policy": output.get("policy", {"name": "policy", "version": "checked"}),
+        "scope": expected,
+        "writer": output.get("writer", "policy-text checker"),
+        "rules": output.get("rules") or [],
+        "unclear": output.get("unclear") or [],
+    }
+    try:
+        written.check_write(body, scope_kind=kind, agent_name=name)
+    except written.WriteRefused as refused:
+        return [f"the write refuses it: {reason}" for reason in refused.errors]
+    return []
+
+
 def check_output(scenario: dict[str, Any], output: dict[str, Any]) -> MatchResult:
     """*output* against *scenario*: its scope (:func:`check_scope`; an output with no
-    ``scope`` fails), its rules (:func:`check_rules`), its unclear sentences and where it
-    sent the others."""
+    ``scope`` fails), then whether dg's write takes it (:func:`write_problems`: a rule with no
+    ``rule_id``, an id given twice, a shape or schema error), and only then, when it does,
+    its rules' meaning (:func:`check_rules`), its unclear sentences and where it sent the
+    others. An output the write refuses fails, whatever it means: dg could not enforce it."""
     if not isinstance(output, dict):
         return MatchResult(False, ["an output is an object"])
+    refused = write_problems(scenario, output)
+    if refused:
+        problems = [*check_scope(scenario, output), *refused]
+        return MatchResult(False, problems)
     problems = [
         *check_scope(scenario, output),
         *check_rules(scenario, output.get("rules") or []),

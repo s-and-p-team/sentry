@@ -468,6 +468,10 @@
                     "type": "array",
                     "items": { "$ref": "#/$defs/ruleSource" }
                 },
+                "rule_origin": {
+                    "description": "Where the rule came from: an operator's catalogue (operator, the default when absent) or a policy's text (written, set when a written rule is composed: sentry.data_rules.written). Every decision states each fired rule's origin (rule_origins); a consumer tells a written rule from an operator's by it, never by its id.",
+                    "enum": ["operator", "written"]
+                },
                 "source_text": {
                     "description": "A rule written from a policy's text (docs/policy-text-rules.md): its sentence, verbatim. A rule that carries it reads each list-valued match field as 'any of' its values; a rule without it, as 'all of'.",
                     "type": "string",

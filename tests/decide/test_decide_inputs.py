@@ -32,6 +32,12 @@ def _comparable(flow: dict, agent: str) -> dict:
         destination.pop("data_destination_url", None)
     flow.setdefault("processing_agents", [{"agent_name": agent}])
     flow.setdefault("data_sources", [{"data_source_name": agent, "data_source_categories": ["internal"]}])
+    # The fixture names an agent as dg stores it, <namespace>:<name> (dg#420 review 3, 11), and
+    # its probes name the data's source by the workload's name alone, as dg's evidence does;
+    # decide() names it by the agent it was given. The name compared is the workload's.
+    for source in flow["data_sources"]:
+        if isinstance(source.get("data_source_name"), str):
+            source["data_source_name"] = source["data_source_name"].rpartition(":")[2]
     return flow
 
 

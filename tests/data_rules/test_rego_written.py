@@ -237,3 +237,49 @@ def test_a_written_rule_compiles_to_the_same_text_whatever_its_key_order():
     )
     rule["rule_decision"]["reason_code"] = "x"
     assert _compile(rule) == _compile(_reversed_keys(rule))
+
+
+def test_every_decision_states_each_fired_rules_origin() -> None:
+    """dg#420 review 3, 12: a rule's origin is its rule_origin (an operator's when it states
+    none), and every decision states it for each fired rule; the fallback states none."""
+    rego = _compile(_written(rule_origin="written"), {"rule_id": "org/legacy", "rule_decision": dict(_DECISION)})
+    assert '_rule_origins := {"org/R1": "written"}' in rego
+    assert '"rule_origins": {id: object.get(_rule_origins, id, "operator") | some id in ids}' in rego
+    assert '"rule_origins": {}' in rego  # the fallback
+
+
+def test_a_written_rules_origin_is_compiled_as_metadata_not_a_condition() -> None:
+    plain = _compile(_written())
+    stated = _compile(_written(rule_origin="written"))
+    assert plain.split("_rule_decisions")[0] == stated.split("_rule_decisions")[0]
+
+
+def _revisions(rego: str) -> set[str]:
+    import re
+
+    return set(re.findall(r'"policy_revision": "([0-9a-f]{32})"', rego))
+
+
+def test_two_policies_with_one_version_state_two_revisions() -> None:
+    """dg#420 review 3, 3: a writer may replace its rules and keep its policy's name and
+    version; the revision every decision states (the fallback's and the combined one's) is
+    the compiled module's, so it differs."""
+    one = compile_policy({**_policy(_written()), "version": "Test@v1"}, validate=False)
+    other = compile_policy({**_policy(_written(event_type="external_sharing")), "version": "Test@v1"}, validate=False)
+    assert len(_revisions(one)) == 1 and len(_revisions(other)) == 1
+    assert _revisions(one) != _revisions(other)
+    assert one.count(next(iter(_revisions(one)))) == 2  # the fallback and the combined decision
+    assert compile_policy({**_policy(_written()), "version": "Test@v1"}, validate=False) == one
+    assert "@@policy_revision@@" not in one
+
+
+def test_a_sentence_quoting_the_revision_key_is_left_as_written() -> None:
+    said = 'x "policy_revision": "@@policy_revision@@" y'
+    rego = _compile(_written(source_text=said))
+    assert json_lit(said) in rego
+
+
+def json_lit(value: str) -> str:
+    import json
+
+    return json.dumps(value)
