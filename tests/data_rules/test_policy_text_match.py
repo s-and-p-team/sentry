@@ -441,3 +441,18 @@ def test_malformed_routes_or_unclear_entries_fail_rather_than_crash():
     assert _check(42, lambda o: o["elsewhere"].append("aiac")).ok, "a stray entry beside the route is skipped"
     assert not _check(44, lambda o: o.__setitem__("unclear", {"text": "x", "reason": "r"})).ok
     assert not _check(44, lambda o: o.__setitem__("unclear", [{"text": ["a"], "reason": "r"}])).ok
+
+
+def test_a_null_rules_or_unclear_fails_as_the_write_refuses_it():
+    """dg#420 review 4, 9: the checker validates the types it received. Scenario 36 with
+    ``rules: null`` and scenario 1 with ``unclear: null`` fail, as dg's write refuses them;
+    missing ``rules`` fails too. Only ``unclear`` may be omitted, as the write allows."""
+    assert _check(36).ok and _check(1).ok
+    nulled = _check(36, lambda o: o.__setitem__("rules", None))
+    assert not nulled.ok and "the write refuses it: rules is a list" in nulled.problems, nulled
+    missing = _check(36, lambda o: o.pop("rules"))
+    assert not missing.ok and "the write refuses it: rules is a list" in missing.problems, missing
+    unclear = _check(1, lambda o: o.__setitem__("unclear", None))
+    assert not unclear.ok
+    assert 'the write refuses it: unclear is a list of {"text": …, "reason": …}' in unclear.problems, unclear
+    assert _check(1, lambda o: o.pop("unclear")).ok, "an omitted unclear is the write's empty list"

@@ -667,8 +667,9 @@ takes, an item's `entities` absent or exactly one entry naming only a `category`
 is read, so a second data item fails as the write refuses it. Before its meaning is
 compared, the output is held to dg's whole write check (`write_problems`, which runs
 `written.check_write` on the output's rules and unclear sentences as a write of the
-scenario's scope): a rule with no `rule_id`, an id given twice, or a rule the rule schema
-refuses fails the scenario, so success means a rule dg's write takes. Its sentence, scope and
+scenario's scope, each as received, never defaulted): a rule with no `rule_id`, an id given
+twice, a rule the rule schema refuses, `rules` missing or null, or `unclear` null (it may be
+omitted, as the write allows) fails the scenario, so success means a rule dg's write takes. Its sentence, scope and
 decision are compared with the scenario. A malformed output (rules, routes or
 unclear entries that are not objects or lists) fails its scenario, never raises. It also
 holds the caller's rule for the first version:
