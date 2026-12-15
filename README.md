@@ -640,7 +640,9 @@ policy.sentences(["agent/support-bot/R1", "0000"])
   deterministic, bounded, and changed by any agent's write. The client's
   `OpaDecision.policy_version` is it.
 - Every decision also carries `policy_revision` (`OpaDecision.policy_revision`): 32 hex
-  digits of the SHA-256 of the compiled module (`rego.policy_revision`). A writer can replace
+  digits of the SHA-256 of the compiled module, its own revision left out
+  (`rego.policy_revision`; `policy_revision(compile_bundle())` is the revision the module's
+  answers report, so a consumer can verify the module it published). A writer can replace
   its rules and keep its policy's name and version, so two answers that state one
   `policy_version` may still come from two policies; their revisions differ. A caller that
   combines two answers compares revisions, not versions. And `rule_origins`
