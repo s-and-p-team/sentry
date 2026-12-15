@@ -948,3 +948,24 @@ def test_a_field_the_shape_check_refuses_is_named_once():
     assert any("enforcement_type is one of" in e for e in errors)
     assert any(e.startswith("rules/0/rule_decision/confidence") for e in errors), errors
     assert len(errors) == 4, errors
+
+
+def test_an_unknown_member_never_hides_an_invalid_tag_beside_it():
+    """dg#420 review 4, 10: an unknown member and an invalid regulatory tag in one data item
+    are both named: the item's recognized fields are still held to the rule schema."""
+    rule = _rule("R1", data_items=[{"regulatory_tags": ["NOT-A-TAG"], "colour": "red"}])
+    with pytest.raises(written.WriteRefused) as refused:
+        written.check_write(_write(rule), scope_kind="organisation")
+    errors = refused.value.errors
+    assert any("data_items[0]: does not use colour" in e for e in errors), errors
+    assert any(e.startswith("rules/0/data_items/0/regulatory_tags/0: 'NOT-A-TAG'") for e in errors), errors
+    assert len(errors) == 2, errors
+
+
+def test_an_unknown_destination_member_never_hides_an_invalid_value_beside_it():
+    rule = _rule("R1", data_destinations=[{"data_destination_types": ["NOT-A-TYPE"], "colour": "red"}])
+    with pytest.raises(written.WriteRefused) as refused:
+        written.check_write(_write(rule), scope_kind="organisation")
+    errors = refused.value.errors
+    assert any("data_destinations[0]: does not use colour" in e for e in errors), errors
+    assert any(e.startswith("rules/0/data_destinations/0/data_destination_types/0") for e in errors), errors

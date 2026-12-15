@@ -534,8 +534,33 @@ def _schema_checkable(rule: Any) -> dict[str, Any] | None:
     out["rule_decision"] = decision
     for field in ("data_items", "data_destinations", "data_lineage"):
         if field in out and rule_shape_errors({field: out[field]}, empty_lists=False):
-            del out[field]
+            # The fields of a condition the shape check recognizes are kept, so an unknown
+            # member never hides an invalid value beside it (dg#420 review 4, 10); a
+            # condition with nothing recognizable left is left out.
+            kept = _recognized(field, out[field])
+            if kept is None or rule_shape_errors({field: kept}, empty_lists=False):
+                del out[field]
+            else:
+                out[field] = kept
     return out
+
+
+def _recognized(field: str, value: Any) -> Any:
+    """What of a condition *field*'s *value* the shape check (:func:`rule_shape_errors`)
+    recognizes: a one-entry ``data_items`` or ``data_destinations`` with only its known
+    members (an item's malformed ``entities`` left out), a ``data_lineage`` with only its
+    ``transformations``; ``None`` when nothing recognizable is left."""
+    if field == "data_lineage":
+        if isinstance(value, dict) and "transformations" in value:
+            return {"transformations": value["transformations"]}
+        return None
+    if not isinstance(value, list) or len(value) != 1 or not isinstance(value[0], dict):
+        return None
+    known = ITEM_FIELDS if field == "data_items" else DEST_FIELDS
+    entry = {k: v for k, v in value[0].items() if k in known}
+    if field == "data_items" and "entities" in entry and rule_shape_errors({field: [entry]}, empty_lists=False):
+        del entry["entities"]
+    return [entry] if entry else None
 
 
 @dataclasses.dataclass(frozen=True)
