@@ -605,26 +605,44 @@ def _rule_schema_reasons(
     failed its shape check, so only what that check took is held to the schema
     (:func:`_schema_checkable`; *stored* as :func:`check_write`'s); nothing for a rule that is
     not an object."""
+    positions: list[int] | None = None
     if checked:
-        rule = _schema_checkable(rule, stored=stored)
+        positions_out: list[list[int]] = []
+        rule = _schema_checkable(rule, stored=stored, positions=positions_out)
         if rule is None:
             return []
+        positions = positions_out[0] if positions_out else None
     placeholder = Write(scope_kind, agent_name, {"name": "-", "version": "-"}, "-", _with_risk_level([rule]), [])
     reasons = []
     for error in rule_schema_errors(placeholder.keyed_rules()[0]):
-        path = "/".join(str(p) for p in error.absolute_path)
+        path = "/".join(str(p) for p in _submitted_path(list(error.absolute_path), positions))
         reasons.append(f"rules/{i}{'/' + path if path else ''}: {error.message}")
     return reasons
 
 
-def _schema_checkable(rule: Any, *, stored: bool = False) -> dict[str, Any] | None:
+def _submitted_path(path: list[Any], positions: list[int] | None) -> list[Any]:
+    """*path*, a schema error's in the rule :func:`_schema_checkable` made, with the index of
+    a ``data_items`` entity put back to the entity's index as submitted (*positions*, the
+    submitted index of each entity kept), so an entity left out never moves it."""
+    if positions is not None and len(path) >= 4 and path[:3] == ["data_items", 0, "entities"]:
+        k = path[3]
+        if isinstance(k, int) and 0 <= k < len(positions):
+            return [*path[:3], positions[k], *path[4:]]
+    return path
+
+
+def _schema_checkable(
+    rule: Any, *, stored: bool = False, positions: list[list[int]] | None = None
+) -> dict[str, Any] | None:
     """What of *rule*, which failed its shape check (:func:`_check_rule`), the rule schema can
     still check: its fields of :data:`RULE_FIELDS`, each one the shape check refused left out
     (a condition field its shape refuses, the agents a scope sets) or put in a form the schema
     takes (a rule id, a sentence, an enforcement type or a risk level the shape check refused),
     so each problem is named once, by the check that found it. ``None`` for a rule that is not
     an object. *stored* is :func:`check_write`'s: a stored rule's exempt agents are not held to
-    :func:`exempt_agent_errors`, so the schema checks them all."""
+    :func:`exempt_agent_errors`, so the schema checks them all. When the ``data_items`` entry's
+    entities are cut to their categories, the submitted index of each one kept is appended,
+    as one list, to *positions*."""
     if not isinstance(rule, dict):
         return None
     out = {k: copy.deepcopy(v) for k, v in rule.items() if k in RULE_FIELDS and k != "processing_agents"}
@@ -657,11 +675,14 @@ def _schema_checkable(rule: Any, *, stored: bool = False) -> dict[str, Any] | No
             # The fields of a condition the shape check recognizes are kept, so an unknown
             # member never hides an invalid value beside it (dg#420 review 4, 10); a
             # condition with nothing recognizable left is left out.
-            kept = _recognized(field, out[field])
+            kept_positions: list[list[int]] = []
+            kept = _recognized(field, out[field], kept_positions)
             if kept is None or rule_shape_errors({field: _one_entity(field, kept)}, empty_lists=False):
                 del out[field]
             else:
                 out[field] = kept
+                if positions is not None:
+                    positions += kept_positions
     return out
 
 
@@ -677,12 +698,13 @@ def _one_entity(field: str, kept: Any) -> Any:
     return [{**kept[0], "entities": entities[:1]}]
 
 
-def _recognized(field: str, value: Any) -> Any:
+def _recognized(field: str, value: Any, positions: list[list[int]] | None = None) -> Any:
     """What of a condition *field*'s *value* the shape check (:func:`rule_shape_errors`)
     recognizes: a one-entry ``data_items`` or ``data_destinations`` with only its known
     members (an item's malformed ``entities`` cut to each entity's ``category``, or left
     out when none names one), a ``data_lineage`` with only its
-    ``transformations``; ``None`` when nothing recognizable is left."""
+    ``transformations``; ``None`` when nothing recognizable is left. When an item's entities
+    are cut, the submitted index of each one kept is appended, as one list, to *positions*."""
     if field == "data_lineage":
         if isinstance(value, dict) and "transformations" in value:
             return {"transformations": value["transformations"]}
@@ -696,13 +718,15 @@ def _recognized(field: str, value: Any) -> Any:
         # review 5, 14) and beside a second entity (dg#433 review, 13), so an invalid category
         # is named too; entities with none naming a category are left out.
         entities = entry["entities"]
-        categories = (
-            [{"category": e["category"]} for e in entities if isinstance(e, dict) and "category" in e]
+        kept = (
+            [i for i, e in enumerate(entities) if isinstance(e, dict) and "category" in e]
             if isinstance(entities, list)
             else []
         )
-        if categories:
-            entry["entities"] = categories
+        if kept:
+            entry["entities"] = [{"category": entities[i]["category"]} for i in kept]
+            if positions is not None:
+                positions.append(kept)
         else:
             del entry["entities"]
     return [entry] if entry else None
