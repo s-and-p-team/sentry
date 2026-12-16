@@ -94,8 +94,9 @@ line-length = 120
 target-version = "py311"
 force-exclude = true
 # A verbatim copy of dg's reference tool, kept unformatted (the logic parity fixture), and the
-# demo's film scripts, which are not part of the package.
-extend-exclude = ["tests/classification/fixtures", "demos"]
+# demo's film scripts, and the classifier's training and evaluation material, kept as dg wrote
+# it; none of them is part of the package.
+extend-exclude = ["tests/classification/fixtures", "demos", "training"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "W"]
