@@ -19,12 +19,14 @@ frames alive, with the data in them.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import threading
 import time
 from collections.abc import Callable, Sequence
+from pathlib import Path
 
-from sentry.data_rules.destinations import Catalogue, Entry, load_operator_entries
+from sentry.data_rules.destinations import Catalogue, Entry, load_operator_entries, parse_operator_entries
 from sentry.store.interfaces import DestinationStore
 
 __all__ = [
@@ -82,10 +84,10 @@ class CachedCatalogue:
     The operator's entries (*path*, *internal_patterns*) are read and checked once, on
     the first :meth:`get` that succeeds; a change to the operator's file takes a new
     ``CachedCatalogue``, unless *reread_operator*: then each refresh (every *ttl* seconds)
-    reads the file at *path* again when it changed (its size, modification or change time,
-    or inode; a ConfigMap update swaps the file, and an in-place edit that keeps the size
-    and restores the modification time still moves the change time), as dg's catalogue
-    did before sentry held it, so an operator's edit reaches every process within the TTL.
+    reads the file at *path* again and checks its entries again when its content changed
+    (compared by digest, never by the file's size or times, which rapid same-size edits
+    can leave unchanged), as dg's catalogue did before sentry held it, so an operator's
+    edit reaches every process within the TTL of reaching the file.
     A file that can no longer be read or checked fails the refresh, as a store that cannot
     be read does. With no *path* (sentry's shipped ``destinations.json``, part of the
     installed package, not an operator's file) the entries are read once whatever
@@ -119,8 +121,8 @@ class CachedCatalogue:
         self._refresh = threading.Lock()  # one refresh at a time
         self._reread_operator = reread_operator and path is not None
         self._operator: tuple[Entry, ...] | None = None
-        # The operator's file as last read (_file_signature), when *reread_operator*.
-        self._operator_signature: tuple[int, ...] | None = None
+        # The digest of the operator's file as last read, when *reread_operator*.
+        self._operator_digest: bytes | None = None
         self._value: tuple[float, Catalogue] | None = None
         # The last read's failure, and when: given to every caller until failure_ttl passes.
         self._failure: tuple[float, BaseException] | None = None
@@ -136,16 +138,19 @@ class CachedCatalogue:
             self._failure = None
             self._generation += 1
 
-    def _file_signature(self) -> tuple[int, ...] | None:
-        """The operator's file's identity, size, and modification and change times (the
-        change time moves on every write, even one that restores the modification time), taken before it is
-        read (a change after is seen on the next refresh); ``None`` when it cannot be
-        stat'ed, so the file is read again and its read gives the error."""
-        try:
-            st = os.stat(self._path)  # type: ignore[arg-type]
-        except OSError:
-            return None
-        return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    def _read_operator(self) -> None:
+        """Hold the operator's entries: read once, or, with *reread_operator*, the file's
+        bytes read at every refresh and checked again when their digest changed. The bytes
+        checked are the bytes read: an edit after the read is seen on the next refresh."""
+        if not self._reread_operator:
+            if self._operator is None:
+                self._operator = tuple(load_operator_entries(self._path, self._internal_patterns))
+            return
+        data = Path(self._path).read_bytes()  # type: ignore[arg-type]
+        digest = hashlib.sha256(data).digest()
+        if self._operator is None or digest != self._operator_digest:
+            self._operator = tuple(parse_operator_entries(data, self._internal_patterns))
+            self._operator_digest = digest
 
     def _held(self) -> Catalogue | None:
         if self._value is not None and self._clock() - self._value[0] < self._ttl:
@@ -176,11 +181,7 @@ class CachedCatalogue:
                     return held
                 generation = self._generation
             try:
-                signature = self._file_signature() if self._reread_operator else None
-                changed = self._reread_operator and (signature is None or signature != self._operator_signature)
-                if self._operator is None or changed:
-                    self._operator = tuple(load_operator_entries(self._path, self._internal_patterns))
-                    self._operator_signature = signature
+                self._read_operator()
                 catalogue = Catalogue([*self._operator, *self._store.written_entries()])
             except Exception as exc:
                 traceback = exc.__traceback__

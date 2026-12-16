@@ -70,6 +70,7 @@ __all__ = [
     "host_port",
     "is_service_name",
     "load_operator_entries",
+    "parse_operator_entries",
     "trust_level_category",
     "validate_entry",
 ]
@@ -485,9 +486,17 @@ def load_operator_entries(
     (``*.svc.cluster.local``) or addresses and networks (``10.96.0.0/16``). The caller
     reads them from its own configuration; none is assumed here."""
     if path is None:
-        document = vocabulary.operator_destinations()
-    else:
-        document = json.loads(Path(path).read_text(encoding="utf-8"))
+        return _operator_entries(vocabulary.operator_destinations(), internal_patterns)
+    return parse_operator_entries(Path(path).read_bytes(), internal_patterns)
+
+
+def parse_operator_entries(data: bytes, internal_patterns: Sequence[str] = ()) -> list[Entry]:
+    """:func:`load_operator_entries` of a catalogue file's content (UTF-8 *data*), for a
+    caller that has read the file itself and must check exactly the bytes it read."""
+    return _operator_entries(json.loads(data.decode("utf-8")), internal_patterns)
+
+
+def _operator_entries(document: Any, internal_patterns: Sequence[str]) -> list[Entry]:
     entries = [validate_entry(raw, source=OPERATOR) for raw in document["entries"]]
     return entries + _internal_entries(internal_patterns)
 

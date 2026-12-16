@@ -260,8 +260,8 @@ def test_an_edited_operators_file_is_reread_after_the_ttl_when_asked(tmp_path):
 
 def test_a_same_size_edit_that_keeps_the_mtime_is_reread(tmp_path):
     """dg#433 review, 6: an in-place edit of the operator's file that keeps its size and
-    restores its modification time is still seen at the next refresh (its change time
-    moved)."""
+    restores its modification time is still seen at the next refresh (its content
+    changed)."""
     path, clock = tmp_path / "destinations.json", _Clock()
     before = json.dumps({"entries": [entry("repo.example", types=("github",))]})
     after = json.dumps({"entries": [entry("repo.example", types=("slack",))]})
@@ -283,12 +283,40 @@ def test_a_same_size_edit_that_keeps_the_mtime_is_reread(tmp_path):
     assert _types(cache.get(), "repo.example") == ["slack"]
 
 
+def test_an_edit_the_files_metadata_does_not_show_is_reread(tmp_path, monkeypatch):
+    """dg#433 review 2, 3: change detection is by content, not by stat. Every stat of the
+    operator's file answers as before the edit (its identity, size, and modification and
+    change times all unchanged, as rapid same-size edits leave them on a coarse-clock
+    filesystem), and the edit is still read at the next refresh, deterministically."""
+    import sentry.store.catalogue as live
+
+    path, clock = tmp_path / "destinations.json", _Clock()
+    before = json.dumps({"entries": [entry("repo.example", types=("github",))]})
+    after = json.dumps({"entries": [entry("repo.example", types=("slack",))]}).replace('"slack"', '"slack" ')
+    assert len(after) == len(before)
+    path.write_text(before)
+    frozen = path.stat()
+    real_stat = os.stat
+    monkeypatch.setattr(
+        live.os, "stat", lambda p, *a, **k: frozen if os.fspath(p) == os.fspath(path) else real_stat(p, *a, **k)
+    )
+    cache = CachedCatalogue(MemoryDestinationStore(), ttl=5, path=path, clock=clock, reread_operator=True)
+    assert _types(cache.get(), "repo.example") == ["github"]
+    path.write_text(after)
+    clock.now = 5.0
+    assert _types(cache.get(), "repo.example") == ["slack"]
+    path.write_text(before)
+    clock.now = 10.0
+    assert _types(cache.get(), "repo.example") == ["github"]
+
+
 def test_an_unchanged_operators_file_is_not_reread(tmp_path, monkeypatch):
     import sentry.store.catalogue as live
 
     calls = []
-    real = live.load_operator_entries
-    monkeypatch.setattr(live, "load_operator_entries", lambda *a, **k: calls.append(a) or real(*a, **k))
+    for name in ("load_operator_entries", "parse_operator_entries"):
+        real = getattr(live, name)
+        monkeypatch.setattr(live, name, lambda *a, _real=real, **k: calls.append(a) or _real(*a, **k))
     path, clock = tmp_path / "destinations.json", _Clock()
     path.write_text(json.dumps({"entries": [entry("repo.example")]}))
     cache = CachedCatalogue(MemoryDestinationStore(), ttl=5, path=path, clock=clock, reread_operator=True)
