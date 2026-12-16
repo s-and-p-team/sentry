@@ -3,12 +3,13 @@
 # A reference for integrations (dg's classification image, sentry-dam's data check),
 # and the image #8 measures against dg's 6.7 GB data-governance/classification.
 #
-# The weights are a separate artifact, not part of sentry. They come in through a
-# named build context, so neither sentry's tree nor the build context carries them:
+# The weights are a separate artifact, not part of sentry's tree: the release assets
+# sentry's pin names. Fetch them (digests checked) and pass them in as a named build
+# context, so neither sentry's tree nor the build context carries them:
 #
-#   git -C <dg> lfs pull --include="classification/model/**"   # the real weights, not the LFS pointer
+#   python -m sentry.classification.fetch /tmp/sentry-model
 #   podman build -f examples/classifier/Containerfile \
-#       --build-context weights=<dg>/classification/model/20260304 \
+#       --build-context weights=/tmp/sentry-model \
 #       -t sentry-classifier:dev .
 #
 # The build context is a clean tree of sentry (no .venv), for example

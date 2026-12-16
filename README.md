@@ -34,8 +34,9 @@ The plan, with its decisions and slices, is
 
 ## What sentry is, and is not
 
-sentry is a Python library (`import sentry`, Python 3.11 or later). It has no service, no
-command line of its own, and no UI.
+sentry is a Python library (`import sentry`, Python 3.11 or later). It has no service and no
+UI, and one command: `python -m sentry.classification.fetch`, which puts the classifier's
+pinned weights into a directory ([The weights](#the-weights)).
 
 - **No platform code.** No Kubernetes controller, no event bus (NATS), no OTLP span
   pipeline, no console, no IdP configuration service, no alembic migrations. Those stay in
@@ -192,6 +193,7 @@ exception is met, no rule fires, and OPA answers the fallback rule `0000`.
 | `sentry.idp`, `sentry.idp.keycloak` | the `RealmRoles` protocol, and a Keycloak adapter | base, `keycloak` |
 | `sentry.classification` | payload classification, the `Detector` seam | base |
 | `sentry.classification.model` | the NER model detector | `classifier` |
+| `sentry.classification.weights`, `sentry.classification.fetch` | the weights' pin (`pin()`), and the command that fetches and checks them | base |
 | `sentry.data_rules` | compiler, combining, written rules, policy-text checker, destination catalogue, OPA input, labels between hops, trace roll-up, OPA client | base |
 | `sentry.store` | rule and destination stores in memory, store-then-publish, the live catalogue | base |
 | `sentry.store.postgres` | the stores on Postgres, with sentry's schema | `postgres` |
@@ -1162,7 +1164,7 @@ pip install 'sentry[classifier] @ git+https://github.com/s-and-p-team/sentry@<co
 
 ### The weights
 
-The weights are a separate artifact; sentry never ships them. `ModelDetector` takes:
+The weights are a separate artifact; the wheel never carries them. `ModelDetector` takes:
 
 - `model_dir`: the directory with the fine-tuned `config.json` and `model.safetensors`.
   Default: `$CLASSIFICATION_MODEL_DIR`, else `/app/model` (dg's layout), read when the
@@ -1170,25 +1172,57 @@ The weights are a separate artifact; sentry never ships them. `ModelDetector` ta
 - `base_tokenizer`: the tokenizer the model was trained on, a Hub name or a local path.
   Default: `ibm-granite/granite-embedding-125m-english`.
 
-The current generation is in dg's repo, `classification/model/20260304/`, as a git-LFS
-object (about 475 MB). An image gets it the way dg's does (dg's ADR-0022 and ADR-0023,
-`deploy/build-and-load.sh`):
+**Where the model lives.** Each generation is a GitHub release of this repository,
+`classifier-<version>`, with two assets, `config.json` and `model.safetensors` (about
+475 MB). The current one is
+[`classifier-20260304`](https://github.com/s-and-p-team/sentry/releases/tag/classifier-20260304).
+sentry ships its pin as package data, `sentry/data/classifier.pin`: the version, the tag,
+each asset's URL and SHA-256. `sentry.classification.pin()` reads it:
 
-1. Materialise the LFS object before the build:
-   `git lfs pull --include="classification/model/**"`. Without it the build copies a
-   134-byte pointer and the model fails to load at startup.
-2. Copy `config.json` and `model.safetensors` into the image, at `/app/model` or wherever
-   `CLASSIFICATION_MODEL_DIR` points.
-3. Fetch the base tokenizer at build time into an HF cache in the image (`HF_HOME`), and
+```python
+from sentry.classification import pin
+
+p = pin()
+p.version, p.tag          # "20260304", "classifier-20260304"
+[(f.name, f.url, f.sha256) for f in p.files]
+```
+
+**How an image gets it.** At build time, with sentry installed (base is enough):
+
+```bash
+python -m sentry.classification.fetch /app/model            # download the pinned release assets
+python -m sentry.classification.fetch /app/model --from DIR  # or copy them from a local directory
+```
+
+then run with `CLASSIFICATION_MODEL_DIR=/app/model` (or the default, `/app/model`). The
+command writes each file to a temporary file in the directory, checks its SHA-256 against
+the pin, and only then renames it into place; a file whose digest does not match is
+refused (exit 1, nothing left behind), with `--from` too, so a git-LFS pointer or another
+generation never lands. A file already there with the pinned digest is kept, so a second
+run does nothing. It follows the release's redirect, uses the standard library only, and
+fails on a connection or read that stalls longer than `--timeout` (60 seconds).
+`--pin FILE` uses another pin, for example a new generation's before its release. Also:
+
+1. Fetch the base tokenizer at build time into an HF cache in the image (`HF_HOME`), and
    run with `HF_HUB_OFFLINE=1` and `TRANSFORMERS_OFFLINE=1`, so startup makes no network
    call.
+2. The image tag is the model generation: weights, entity table and config move together,
+   and the caller passes the matching `model_version` to `classify`.
 
-The image tag is the model generation: weights, entity table and config move together,
-and the caller passes the matching `model_version` to `classify`.
+**How a new version is published.**
+
+1. Train it, and evaluate it with [`training/classification`](training/classification)
+   (the evaluation pipeline, the entity taxonomy and the reference predictions, moved from
+   dg; not part of the package).
+2. Create the release `classifier-<version>` with `config.json` and `model.safetensors` as
+   its two assets.
+3. Update the pin, `src/sentry/data/classifier.pin` (version, tag, both URLs, both
+   digests), with the entity table, config and `MODEL_VERSION` if they change. A
+   consumer takes the new model when it moves its sentry pin.
 
 `examples/classifier/Containerfile` is a minimal image that does this, from
 `python:3.11-slim-bookworm`, with the weights coming in through a named build context
-(`--build-context weights=<dg>/classification/model/20260304`). Measured on arm64
+(`--build-context weights=<dir>`, a directory the fetch command filled). Measured on arm64
 (2026-12-09):
 
 | Image | Size | torch |
