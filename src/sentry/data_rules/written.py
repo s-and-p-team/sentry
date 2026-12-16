@@ -548,7 +548,8 @@ def _schema_checkable(rule: Any) -> dict[str, Any] | None:
 def _recognized(field: str, value: Any) -> Any:
     """What of a condition *field*'s *value* the shape check (:func:`rule_shape_errors`)
     recognizes: a one-entry ``data_items`` or ``data_destinations`` with only its known
-    members (an item's malformed ``entities`` left out), a ``data_lineage`` with only its
+    members (an item's malformed ``entities`` cut to its one entity's ``category``, or left
+    out when it names none), a ``data_lineage`` with only its
     ``transformations``; ``None`` when nothing recognizable is left."""
     if field == "data_lineage":
         if isinstance(value, dict) and "transformations" in value:
@@ -559,7 +560,19 @@ def _recognized(field: str, value: Any) -> Any:
     known = ITEM_FIELDS if field == "data_items" else DEST_FIELDS
     entry = {k: v for k, v in value[0].items() if k in known}
     if field == "data_items" and "entities" in entry and rule_shape_errors({field: [entry]}, empty_lists=False):
-        del entry["entities"]
+        # An entity's category is kept beside an unknown member of the entity, so an invalid
+        # category is named too (dg#420 review 5, 14); entities with no one entity naming a
+        # category are left out.
+        entities = entry["entities"]
+        if (
+            isinstance(entities, list)
+            and len(entities) == 1
+            and isinstance(entities[0], dict)
+            and "category" in entities[0]
+        ):
+            entry["entities"] = [{"category": entities[0]["category"]}]
+        else:
+            del entry["entities"]
     return [entry] if entry else None
 
 

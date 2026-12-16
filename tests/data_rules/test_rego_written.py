@@ -295,3 +295,27 @@ def test_the_revision_helper_reproduces_the_revision_a_compiled_module_states() 
     assert _revisions(shipped) == {policy_revision(shipped)}
     written = _compile(_written())
     assert _revisions(written) == {policy_revision(written)}
+
+
+def test_a_rule_named_policy_revision_keeps_its_sentence_in_the_revision() -> None:
+    """dg#420 review 5, 6: only the revision metadata the compiler inserts is normalised. A rule
+    whose id is ``policy_revision`` puts ``"policy_revision": "<its sentence>"`` in the
+    explanation map; a digest-shaped sentence there is the operator's content, so editing it
+    changes the revision, and the sentence is compiled as written."""
+    from sentry.data_rules.rego import policy_revision
+
+    said, edited = "0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210"
+    one = _compile(_written("policy_revision", source_text=said))
+    other = _compile(_written("policy_revision", source_text=edited))
+    assert f'"policy_revision": {json_lit(said)}' in one
+    assert f'"policy_revision": {json_lit(edited)}' in other
+    assert policy_revision(one) != policy_revision(other)
+    assert len(_revisions(one) - {said}) == 1 and policy_revision(one) in _revisions(one)
+    assert one.count(policy_revision(one)) == 2  # the fallback and the combined decision
+
+
+def test_a_rule_named_policy_revision_quoting_the_placeholder_is_left_as_written() -> None:
+    """dg#420 review 5, 6: the placeholder as a rule's sentence is not a revision to fill."""
+    rego = _compile(_written("policy_revision", source_text="@@policy_revision@@"))
+    assert '"policy_revision": "@@policy_revision@@"' in rego
+    assert len(_revisions(rego)) == 1

@@ -8,3 +8,11 @@ __pycache__/
 build/
 dist/
 .env
+# The classifier's weights come from the GitHub release (python -m sentry.classification.fetch),
+# never from git; and the training scripts' outputs.
+training/classification/model/*/model.safetensors
+training/classification/output/
+# The evaluation set and its reference predictions: synthetic records with fake credentials,
+# which the secret scanner refuses. training/classification/README.md says where they come from.
+training/classification/inputs/polar_data_v4.jsonl
+training/classification/model/*/pred_output/

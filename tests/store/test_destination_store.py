@@ -237,6 +237,62 @@ def test_the_operators_entries_are_read_and_checked_once_not_on_every_refresh(mo
     assert _source(catalogue, "tool.example") == "writer-a"
 
 
+def _types(catalogue, host):
+    resolved = catalogue.resolve(host)
+    return list(resolved.entry.data_destination_types) if resolved.entry else None
+
+
+def test_an_edited_operators_file_is_reread_after_the_ttl_when_asked(tmp_path):
+    """dg#420 review 5, 11: with *reread_operator*, an edit to the operator's file reaches
+    the catalogue at its next refresh, as dg's did before sentry held it; until then the
+    catalogue held is kept."""
+    path, clock = tmp_path / "destinations.json", _Clock()
+    path.write_text(json.dumps({"entries": [entry("repo.example", types=("github",))]}))
+    cache = CachedCatalogue(MemoryDestinationStore(), ttl=5, path=path, clock=clock, reread_operator=True)
+    assert _types(cache.get(), "repo.example") == ["github"]
+    path.write_text(json.dumps({"entries": [entry("repo.example", types=("slack",))]}))
+    clock.now = 4.9
+    assert _types(cache.get(), "repo.example") == ["github"]
+    clock.now = 5.0
+    assert _types(cache.get(), "repo.example") == ["slack"]
+
+
+def test_an_unchanged_operators_file_is_not_reread(tmp_path, monkeypatch):
+    import sentry.store.catalogue as live
+
+    calls = []
+    real = live.load_operator_entries
+    monkeypatch.setattr(live, "load_operator_entries", lambda *a, **k: calls.append(a) or real(*a, **k))
+    path, clock = tmp_path / "destinations.json", _Clock()
+    path.write_text(json.dumps({"entries": [entry("repo.example")]}))
+    cache = CachedCatalogue(MemoryDestinationStore(), ttl=5, path=path, clock=clock, reread_operator=True)
+    for n in range(4):
+        clock.now = n * 10.0
+        cache.get()
+    assert len(calls) == 1
+
+
+def test_an_operators_file_made_invalid_fails_the_refresh(tmp_path):
+    path, clock = tmp_path / "destinations.json", _Clock()
+    path.write_text(json.dumps({"entries": [entry("repo.example")]}))
+    cache = CachedCatalogue(MemoryDestinationStore(), ttl=5, path=path, clock=clock, reread_operator=True)
+    cache.get()
+    path.write_text("{not json")
+    clock.now = 5.0
+    with pytest.raises(CatalogueUnavailable):
+        cache.get()
+
+
+def test_without_reread_an_edited_operators_file_is_kept_as_first_read(tmp_path):
+    path, clock = tmp_path / "destinations.json", _Clock()
+    path.write_text(json.dumps({"entries": [entry("repo.example", types=("github",))]}))
+    cache = CachedCatalogue(MemoryDestinationStore(), ttl=5, path=path, clock=clock)
+    cache.get()
+    path.write_text(json.dumps({"entries": [entry("repo.example", types=("slack",))]}))
+    clock.now = 5.0
+    assert _types(cache.get(), "repo.example") == ["github"]
+
+
 def test_an_operators_file_that_cannot_be_read_is_tried_again_once_the_failure_ttl_passes(tmp_path):
     path, clock = tmp_path / "destinations.json", _Clock()
     cache = CachedCatalogue(MemoryDestinationStore(), path=path, failure_ttl=1.0, clock=clock)
