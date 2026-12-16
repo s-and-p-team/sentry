@@ -1483,7 +1483,7 @@ slice issues it names hold the detail.
 |---|---|---|
 | **aiac** (rossoctl/aiac), on the rossoctl platform | the split, the rules builder and its diagnostics, the digester, the LLM client, the models, the realm roles. Its Kagenti controller, NATS consumer, IdP configuration service and policy writers stay in aiac. | [#14](https://github.com/s-and-p-team/sentry/issues/14) |
 | **dg** (rossoctl/lab-data-governance), on the rossoctl platform | classification, the schema and entity table, the compiler and checker, the destination catalogue, OPA's input and client, the stores (on dg's own pool). Its OTLP pipeline, processors, Postgres migrations, verdict service and console stay in dg, and its `RISK_*` settings are passed to sentry as parameters. | [#13](https://github.com/s-and-p-team/sentry/issues/13) |
-| **The DAM extension** (an optional extension inside DAM) | the split, the rules builder, `decide()`, the stores on Postgres, the classifier. Its configuration and deployment live in DAM. | [#15](https://github.com/s-and-p-team/sentry/issues/15) |
+| **The DAM extension** (an optional extension inside DAM) | the split, the rules builder, `decide()`, the stores on Postgres, the classifier. Its data check's image gets the weights at build time with `python -m sentry.classification.fetch`, from the release sentry's pin names (or `--from` a local directory), so the model moves with its sentry pin. Its configuration and deployment live in DAM. | [#15](https://github.com/s-and-p-team/sentry/issues/15) |
 
 aiac and dg keep re-export modules at their old import paths while they move.
 
