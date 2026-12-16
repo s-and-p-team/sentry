@@ -82,10 +82,14 @@ class CachedCatalogue:
     The operator's entries (*path*, *internal_patterns*) are read and checked once, on
     the first :meth:`get` that succeeds; a change to the operator's file takes a new
     ``CachedCatalogue``, unless *reread_operator*: then each refresh (every *ttl* seconds)
-    reads the file at *path* again when it changed (its size, modification time or inode;
-    a ConfigMap update swaps the file), as dg's catalogue did before sentry held it, so an
-    operator's edit reaches every process within the TTL. A file that can no longer be read
-    or checked fails the refresh, as a store that cannot be read does.
+    reads the file at *path* again when it changed (its size, modification or change time,
+    or inode; a ConfigMap update swaps the file, and an in-place edit that keeps the size
+    and restores the modification time still moves the change time), as dg's catalogue
+    did before sentry held it, so an operator's edit reaches every process within the TTL.
+    A file that can no longer be read or checked fails the refresh, as a store that cannot
+    be read does. With no *path* (sentry's shipped ``destinations.json``, part of the
+    installed package, not an operator's file) the entries are read once whatever
+    *reread_operator*: a live edit takes an explicit *path*.
 
     A refresh is single-flight: when the catalogue held has expired, one caller reads the
     store and the others wait for its result. When that read fails, it and every caller
@@ -133,14 +137,15 @@ class CachedCatalogue:
             self._generation += 1
 
     def _file_signature(self) -> tuple[int, ...] | None:
-        """The operator's file's identity and size and modification time, taken before it is
+        """The operator's file's identity, size, and modification and change times (the
+        change time moves on every write, even one that restores the modification time), taken before it is
         read (a change after is seen on the next refresh); ``None`` when it cannot be
         stat'ed, so the file is read again and its read gives the error."""
         try:
             st = os.stat(self._path)  # type: ignore[arg-type]
         except OSError:
             return None
-        return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+        return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
     def _held(self) -> Catalogue | None:
         if self._value is not None and self._clock() - self._value[0] < self._ttl:

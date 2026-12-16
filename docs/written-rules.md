@@ -228,7 +228,7 @@ reason. The scope is the caller's (dg: the request's path), and the body must ag
 - **Rule ids.** `rule_id` is the writer's, unique within the write: 1 to 64 characters (`written.MAX_RULE_ID`), a
   letter or a digit, then letters, digits, `.`, `_` or `-` (no `/`).
 - **An agent's rules.** A rule of an agent's write may state `processing_agents` only as `[{"agent_name": "<the
-  scope's agent>"}]`; one of the organisation's may not state it. Either way the composed rule's `processing_agents`
+  scope's agent>"}]`, or leave it out (a null is refused in a new write); one of the organisation's may not state it. Either way the composed rule's `processing_agents`
   is the scope's.
 - **Storable.** A string anywhere in the write (a key or a value) holding NUL (U+0000) or a lone surrogate is refused
   (`written.UNSTORABLE`).

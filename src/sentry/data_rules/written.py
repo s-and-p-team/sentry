@@ -446,7 +446,12 @@ def _check_rule(rule: Any, i: int, write_scope: tuple[str, str], *, stored: bool
         errors.extend(placeholder_errors(rule, where))
         errors.extend(exempt_agent_errors(rule, where))
     agents = rule.get("processing_agents")
-    if agents is not None:
+    if agents is None and "processing_agents" in rule and not stored:
+        # An explicit null is no statement of the scope's agent (docs/written-rules.md, "An
+        # agent's rules"): a new write leaves the field out instead (dg#433 review, 12). A stored
+        # rule keeps being read as before: the composed rule's agents are the scope's either way.
+        errors.append(f"{where}: processing_agents is set by an agent's scope, and names that agent only, not null")
+    elif agents is not None:
         kind, name = write_scope
         if kind != AGENT or agents != [{"agent_name": name}]:
             errors.append(f"{where}: processing_agents is set by an agent's scope, and names that agent only")
@@ -653,18 +658,30 @@ def _schema_checkable(rule: Any, *, stored: bool = False) -> dict[str, Any] | No
             # member never hides an invalid value beside it (dg#420 review 4, 10); a
             # condition with nothing recognizable left is left out.
             kept = _recognized(field, out[field])
-            if kept is None or rule_shape_errors({field: kept}, empty_lists=False):
+            if kept is None or rule_shape_errors({field: _one_entity(field, kept)}, empty_lists=False):
                 del out[field]
             else:
                 out[field] = kept
     return out
 
 
+def _one_entity(field: str, kept: Any) -> Any:
+    """*kept* (:func:`_recognized`'s) as the shape check is asked about it: a ``data_items``
+    entry's entities, each one naming only a category, cut to the first, since the schema
+    checks every entity's category while the shape check already named their count."""
+    if field != "data_items" or not isinstance(kept, list) or len(kept) != 1:
+        return kept
+    entities = kept[0].get("entities") if isinstance(kept[0], dict) else None
+    if not isinstance(entities, list) or len(entities) < 2:
+        return kept
+    return [{**kept[0], "entities": entities[:1]}]
+
+
 def _recognized(field: str, value: Any) -> Any:
     """What of a condition *field*'s *value* the shape check (:func:`rule_shape_errors`)
     recognizes: a one-entry ``data_items`` or ``data_destinations`` with only its known
-    members (an item's malformed ``entities`` cut to its one entity's ``category``, or left
-    out when it names none), a ``data_lineage`` with only its
+    members (an item's malformed ``entities`` cut to each entity's ``category``, or left
+    out when none names one), a ``data_lineage`` with only its
     ``transformations``; ``None`` when nothing recognizable is left."""
     if field == "data_lineage":
         if isinstance(value, dict) and "transformations" in value:
@@ -675,17 +692,17 @@ def _recognized(field: str, value: Any) -> Any:
     known = ITEM_FIELDS if field == "data_items" else DEST_FIELDS
     entry = {k: v for k, v in value[0].items() if k in known}
     if field == "data_items" and "entities" in entry and rule_shape_errors({field: [entry]}, empty_lists=False):
-        # An entity's category is kept beside an unknown member of the entity, so an invalid
-        # category is named too (dg#420 review 5, 14); entities with no one entity naming a
-        # category are left out.
+        # Each entity's category is kept beside an unknown member of the entity (dg#420
+        # review 5, 14) and beside a second entity (dg#433 review, 13), so an invalid category
+        # is named too; entities with none naming a category are left out.
         entities = entry["entities"]
-        if (
-            isinstance(entities, list)
-            and len(entities) == 1
-            and isinstance(entities[0], dict)
-            and "category" in entities[0]
-        ):
-            entry["entities"] = [{"category": entities[0]["category"]}]
+        categories = (
+            [{"category": e["category"]} for e in entities if isinstance(e, dict) and "category" in e]
+            if isinstance(entities, list)
+            else []
+        )
+        if categories:
+            entry["entities"] = categories
         else:
             del entry["entities"]
     return [entry] if entry else None

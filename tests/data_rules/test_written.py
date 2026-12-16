@@ -211,6 +211,24 @@ def test_an_agent_write_names_its_agent():
     assert w.keyed_rules()[0]["processing_agents"] == [{"agent_name": "bot"}]
 
 
+@pytest.mark.parametrize("scope_kind", ["agent", "organisation"])
+def test_a_new_rule_never_states_null_agents(scope_kind):
+    """dg#433 review, 12: a rule states processing_agents only as its scope's agent, or leaves it out: an explicit
+    null is refused in a new write, in either scope, once. An agent's stored rule with it is still read (its agents
+    are the scope's)."""
+    rule = _rule(processing_agents=None)
+    agent = {"agent_name": "bot"} if scope_kind == "agent" else {}
+    body = _write(rule, scope=_agent_scope("bot")) if agent else _write(rule)
+    with pytest.raises(written.WriteRefused) as refused:
+        written.check_write(body, scope_kind=scope_kind, **agent)
+    assert refused.value.errors == [
+        "rules[0]: processing_agents is set by an agent's scope, and names that agent only, not null"
+    ], refused.value.errors
+    if agent:
+        stored = written.check_stored("agent", "bot", {"name": "Old policy", "version": "v0"}, "old-writer", [rule], [])
+        assert stored.complete
+
+
 @pytest.mark.parametrize("name", ["team1:qa-bot", "a:b", "team-a:bot.v2", "team1:qa_bot"])
 def test_an_agent_may_be_named_by_its_namespace_and_name(name):
     """``<namespace>:<name>``: a lowercase DNS label, one ':', a name. It keys and scopes
@@ -979,6 +997,34 @@ def test_an_unknown_entity_member_never_hides_an_invalid_category_beside_it(item
     assert any("data_items[0].entities: one entry naming only a category" in e for e in errors), errors
     assert any(e.startswith("rules/0/data_items/0/entities/0/category: 'NOT-A-CAT'") for e in errors), errors
     assert len(errors) == 2 + ("shade" in item), errors
+
+
+@pytest.mark.parametrize(
+    "entities",
+    [
+        [{"category": "finance.pci"}, {"category": "NOT-A-CAT"}],
+        [{"category": "NOT-A-CAT"}, {"category": "finance.pci", "colour": "red"}],
+        [{"category": "finance.pci"}, "not-an-entity", {"category": "NOT-A-CAT"}],
+    ],
+)
+def test_a_second_entity_never_hides_an_invalid_category(entities):
+    """dg#433 review, 13: with two entities, one with an invalid category, both the
+    cardinality error and the category error are named: each entity's category is still held
+    to the rule schema."""
+    rule = _rule("R1", data_items=[{"entities": entities}])
+    with pytest.raises(written.WriteRefused) as refused:
+        written.check_write(_write(rule), scope_kind="organisation")
+    errors = refused.value.errors
+    assert any("data_items[0].entities: one entry naming only a category" in e for e in errors), errors
+    assert any(e.startswith("rules/0/data_items/0/entities/") and "'NOT-A-CAT'" in e for e in errors), errors
+    assert len(errors) == 2, errors
+
+
+def test_two_entities_with_valid_categories_are_one_error():
+    rule = _rule("R1", data_items=[{"entities": [{"category": "finance.pci"}, {"category": "person.contact"}]}])
+    with pytest.raises(written.WriteRefused) as refused:
+        written.check_write(_write(rule), scope_kind="organisation")
+    assert refused.value.errors == ["rules[0].data_items[0].entities: one entry naming only a category"]
 
 
 def test_an_unknown_entity_member_beside_a_valid_category_is_one_error():
