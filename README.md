@@ -694,7 +694,7 @@ rules write, `{"scope", "rules", "unclear", ...}`. Its `scope` must be the scena
 organisation's, or for another agent, fails. **Contract change:** an output with no
 `scope` now fails too; before, the checker took the scope from the fixture, so a caller of
 `check_output` or `check_all` must now include it. Every rule is held to the write's own
-check of a rule's shape (`shape_problems` is `written.rule_shape_errors`, which
+check of a rule's shape (`shape_problems` runs `written.rule_shape_errors`, which
 `check_write` runs too, so the two cannot drift): only the fields a rule from text may use,
 at most one data item and one destination, each an object with only the fields the write
 takes, an item's `entities` absent or exactly one entry naming only a `category`, a
