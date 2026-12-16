@@ -1016,9 +1016,7 @@ def test_a_second_entity_never_hides_an_invalid_category(entities):
         written.check_write(_write(rule), scope_kind="organisation")
     errors = refused.value.errors
     assert any("data_items[0].entities: one entry naming only a category" in e for e in errors), errors
-    assert any(
-        e.startswith("rules/0/data_items/0/entities/") and "'NOT-A-CAT'" in e for e in errors
-    ), errors
+    assert any(e.startswith("rules/0/data_items/0/entities/") and "'NOT-A-CAT'" in e for e in errors), errors
     assert len(errors) == 2, errors
 
 
