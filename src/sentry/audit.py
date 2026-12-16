@@ -3,10 +3,11 @@
 When an integration decides a call in-process (:func:`sentry.decide.decide`), dg's
 pipeline never sees it, and dg's console would not show it. An :class:`AuditSender`
 sends dg a record of each decided call, as the rossoctl sidecar's ``lineage-telemetry``
-producer would have: the lineage wire contract's request span (dg's
-``docs/sidecar-wire-contract.md``, v1.8.1) with the tool call's arguments and the people
-behind it, and for a call that was not allowed, the response span that completes the
-exchange as ``denied``.
+producer would have: the lineage wire contract's request span (v1.8.1, the Cortex fork's,
+s-and-p-team/cortex branch ``sentry``, ``docs/lineage-wire-contract.md``) with the tool
+call's arguments and the people behind it, and for a call that was not allowed, the
+response span that completes the exchange as ``denied``. sentry's ``docs/audit-span.md``
+lists every resource and span attribute emitted, and where they depart from that contract.
 
 **It never changes or delays a decision.** :meth:`AuditSender.send` puts the encoded
 spans on a bounded queue and returns; one daemon thread posts them. A receiver that is

@@ -1086,8 +1086,8 @@ roles, and the intersection is the only one true of each person.
   named only when nothing else is there.
 - `sentry.audit.AuditSender(url, namespace=, timeout=3.0, max_pending=1000,
   max_payload_bytes=4096)` sends dg's receiver a record of each decided call: the lineage
-  wire contract's request span (dg's `docs/sidecar-wire-contract.md`), and for a call not
-  allowed the response span that completes the exchange as denied. It is **optional and
+  wire contract's request span (v1.8.1; every attribute it emits is in
+  [docs/audit-span.md](docs/audit-span.md)), and for a call not allowed the response span that completes the exchange as denied. It is **optional and
   asynchronous**: `decide()` only enqueues, one daemon thread posts OTLP/HTTP protobuf
   (encoded by hand, standard library only), and a full queue drops the record. A missing,
   slow or failing receiver costs a log line and never changes or delays a decision.
