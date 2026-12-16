@@ -1222,8 +1222,11 @@ The weights are a separate artifact; the wheel never carries them. `ModelDetecto
   Default: `ibm-granite/granite-embedding-125m-english`.
 
 **Where the model lives.** Each generation is a GitHub release of this repository,
-`classifier-<version>`, with two assets, `config.json` and `model.safetensors` (about
-475 MB). The current one is
+`classifier-<version>`. Its weights are two assets, `config.json` and `model.safetensors`
+(about 475 MB); beside them are the evaluation set, `polar_data_v4.jsonl`, and that
+generation's predictions over it, `polar_data_v4_with_entities.jsonl`, which
+`training/classification` reads (they carry fake keys and tokens, so they are not in the
+tree). The current one is
 [`classifier-20260304`](https://github.com/s-and-p-team/sentry/releases/tag/classifier-20260304).
 sentry ships its pin as package data, `sentry/data/classifier.pin`: the version, the tag,
 each asset's URL and SHA-256. `sentry.classification.pin()` reads it:
@@ -1264,7 +1267,8 @@ fails on a connection or read that stalls longer than `--timeout` (60 seconds).
    (the evaluation pipeline, the entity taxonomy and the reference predictions, moved from
    dg; not part of the package).
 2. Create the release `classifier-<version>` with `config.json` and `model.safetensors` as
-   its two assets.
+   its weights, and the evaluation set and the new version's predictions beside them
+   ([training/classification/README.md](training/classification/README.md)).
 3. Update the pin, `src/sentry/data/classifier.pin` (version, tag, both URLs, both
    digests), with the entity table, config and `MODEL_VERSION` if they change. A
    consumer takes the new model when it moves its sentry pin.
