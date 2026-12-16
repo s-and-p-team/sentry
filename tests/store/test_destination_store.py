@@ -9,6 +9,7 @@ Every store test runs on the in-memory store and, with ``-m postgres``, on Postg
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 
@@ -254,6 +255,31 @@ def test_an_edited_operators_file_is_reread_after_the_ttl_when_asked(tmp_path):
     clock.now = 4.9
     assert _types(cache.get(), "repo.example") == ["github"]
     clock.now = 5.0
+    assert _types(cache.get(), "repo.example") == ["slack"]
+
+
+def test_a_same_size_edit_that_keeps_the_mtime_is_reread(tmp_path):
+    """dg#433 review, 6: an in-place edit of the operator's file that keeps its size and
+    restores its modification time is still seen at the next refresh (its change time
+    moved)."""
+    path, clock = tmp_path / "destinations.json", _Clock()
+    before = json.dumps({"entries": [entry("repo.example", types=("github",))]})
+    after = json.dumps({"entries": [entry("repo.example", types=("slack",))]})
+    after = after.replace('"slack"', '"slack" ')  # the same size as before
+    assert len(after) == len(before)
+    path.write_text(before)
+    cache = CachedCatalogue(MemoryDestinationStore(), ttl=0, path=path, clock=clock, reread_operator=True)
+    assert _types(cache.get(), "repo.example") == ["github"]
+    stat = path.stat()
+    with open(path, "r+") as f:  # in place: the same inode
+        f.write(after)
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    assert (path.stat().st_ino, path.stat().st_size, path.stat().st_mtime_ns) == (
+        stat.st_ino,
+        stat.st_size,
+        stat.st_mtime_ns,
+    )
+    clock.now = 1.0
     assert _types(cache.get(), "repo.example") == ["slack"]
 
 
