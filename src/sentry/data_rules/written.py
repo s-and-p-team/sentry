@@ -58,6 +58,7 @@ __all__ = [
     "DEFAULT_RISK_LEVEL",
     "WRITTEN_COMBINING_MODE",
     "MAX_AGENT_NAME",
+    "AGENT_NAME_FORM",
     "agent_name_ok",
     "MAX_RULE_ID",
     "MAX_SOURCE_TEXT",
@@ -68,6 +69,7 @@ __all__ = [
     "WriteRefused",
     "NAMES_THE_DATA",
     "NAMES_A_CONDITION",
+    "exempt_agent_errors",
     "UNSTORABLE",
     "unstorable",
     "check_scope",
@@ -131,6 +133,13 @@ def agent_name_ok(name: object) -> bool:
     """Whether *name* is an agent name: bare or ``<namespace>:<name>``, within
     :data:`MAX_AGENT_NAME` characters."""
     return isinstance(name, str) and len(name) <= MAX_AGENT_NAME and _AGENT_NAME.fullmatch(name) is not None
+
+
+#: What :func:`agent_name_ok` takes, in words, for a write's reasons.
+AGENT_NAME_FORM = (
+    f"1 to {MAX_AGENT_NAME} letters, digits, '.', '_' or '-', optionally after a Kubernetes namespace and one ':'"
+    " (<namespace>:<name>)"
+)
 
 
 # The subset of dg's rule format a rule written from text may use.
@@ -329,6 +338,24 @@ def rule_shape_errors(rule: Any, where: str = "rule", *, empty_lists: bool = Tru
     return errors
 
 
+def exempt_agent_errors(rule: Any, where: str = "rule") -> list[str]:
+    """Why *rule*'s ``unless.processing_agents`` names something that is not an agent name
+    (:func:`agent_name_ok`, as a scope's agent and a rule's ``processing_agents`` are), each
+    reason below *where*, naming the value: ``team1/bot`` (dg's displayed form) or any other
+    malformed name exempts no flow, since a flow names its agents ``team1:bot``. An
+    ``unless`` or a list of the wrong type is the schema's to refuse."""
+    unless = rule.get("unless") if isinstance(rule, dict) else None
+    agents = unless.get("processing_agents") if isinstance(unless, dict) else None
+    if not isinstance(agents, list):
+        return []
+    return [
+        f"{where}.unless.processing_agents[{j}]: {_clip(name, 200)!r} is not an agent name ({AGENT_NAME_FORM}), "
+        "so it exempts no flow: a flow names its agents so (team1:bot)"
+        for j, name in enumerate(agents)
+        if not agent_name_ok(name)
+    ]
+
+
 def _check_rule(rule: Any, i: int, write_scope: tuple[str, str], *, stored: bool = False) -> list[str]:
     where = f"rules[{i}]"
     if not isinstance(rule, dict):
@@ -346,6 +373,10 @@ def _check_rule(rule: Any, i: int, write_scope: tuple[str, str], *, stored: bool
     if not has_a_condition(rule):
         errors.append(f"{where}: {NAMES_A_CONDITION}")
     errors.extend(rule_shape_errors(rule, where))
+    if not stored:
+        # New writes only: a stored rule with a bad exemption fires as it did (the exemption
+        # exempts no one), so skipping it on read would drop a restriction it enforces.
+        errors.extend(exempt_agent_errors(rule, where))
     agents = rule.get("processing_agents")
     if agents is not None:
         kind, name = write_scope
@@ -428,10 +459,7 @@ def check_write(body: Any, *, scope_kind: str, agent_name: str = "", stored: boo
     the cap is not applied, so a rule accepted before it keeps being read and enforced."""
     errors = []
     if scope_kind == AGENT and not agent_name_ok(agent_name):
-        errors.append(
-            f"agent name {_clip(agent_name, 200)!r} is not a name: 1 to {MAX_AGENT_NAME} letters, digits, '.', '_'"
-            " or '-', optionally after a Kubernetes namespace and one ':' (<namespace>:<name>)"
-        )
+        errors.append(f"agent name {_clip(agent_name, 200)!r} is not a name: {AGENT_NAME_FORM}")
     try:
         check_scope(scope_kind, agent_name)
     except WriteRefused as refused:
@@ -473,7 +501,7 @@ def check_write(body: Any, *, scope_kind: str, agent_name: str = "", stored: boo
         # in the same one (a missing source_text and an unknown regulatory tag: dg#420
         # review 3, 10). A field the shape check already refused is left out of the schema's
         # check (_schema_checkable), so it is named once.
-        errors.extend(_rule_schema_reasons(rule, i, scope_kind, agent_name, checked=bool(shape)))
+        errors.extend(_rule_schema_reasons(rule, i, scope_kind, agent_name, checked=bool(shape), stored=stored))
     for field in ("policy", "writer", "rules", "unclear"):
         errors.extend(f"{path}: {UNSTORABLE}" for path in unstorable(body.get(field), field))
     ids = Counter(r["rule_id"] for r in rules if isinstance(r, dict) and isinstance(r.get("rule_id"), str))
@@ -494,13 +522,16 @@ def check_write(body: Any, *, scope_kind: str, agent_name: str = "", stored: boo
     )
 
 
-def _rule_schema_reasons(rule: Any, i: int, scope_kind: str, agent_name: str, *, checked: bool = False) -> list[str]:
+def _rule_schema_reasons(
+    rule: Any, i: int, scope_kind: str, agent_name: str, *, checked: bool = False, stored: bool = False
+) -> list[str]:
     """Every way one rule fails ``$defs/rule``, keyed as compose keys it
     (:meth:`Write.keyed_rules`), each as ``rules/<i>/<field>: <message>``. *checked*: the rule
     failed its shape check, so only what that check took is held to the schema
-    (:func:`_schema_checkable`); nothing for a rule that is not an object."""
+    (:func:`_schema_checkable`; *stored* as :func:`check_write`'s); nothing for a rule that is
+    not an object."""
     if checked:
-        rule = _schema_checkable(rule)
+        rule = _schema_checkable(rule, stored=stored)
         if rule is None:
             return []
     placeholder = Write(scope_kind, agent_name, {"name": "-", "version": "-"}, "-", _with_risk_level([rule]), [])
@@ -511,13 +542,14 @@ def _rule_schema_reasons(rule: Any, i: int, scope_kind: str, agent_name: str, *,
     return reasons
 
 
-def _schema_checkable(rule: Any) -> dict[str, Any] | None:
+def _schema_checkable(rule: Any, *, stored: bool = False) -> dict[str, Any] | None:
     """What of *rule*, which failed its shape check (:func:`_check_rule`), the rule schema can
     still check: its fields of :data:`RULE_FIELDS`, each one the shape check refused left out
     (a condition field its shape refuses, the agents a scope sets) or put in a form the schema
     takes (a rule id, a sentence, an enforcement type or a risk level the shape check refused),
     so each problem is named once, by the check that found it. ``None`` for a rule that is not
-    an object."""
+    an object. *stored* is :func:`check_write`'s: a stored rule's exempt agents are not held to
+    :func:`exempt_agent_errors`, so the schema checks them all."""
     if not isinstance(rule, dict):
         return None
     out = {k: copy.deepcopy(v) for k, v in rule.items() if k in RULE_FIELDS and k != "processing_agents"}
@@ -532,6 +564,19 @@ def _schema_checkable(rule: Any) -> dict[str, Any] | None:
     if decision.get("risk_level") not in (None, "", *RISK_LEVEL_ORDER):
         del decision["risk_level"]
     out["rule_decision"] = decision
+    unless = out.get("unless")
+    if not stored and isinstance(unless, dict) and isinstance(unless.get("processing_agents"), list):
+        # The exempt agents the write check refused (exempt_agent_errors) are left out, so an
+        # empty or non-string name is named once, by that check.
+        good = [a for a in unless["processing_agents"] if agent_name_ok(a)]
+        if len(good) != len(unless["processing_agents"]):
+            unless = {k: v for k, v in unless.items() if k != "processing_agents"}
+            if good:
+                unless["processing_agents"] = good
+            if unless:
+                out["unless"] = unless
+            else:
+                del out["unless"]
     for field in ("data_items", "data_destinations", "data_lineage"):
         if field in out and rule_shape_errors({field: out[field]}, empty_lists=False):
             # The fields of a condition the shape check recognizes are kept, so an unknown

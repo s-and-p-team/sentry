@@ -995,3 +995,51 @@ def test_an_unknown_destination_member_never_hides_an_invalid_value_beside_it():
     errors = refused.value.errors
     assert any("data_destinations[0]: does not use colour" in e for e in errors), errors
     assert any(e.startswith("rules/0/data_destinations/0/data_destination_types/0") for e in errors), errors
+
+
+# --- unless.processing_agents: agent names, as a scope's -------------------------------
+
+
+@pytest.mark.parametrize("name", ["team1:bot", "bot"])
+def test_an_exempt_agent_named_as_a_flow_names_it_is_taken(name):
+    write = written.check_write(_write(_rule(unless={"processing_agents": [name]})), scope_kind="organisation")
+    assert write.rules[0]["unless"] == {"processing_agents": [name]}
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["team1/bot", "", " ", "Team1:bot", "team1:bot:x", "-bot", "team1:", ":bot", "a" * 186, 5],
+)
+def test_an_exempt_agent_that_is_not_an_agent_name_is_refused_with_the_rules_other_errors(name):
+    """``team1/bot`` (dg's displayed form) or any malformed name exempted no flow, since a
+    flow names its agents ``team1:bot``: it was taken, held only to non-empty strings. Each
+    is named once, with the rule and the value, beside the rule's other error."""
+    rule = _rule(unless={"processing_agents": ["team1:ok", name]})
+    del rule["source_text"]
+    with pytest.raises(written.WriteRefused) as refused:
+        written.check_write(_write(rule), scope_kind="organisation")
+    errors = refused.value.errors
+    assert "rules[0]: source_text, the sentence verbatim, is required" in errors
+    exempt = [e for e in errors if "unless" in e]
+    assert exempt == [
+        f"rules[0].unless.processing_agents[1]: {written._clip(name, 200)!r} is not an agent name "
+        f"({written.AGENT_NAME_FORM}), so it exempts no flow: a flow names its agents so (team1:bot)"
+    ]
+
+
+def test_an_exempt_agents_bad_name_is_named_beside_another_rules_errors():
+    bad = _rule("A", unless={"processing_agents": ["team1/bot"]})
+    other = _rule("B", rule_decision={"enforcement_type": "warn"})
+    with pytest.raises(written.WriteRefused) as refused:
+        written.check_write(_write(bad, other), scope_kind="organisation")
+    assert any(e.startswith("rules[0].unless.processing_agents[0]: 'team1/bot'") for e in refused.value.errors)
+    assert any(e.startswith("rules[1]: rule_decision.enforcement_type") for e in refused.value.errors)
+
+
+def test_a_stored_rule_with_a_bad_exempt_agent_keeps_being_enforced():
+    """A stored rule whose exemption names no agent exempts no one: it fires, so skipping it on
+    read would drop a restriction. Only a new write is held to the agent-name form."""
+    rule = _rule(unless={"processing_agents": ["team1/bot"]})
+    read = written.check_stored(*_STORED, [rule], [])
+    assert read.complete
+    assert read.write.rules[0]["unless"] == {"processing_agents": ["team1/bot"]}

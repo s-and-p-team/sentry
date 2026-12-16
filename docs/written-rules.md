@@ -133,7 +133,7 @@ category ("personal data", "contact details"), the rule uses the tag or the cate
 ```
 
 Both parts are optional, and at least one is given, each a non-empty list of non-empty strings (the schema's
-`ruleException`). The rule does not fire on a flow that meets the exception; it is met when either part is met
+`ruleException`); each of `processing_agents` is an agent name (below). The rule does not fire on a flow that meets the exception; it is met when either part is met
 ("everyone except testers, or the support agent"). Each part is read the stricter way for what the rule asks for. Every
 written rule is restrictive, so for it:
 
@@ -161,9 +161,11 @@ An agent is named `<namespace>:<name>` (sentry's form, and the form a flow's age
 - at most 185 characters in all (`written.MAX_AGENT_NAME`), so a rule's key fits (section 2). `written.agent_name_ok`.
 
 The namespace is optional in sentry. Neither part holds a `:`, so a bare name can never equal a namespaced one: a
-bare-named rule or exemption matches no flow whose agents are named `namespace:name`. A scope's agent is held to this
-form; `unless.processing_agents` only to the schema's (non-empty strings), so spell them as the flows name agents. dg's
-API also takes `namespace/name` and stores `namespace:name`; that conversion is dg's.
+bare-named rule or exemption matches no flow whose agents are named `namespace:name`. A scope's agent, a rule's
+`processing_agents` and every name of a rule's `unless.processing_agents` are held to this form: a new write naming an
+exempt agent any other way (`team1/bot`, `""`, `Team1:bot`) is refused, naming the rule and the value
+(`written.exempt_agent_errors`), since a flow names its agents `team1:bot` and the exemption would exempt no flow. dg's
+API also takes `namespace/name` and stores `namespace:name`; that conversion is dg's, before the write.
 
 ### What the split writes, and what it reports
 
@@ -221,8 +223,9 @@ reason. The scope is the caller's (dg: the request's path), and the body must ag
   (`written.UNSTORABLE`).
 - **All or nothing.** A write is taken whole or refused whole, every reason named.
 
-A stored write read back is held to the same check (`written.check_stored`), but for the `source_text` cap, and fail
-closed per rule: a rule that fails is skipped (logged), the others kept; an organisation write left with no rule reads
+A stored write read back is held to the same check (`written.check_stored`), but for what holds new writes only (the
+`source_text` cap, and the form of an exempt agent's name: a stored rule whose exemption names no agent exempts no one,
+so it is kept and enforced, never skipped), and fail closed per rule: a rule that fails is skipped (logged), the others kept; an organisation write left with no rule reads
 as absent, so the shipped catalogue applies.
 
 ### Keys, origins and composing
