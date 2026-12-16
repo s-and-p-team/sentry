@@ -1020,6 +1020,26 @@ def test_a_second_entity_never_hides_an_invalid_category(entities):
     assert len(errors) == 2, errors
 
 
+@pytest.mark.parametrize(
+    ("entities", "index"),
+    [
+        ([{"category": "finance.pci"}, "not-an-entity", {"category": "NOT-A-CAT"}], 2),
+        ([{"colour": "red"}, {"category": "NOT-A-CAT"}], 1),
+        ([{"category": "NOT-A-CAT"}, "not-an-entity"], 0),
+    ],
+)
+def test_an_invalid_category_is_named_at_its_submitted_index(entities, index):
+    """dg#433 review 2, 6: an entity the shape check drops before the schema check never
+    moves the index the category error names: it is the entity's index as submitted."""
+    rule = _rule("R1", data_items=[{"entities": entities}])
+    with pytest.raises(written.WriteRefused) as refused:
+        written.check_write(_write(rule), scope_kind="organisation")
+    category = [e for e in refused.value.errors if "'NOT-A-CAT'" in e]
+    assert len(category) == 1 and category[0].startswith(f"rules/0/data_items/0/entities/{index}/category: "), (
+        refused.value.errors
+    )
+
+
 def test_two_entities_with_valid_categories_are_one_error():
     rule = _rule("R1", data_items=[{"entities": [{"category": "finance.pci"}, {"category": "person.contact"}]}])
     with pytest.raises(written.WriteRefused) as refused:
