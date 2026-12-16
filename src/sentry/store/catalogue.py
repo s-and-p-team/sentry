@@ -87,7 +87,9 @@ class CachedCatalogue:
     and restores the modification time still moves the change time), as dg's catalogue
     did before sentry held it, so an operator's edit reaches every process within the TTL.
     A file that can no longer be read or checked fails the refresh, as a store that cannot
-    be read does.
+    be read does. With no *path* (sentry's shipped ``destinations.json``, part of the
+    installed package, not an operator's file) the entries are read once whatever
+    *reread_operator*: a live edit takes an explicit *path*.
 
     A refresh is single-flight: when the catalogue held has expired, one caller reads the
     store and the others wait for its result. When that read fails, it and every caller

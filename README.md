@@ -955,8 +955,10 @@ catalogue = CachedCatalogue(dests, ttl=5, internal_patterns=["*.svc.cluster.loca
   operator's entries and the store's now. `CachedCatalogue` reads and checks the operator's
   entries once (on its first `get()`; a changed operator file takes a new one, unless
   `reread_operator=True` with a `path`: then each refresh reads that file again when its identity,
-  size or modification time changed, as a ConfigMap update swaps it, and a file that can no
-  longer be read or checked fails the refresh), and
+  size, modification time or change time changed, as a ConfigMap update swaps it, and a file
+  that can no longer be read or checked fails the refresh; with no `path`, sentry's shipped
+  `destinations.json` is read once whatever `reread_operator`, since it is part of the
+  installed package, not an operator's file), and
   re-reads the store's written entries at most every `ttl` seconds (default 5, dg's
   `RISK_DESTINATIONS_TTL_SECONDS`), so another process's write reaches it within that
   time. A refresh is single-flight: one expired caller reads, the others wait for it. A
