@@ -102,8 +102,8 @@ Besides the fields:
 
   A value beside others in a list (`["PII", ""]`) is refused too: it is not what the writer meant. The schema keeps
   these values (an operator's catalogue is held to it as before, and the shipped one names none in a rule); only a
-  written rule's conditions are refused them. The split never writes `""` (it checks each value against the enum
-  with `""` dropped, `DgVocabulary.enum`).
+  written rule's conditions are refused them. The split is never offered them, and never writes them (it checks each
+  value against the enum without them, `DgVocabulary.enum`).
 - **The whole rule passes the schema**, keyed as it is compiled (section 2), every error named, beside any of the
   checks above.
 

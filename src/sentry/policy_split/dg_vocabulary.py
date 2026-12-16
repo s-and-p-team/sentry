@@ -40,6 +40,7 @@ from typing import Any
 import httpx
 import jsonschema
 
+from sentry.data_rules import written
 from sentry.util.bearer import PlainHttpToken, bearer_header
 from sentry.vocabulary import ENTITY_TABLE, POLICY_SCHEMA
 
@@ -97,9 +98,14 @@ class DgVocabulary:
 
     def enum(self, field_name: str) -> list[str]:
         """The values a written rule's field may take, in the schema's order, from the enum of dg's
-        schema that field uses (``ENUMS``). The schema's empty value ``""`` is never one."""
+        schema that field uses (``ENUMS``). The schema's empty value ``""`` is never one, nor, for a
+        destination's categories, one no destination has (``local``, ``unknown``): the write refuses
+        both in a rule's conditions (:func:`sentry.data_rules.written.placeholder_errors`)."""
         values = self.schema["$defs"][ENUMS[field_name]]["enum"]
-        return [v for v in values if v != ""]
+        refused = {written.PLACEHOLDER}
+        if field_name == "data_destination_categories":
+            refused.update(written.NO_DESTINATION_CATEGORY)
+        return [v for v in values if v not in refused]
 
     @cached_property
     def rule_properties(self) -> frozenset[str]:
