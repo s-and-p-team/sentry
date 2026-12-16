@@ -940,10 +940,31 @@ def compile_policy(
     return _with_revision("\n".join(parts).rstrip() + "\n")
 
 
-# A revision as a compiled module states it: only as the value of the ``"policy_revision"``
-# key, which no string literal of the policy's can hold unescaped (``_lit`` escapes quotes).
-_STATED_REVISION = re.compile(r'"policy_revision": "[0-9a-f]{32}"')
-_PLACEHOLDER_REVISION = f'"policy_revision": {json.dumps(_REVISION_PLACEHOLDER)}'
+# A revision as a compiled module states it, only where the compiler inserts it as revision
+# metadata: the last member of the fallback (``default policy_decision := {...}``, rendered by
+# ``_lit`` on one line) and the ``"policy_revision"`` line of each combined decision's
+# version block, eight spaces in. Nothing else is rewritten, so a policy's own content (a rule
+# whose id is ``policy_revision`` in the explanation map, its sentence digest-shaped or the
+# placeholder itself) is hashed as written: ``_lit`` escapes quotes and newlines, so no string
+# literal of the policy's can start a line or close the fallback's line.
+_REVISION_VALUE = rf"(?:[0-9a-f]{{32}}|{re.escape(_REVISION_PLACEHOLDER)})"
+_STATED_REVISION = re.compile(
+    rf'^(?P<head>default policy_decision := \{{.*)"policy_revision": "{_REVISION_VALUE}"(?P<tail>\}})$'
+    rf'|^(?P<indent>        )"policy_revision": "{_REVISION_VALUE}"(?P<comma>,)$',
+    re.MULTILINE,
+)
+
+
+def _restate_revision(rego: str, revision_literal: str) -> str:
+    """*rego* with the revision at each place the compiler states one set to *revision_literal*
+    (a Rego string literal)."""
+
+    def _one(match: re.Match[str]) -> str:
+        if match.group("head") is not None:
+            return f'{match.group("head")}"policy_revision": {revision_literal}{match.group("tail")}'
+        return f'{match.group("indent")}"policy_revision": {revision_literal}{match.group("comma")}'
+
+    return _STATED_REVISION.sub(_one, rego)
 
 
 def policy_revision(rego: str) -> str:
@@ -957,10 +978,10 @@ def policy_revision(rego: str) -> str:
     *rego* may be the module as :func:`compile_policy` returns it, its revision already
     stated: the stated revision is put back as the placeholder before hashing, so
     ``policy_revision(compile_policy(...))`` is the revision OPA's answers report."""
-    unstated = _STATED_REVISION.sub(lambda _m: _PLACEHOLDER_REVISION, rego)
+    unstated = _restate_revision(rego, _lit(_REVISION_PLACEHOLDER))
     return hashlib.sha256(unstated.encode()).hexdigest()[:32]
 
 
 def _with_revision(rego: str) -> str:
     """*rego* with each decision's placeholder revision replaced by :func:`policy_revision`."""
-    return rego.replace(_PLACEHOLDER_REVISION, f'"policy_revision": {_lit(policy_revision(rego))}')
+    return _restate_revision(rego, _lit(policy_revision(rego)))

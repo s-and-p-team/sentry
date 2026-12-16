@@ -1,7 +1,8 @@
 """The live destination catalogue: the operator's entries and every writer's, as stored.
 
 :func:`live_catalogue` reads both now. :class:`CachedCatalogue` reads and checks the
-operator's entries once, on its first :meth:`~CachedCatalogue.get`, and re-reads the
+operator's entries once, on its first :meth:`~CachedCatalogue.get` (or, with
+``reread_operator``, again at a refresh after the file changed), and re-reads the
 store's written entries at most every *ttl* seconds, as dg's ``destinations.current()``
 does (dg's ``RISK_DESTINATIONS_TTL_SECONDS``, 5 by default): a writer's change reaches
 another process within that time. The cache is the caller's, never the store's: a caller
@@ -80,12 +81,18 @@ class CachedCatalogue:
 
     The operator's entries (*path*, *internal_patterns*) are read and checked once, on
     the first :meth:`get` that succeeds; a change to the operator's file takes a new
-    ``CachedCatalogue``. A refresh is single-flight: when the catalogue held has expired,
-    one caller reads the store and the others wait for its result. When that read fails,
-    it and every caller for the next *failure_ttl* seconds are raised
-    :class:`CatalogueUnavailable` at once, a fresh one each, from the read's error (with
-    no traceback), with no read of their own; then the store is read again. The caller
-    whose read failed gets the read's traceback on its own exception."""
+    ``CachedCatalogue``, unless *reread_operator*: then each refresh (every *ttl* seconds)
+    reads the file at *path* again when it changed (its size, modification time or inode;
+    a ConfigMap update swaps the file), as dg's catalogue did before sentry held it, so an
+    operator's edit reaches every process within the TTL. A file that can no longer be read
+    or checked fails the refresh, as a store that cannot be read does.
+
+    A refresh is single-flight: when the catalogue held has expired, one caller reads the
+    store and the others wait for its result. When that read fails, it and every caller
+    for the next *failure_ttl* seconds are raised :class:`CatalogueUnavailable` at once, a
+    fresh one each, from the read's error (with no traceback), with no read of their own;
+    then the store is read again. The caller whose read failed gets the read's traceback
+    on its own exception."""
 
     def __init__(
         self,
@@ -96,6 +103,7 @@ class CachedCatalogue:
         path: str | os.PathLike[str] | None = None,
         internal_patterns: Sequence[str] = (),
         clock: Callable[[], float] = time.monotonic,
+        reread_operator: bool = False,
     ) -> None:
         self._store = store
         self._ttl = ttl
@@ -105,7 +113,10 @@ class CachedCatalogue:
         self._clock = clock
         self._lock = threading.Lock()  # guards _value, _failure and _generation; never held across a read
         self._refresh = threading.Lock()  # one refresh at a time
+        self._reread_operator = reread_operator and path is not None
         self._operator: tuple[Entry, ...] | None = None
+        # The operator's file as last read (_file_signature), when *reread_operator*.
+        self._operator_signature: tuple[int, ...] | None = None
         self._value: tuple[float, Catalogue] | None = None
         # The last read's failure, and when: given to every caller until failure_ttl passes.
         self._failure: tuple[float, BaseException] | None = None
@@ -120,6 +131,16 @@ class CachedCatalogue:
             self._value = None
             self._failure = None
             self._generation += 1
+
+    def _file_signature(self) -> tuple[int, ...] | None:
+        """The operator's file's identity and size and modification time, taken before it is
+        read (a change after is seen on the next refresh); ``None`` when it cannot be
+        stat'ed, so the file is read again and its read gives the error."""
+        try:
+            st = os.stat(self._path)  # type: ignore[arg-type]
+        except OSError:
+            return None
+        return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
 
     def _held(self) -> Catalogue | None:
         if self._value is not None and self._clock() - self._value[0] < self._ttl:
@@ -150,8 +171,11 @@ class CachedCatalogue:
                     return held
                 generation = self._generation
             try:
-                if self._operator is None:
+                signature = self._file_signature() if self._reread_operator else None
+                changed = self._reread_operator and (signature is None or signature != self._operator_signature)
+                if self._operator is None or changed:
                     self._operator = tuple(load_operator_entries(self._path, self._internal_patterns))
+                    self._operator_signature = signature
                 catalogue = Catalogue([*self._operator, *self._store.written_entries()])
             except Exception as exc:
                 traceback = exc.__traceback__
