@@ -981,6 +981,36 @@ def test_an_unknown_entity_member_never_hides_an_invalid_category_beside_it(item
     assert len(errors) == 2 + ("shade" in item), errors
 
 
+@pytest.mark.parametrize(
+    "entities",
+    [
+        [{"category": "finance.pci"}, {"category": "NOT-A-CAT"}],
+        [{"category": "NOT-A-CAT"}, {"category": "finance.pci", "colour": "red"}],
+        [{"category": "finance.pci"}, "not-an-entity", {"category": "NOT-A-CAT"}],
+    ],
+)
+def test_a_second_entity_never_hides_an_invalid_category(entities):
+    """dg#433 review, 13: with two entities, one with an invalid category, both the
+    cardinality error and the category error are named: each entity's category is still held
+    to the rule schema."""
+    rule = _rule("R1", data_items=[{"entities": entities}])
+    with pytest.raises(written.WriteRefused) as refused:
+        written.check_write(_write(rule), scope_kind="organisation")
+    errors = refused.value.errors
+    assert any("data_items[0].entities: one entry naming only a category" in e for e in errors), errors
+    assert any(
+        e.startswith("rules/0/data_items/0/entities/") and "'NOT-A-CAT'" in e for e in errors
+    ), errors
+    assert len(errors) == 2, errors
+
+
+def test_two_entities_with_valid_categories_are_one_error():
+    rule = _rule("R1", data_items=[{"entities": [{"category": "finance.pci"}, {"category": "person.contact"}]}])
+    with pytest.raises(written.WriteRefused) as refused:
+        written.check_write(_write(rule), scope_kind="organisation")
+    assert refused.value.errors == ["rules[0].data_items[0].entities: one entry naming only a category"]
+
+
 def test_an_unknown_entity_member_beside_a_valid_category_is_one_error():
     rule = _rule("R1", data_items=[{"entities": [{"category": "finance.pci", "colour": "red"}]}])
     with pytest.raises(written.WriteRefused) as refused:
