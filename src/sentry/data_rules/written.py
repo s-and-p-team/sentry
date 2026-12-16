@@ -69,6 +69,9 @@ __all__ = [
     "WriteRefused",
     "NAMES_THE_DATA",
     "NAMES_A_CONDITION",
+    "PLACEHOLDER",
+    "NO_DESTINATION_CATEGORY",
+    "placeholder_errors",
     "exempt_agent_errors",
     "UNSTORABLE",
     "unstorable",
@@ -338,6 +341,69 @@ def rule_shape_errors(rule: Any, where: str = "rule", *, empty_lists: bool = Tru
     return errors
 
 
+#: The empty value every enum of the rule schema but a few holds (``regulatoryTagsValues``,
+#: ``trustLevelValues``, ``eventTypeValues``, ...): the schema's "none", which a decision's
+#: ``risk_level`` uses (none is :data:`DEFAULT_RISK_LEVEL`). No flow's data, lineage or
+#: destination carries it, so a condition naming it never matches: refused in a new write's
+#: conditions (:func:`placeholder_errors`). The schema keeps it (it is dg's, shared byte for
+#: byte, and an operator's catalogue is held to it as it is).
+PLACEHOLDER = ""
+
+#: The destination categories of ``dataCategoryValues`` no destination has: sentry's
+#: destination catalogue gives every host ``internal``, ``external`` or ``public``
+#: (:mod:`sentry.data_rules.destinations`; an unknown host is ``external``, of type
+#: ``unknown``), and a flow's own workload is ``internal``. ``local`` and ``unknown`` are the
+#: catalogue envelope's, which maps data source and destination types to them
+#: (``default_mapping``); in a written rule's ``data_destination_categories`` they never
+#: match, so a new write naming them is refused (:func:`placeholder_errors`).
+NO_DESTINATION_CATEGORY = ("local", "unknown")
+
+# The fields of a rule that are its conditions, and hold only enum values in a rule from text.
+_CONDITION_FIELDS = ("data_items", "data_destinations", "data_lineage", "event_type")
+
+
+def placeholder_errors(rule: Any, where: str = "rule") -> list[str]:
+    """Why *rule*'s conditions name a value no flow carries, each reason below *where*: the
+    schema's empty value :data:`PLACEHOLDER` anywhere in ``data_items``, ``data_destinations``,
+    ``data_lineage`` or ``event_type``, and a destination category of
+    :data:`NO_DESTINATION_CATEGORY`. The schema takes each; a rule naming one alone never fires,
+    a restriction silently lost, and one beside other values is a value the writer did not
+    mean. Not about the rule's shape (:func:`rule_shape_errors`): a value of a field the shape
+    refuses is still read, so both are named."""
+    if not isinstance(rule, dict):
+        return []
+    errors = []
+
+    def walk(value: Any, path: str) -> None:
+        if value == PLACEHOLDER:
+            errors.append(
+                f"{path}: {PLACEHOLDER!r} is the schema's empty value, which no flow carries: "
+                "a rule written from text never matches it"
+            )
+        elif isinstance(value, dict):
+            for key, child in value.items():
+                walk(child, f"{path}.{_clip(key, 64)}")
+        elif isinstance(value, list):
+            for i, child in enumerate(value):
+                walk(child, f"{path}[{i}]")
+
+    for field in _CONDITION_FIELDS:
+        if field in rule:
+            walk(rule[field], f"{where}.{field}")
+    dests = rule.get("data_destinations")
+    for i, dest in enumerate(dests if isinstance(dests, list) else []):
+        categories = dest.get("data_destination_categories") if isinstance(dest, dict) else None
+        for j, category in enumerate(categories if isinstance(categories, list) else []):
+            if isinstance(category, str) and category in NO_DESTINATION_CATEGORY:
+                errors.append(
+                    f"{where}.data_destinations[{i}].data_destination_categories[{j}]: {category!r} is no "
+                    "destination's category (a destination is internal, external or public), so a rule "
+                    "written from text never matches it; a destination no entry names is "
+                    'data_destination_types ["unknown"]'
+                )
+    return errors
+
+
 def exempt_agent_errors(rule: Any, where: str = "rule") -> list[str]:
     """Why *rule*'s ``unless.processing_agents`` names something that is not an agent name
     (:func:`agent_name_ok`, as a scope's agent and a rule's ``processing_agents`` are), each
@@ -374,8 +440,10 @@ def _check_rule(rule: Any, i: int, write_scope: tuple[str, str], *, stored: bool
         errors.append(f"{where}: {NAMES_A_CONDITION}")
     errors.extend(rule_shape_errors(rule, where))
     if not stored:
-        # New writes only: a stored rule with a bad exemption fires as it did (the exemption
-        # exempts no one), so skipping it on read would drop a restriction it enforces.
+        # New writes only: a stored rule naming one fires as it did (a placeholder beside a
+        # real value is dead, a bad exemption exempts no one), so skipping it on read would
+        # drop a restriction it enforces.
+        errors.extend(placeholder_errors(rule, where))
         errors.extend(exempt_agent_errors(rule, where))
     agents = rule.get("processing_agents")
     if agents is not None:
@@ -454,9 +522,11 @@ def check_write(body: Any, *, scope_kind: str, agent_name: str = "", stored: boo
     policy's name and version, the writer, the rules, the unclear sentences) that holds NUL
     or a lone surrogate is refused (:data:`UNSTORABLE`): Postgres stores neither.
 
-    A rule's ``source_text`` is at most :data:`MAX_SOURCE_TEXT` characters in a new write.
-    *stored* is true when a store re-checks a row it already holds (:func:`check_stored`):
-    the cap is not applied, so a rule accepted before it keeps being read and enforced."""
+    A rule's ``source_text`` is at most :data:`MAX_SOURCE_TEXT` characters in a new write, its
+    conditions name no value no flow carries (:func:`placeholder_errors`), and each of its
+    ``unless.processing_agents`` is an agent name (:func:`exempt_agent_errors`). *stored* is
+    true when a store re-checks a row it already holds (:func:`check_stored`): those three are
+    not applied, so a rule accepted before them keeps being read and enforced."""
     errors = []
     if scope_kind == AGENT and not agent_name_ok(agent_name):
         errors.append(f"agent name {_clip(agent_name, 200)!r} is not a name: {AGENT_NAME_FORM}")

@@ -89,12 +89,23 @@ Besides the fields:
   `event_type` or a `data_lineage` (`written.has_a_condition`). A rule with none would fire on every call.
 - **No empty list in a condition** (`rego.empty_condition_lists`): its lists read "any of", and any of nothing never
   matches. The metadata's lists and `unless`'s are not conditions.
+- **No value no flow carries** (`written.placeholder_errors`), each refused by its path in a new write:
+  - the schema's empty value `""` (`written.PLACEHOLDER`) anywhere in `data_items`, `data_lineage`,
+    `data_destinations` or `event_type`. Most of the schema's enums hold it (`regulatoryTagsValues`, `trustLevelValues`,
+    `eventTypeValues`, …) as their "none": a decision's `risk_level` of `""` is the default level, and that stays. No
+    flow's data, lineage or destination carries it, so `"regulatory_tags": [""]` would never fire: a restriction lost.
+  - the destination categories `local` and `unknown` of `dataCategoryValues` (`written.NO_DESTINATION_CATEGORY`).
+    The catalogue's envelope maps data source and destination types to them (`default_mapping`), but no destination
+    has them: every host is `internal`, `external` or `public` (section 3), and a host no entry names is `external`
+    (a single-label host `internal`), of type `unknown`. A rule about unknown destinations names
+    `"data_destination_types": ["unknown"]`.
+
+  A value beside others in a list (`["PII", ""]`) is refused too: it is not what the writer meant. The schema keeps
+  these values (an operator's catalogue is held to it as before, and the shipped one names none in a rule); only a
+  written rule's conditions are refused them. The split never writes `""` (it checks each value against the enum
+  with `""` dropped, `DgVocabulary.enum`).
 - **The whole rule passes the schema**, keyed as it is compiled (section 2), every error named, beside any of the
   checks above.
-
-The schema's enums also hold an empty placeholder `""` (and `dataCategoryValues` holds `local` and `unknown`); the
-write's check is the schema's and takes them, but no rule from text means them, and the split never writes them (it
-checks each value against the enum with `""` dropped, `DgVocabulary.enum`).
 
 The split takes entity types from the entity table (`sentry/data/EntityTypesForTokenClassification_with_tags.csv`,
 its `TAG` column; `sentry.vocabulary.entity_types()`), and tags and categories from the rule schema. Every `tag`,
@@ -224,9 +235,9 @@ reason. The scope is the caller's (dg: the request's path), and the body must ag
 - **All or nothing.** A write is taken whole or refused whole, every reason named.
 
 A stored write read back is held to the same check (`written.check_stored`), but for what holds new writes only (the
-`source_text` cap, and the form of an exempt agent's name: a stored rule whose exemption names no agent exempts no one,
-so it is kept and enforced, never skipped), and fail closed per rule: a rule that fails is skipped (logged), the others kept; an organisation write left with no rule reads
-as absent, so the shipped catalogue applies.
+`source_text` cap, values no flow carries, and the form of an exempt agent's name: a stored rule naming one fires as
+it did, and skipping it would drop a restriction it enforces), and fail closed per rule: a rule that fails is skipped
+(logged), the others kept; an organisation write left with no rule reads as absent, so the shipped catalogue applies.
 
 ### Keys, origins and composing
 
