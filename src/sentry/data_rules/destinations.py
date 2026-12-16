@@ -1,6 +1,6 @@
 """The destination catalogue: a call's destination, its types, category and trust level,
 from the host the call went to. Moved from dg's ``data_governance/risk/destinations.py``
-(dg issue #394, dg's ``docs/policy-text-rules.md`` section 3), the pure half.
+(dg issue #394; sentry's ``docs/written-rules.md`` section 3), the pure half.
 
 Entries come from two kinds of source:
 

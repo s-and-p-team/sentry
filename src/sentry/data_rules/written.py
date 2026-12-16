@@ -1,7 +1,7 @@
 """Rules written from a policy's text: checked and composed (dg issue #394).
 
 Moved from dg's ``data_governance.risk.rules.written``: its pure half. The contract is
-dg's docs/policy-text-rules.md. A write carries the rules of one policy version for
+sentry's ``docs/written-rules.md``, sections 1 and 2. A write carries the rules of one policy version for
 one scope, the organisation or one agent; it replaces that scope's rules, all or none:
 
 1. every rule is checked against the subset of dg's rule format a rule from text may

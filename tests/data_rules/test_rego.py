@@ -238,7 +238,7 @@ def test_absent_match_fields_emit_no_clause_for_them():
     ],
 )
 def test_unsupplied_lineage_parts_and_scope_raise_not_implemented(field: str, value, match: str):
-    """Of data_lineage, only transformations is supplied (docs/policy-text-rules.md)."""
+    """Of data_lineage, only transformations is supplied (docs/written-rules.md)."""
     policy = _policy([_rule("R-1", **{field: value})])
     with pytest.raises(NotImplementedError, match=match):
         _compile(policy)

@@ -1,4 +1,4 @@
-"""The destination catalogue (dg issue #394, dg's docs/policy-text-rules.md section 3),
+"""The destination catalogue (dg issue #394, docs/written-rules.md section 3),
 moved from dg's ``tests/risk/test_destinations.py``.
 
 Pure: entries in, a destination out. Storing written entries is the stores' (#11); dg's

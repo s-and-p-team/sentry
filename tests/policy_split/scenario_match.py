@@ -1,6 +1,6 @@
 """The policy-text scenarios' ``match``: how a split's output is compared with a scenario's expected
-rules, unclear sentences and access-control sentences, as lab-data-governance
-``docs/policy-text-rules.md`` section 5 ("``match``: the split's rules") defines it.
+rules, unclear sentences and access-control sentences, as sentry's
+``docs/written-rules.md`` section 5 ("``match``: the split's rules") defines it.
 
 A minimal checker of aiac's own, until dg's reusable one is available: ``mismatches`` returns why
 a split does not match, empty when it does.

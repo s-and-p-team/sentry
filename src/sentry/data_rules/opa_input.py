@@ -438,7 +438,7 @@ def _data_source(endpoint: _Endpoint) -> dict[str, Any]:
 
 def _data_destination(endpoint: _Endpoint) -> dict[str, Any]:
     """A flow's ``data_destinations`` entry: its types, category and trust
-    level from the destination catalogue (docs/policy-text-rules.md), never
+    level from the destination catalogue (docs/written-rules.md section 3), never
     a category derived from a type. The sidecar's own workload, which no
     host names, keeps the old derivation (:func:`_trust_level_for_category`:
     ``internal`` -> ``UNKNOWN``) and names no type."""
@@ -551,7 +551,7 @@ def build_opa_input(
 
     ``processing_agents`` names each agent by its name, the ``lineage.self.id``
     its pod reports, which is what a rule's ``processing_agents`` and
-    ``unless.processing_agents`` name (docs/policy-text-rules.md):
+    ``unless.processing_agents`` name (docs/written-rules.md section 1):
     *processing_agent_names*, the agents among the caller and the callee,
     when the caller gives them (dg's ``evidence`` does), else the two entity
     ids as given.
@@ -566,8 +566,8 @@ def build_opa_input(
     ``processing_agents``, as before.
 
     A destination's types, category and trust level come from *catalogue*
-    (:class:`sentry.data_rules.destinations.Catalogue`, dg's
-    docs/policy-text-rules.md), which the caller builds: the operator's entries
+    (:class:`sentry.data_rules.destinations.Catalogue`,
+    docs/written-rules.md section 3), which the caller builds: the operator's entries
     and its internal-host patterns
     (:func:`~sentry.data_rules.destinations.default_catalogue`), plus any
     writer's from its store. This function reads no store and no environment.

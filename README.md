@@ -563,8 +563,8 @@ rego = compile_bundle()                      # the same, memoized; compile_bundl
 
 #### Written rules
 
-`sentry.data_rules.written` is the pure half of rules written from text (dg's
-`docs/policy-text-rules.md`, sections 1 and 2).
+`sentry.data_rules.written` is the pure half of rules written from text
+([docs/written-rules.md](docs/written-rules.md), sections 1 and 2).
 
 ```python
 from sentry.data_rules.written import WriteRefused, check_write, compose_policy
