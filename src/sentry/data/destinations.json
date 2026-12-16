@@ -1,5 +1,5 @@
 {
-  "description": "The operator's destination catalogue (docs/policy-text-rules.md section 3): host patterns with the types, category and trust level dg gives a call's destination. The operator edits this file (or points RISK_DESTINATIONS_SOURCE at a copy); other systems write their own entries through /risk/destinations, and an entry here wins over any of theirs. A host no entry names is external and untrusted.",
+  "description": "The operator's destination catalogue (sentry's docs/written-rules.md section 3): host patterns with the types, category and trust level dg gives a call's destination. The operator edits this file (or points RISK_DESTINATIONS_SOURCE at a copy); other systems write their own entries through /risk/destinations, and an entry here wins over any of theirs. A host no entry names is external and untrusted.",
   "entries": [
     {
       "host_pattern": "github.com",
