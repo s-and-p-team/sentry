@@ -18,14 +18,15 @@
 > `{index, text}` records, 1 MB) and `model/20260304/pred_output/polar_data_v4_with_entities.jsonl`
 > (the 20260304 model's predictions over them, the reference a new version is compared
 > with) are synthetic, but carry fake API keys and tokens, which the commit-time secret
-> scanner refuses. Take them from dg at the commit this folder came from:
+> scanner refuses. They are assets of the same release as the weights,
+> [`classifier-20260304`](https://github.com/s-and-p-team/sentry/releases/tag/classifier-20260304):
 >
 > ```bash
-> dg=https://raw.githubusercontent.com/rossoctl/lab-data-governance/14c7e47de05131a238e62cd7fe3c3edaa20eac38/classification
-> curl -fsSL -o inputs/polar_data_v4.jsonl "$dg/inputs/polar_data_v4.jsonl"
+> rel=https://github.com/s-and-p-team/sentry/releases/download/classifier-20260304
+> curl -fsSL -o inputs/polar_data_v4.jsonl "$rel/polar_data_v4.jsonl"
 > mkdir -p model/20260304/pred_output
 > curl -fsSL -o model/20260304/pred_output/polar_data_v4_with_entities.jsonl \
->   "$dg/model/20260304/pred_output/polar_data_v4_with_entities.jsonl"
+>   "$rel/polar_data_v4_with_entities.jsonl"
 > shasum -a 256 inputs/polar_data_v4.jsonl model/20260304/pred_output/polar_data_v4_with_entities.jsonl
 > # 5107d5d774c2898de591d9e8b739942a00a8b968cb41ad2a8124d2c01b80b4b5  inputs/polar_data_v4.jsonl
 > # 3f4bbe7370f495ebd7c74f69e9fdd30b55a44210cadb93a67d924103d56d5687  model/20260304/pred_output/polar_data_v4_with_entities.jsonl
@@ -38,7 +39,9 @@
 >    `pred_output/` with the previous version's. (The fine-tuning itself is not in this
 >    folder; it never was in dg either.)
 > 2. Create the GitHub release `classifier-<version>` on `s-and-p-team/sentry` with the
->    two files as assets (`gh release create classifier-<version> config.json model.safetensors ...`).
+>    two files as assets, and the evaluation set and the new version's predictions beside them
+>    (`gh release create classifier-<version> config.json model.safetensors polar_data_v4.jsonl
+>    polar_data_v4_with_entities.jsonl ...`), so the release holds everything a version needs.
 > 3. Update the pin, `src/sentry/data/classifier.pin`: `version`, `tag`, both asset URLs and
 >    both SHA-256 digests (`shasum -a 256 config.json model.safetensors`). If the entity
 >    table, the config or the model's generation change with it, update
