@@ -1,4 +1,4 @@
-"""Rules written from a policy's text (issue #394, docs/policy-text-rules.md).
+"""Rules written from a policy's text (issue #394, docs/written-rules.md).
 
 The shape of the Rego a written rule compiles to: lists read "any of", the
 destination types and trust, the payload's state and ``unless``. Whether it

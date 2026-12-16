@@ -565,8 +565,8 @@ rego = compile_bundle()                      # the same, memoized; compile_bundl
 
 #### Written rules
 
-`sentry.data_rules.written` is the pure half of rules written from text (dg's
-`docs/policy-text-rules.md`, sections 1 and 2).
+`sentry.data_rules.written` is the pure half of rules written from text
+([docs/written-rules.md](docs/written-rules.md), sections 1 and 2).
 
 ```python
 from sentry.data_rules.written import WriteRefused, check_write, compose_policy
@@ -1088,8 +1088,8 @@ roles, and the intersection is the only one true of each person.
   named only when nothing else is there.
 - `sentry.audit.AuditSender(url, namespace=, timeout=3.0, max_pending=1000,
   max_payload_bytes=4096)` sends dg's receiver a record of each decided call: the lineage
-  wire contract's request span (dg's `docs/sidecar-wire-contract.md`), and for a call not
-  allowed the response span that completes the exchange as denied. It is **optional and
+  wire contract's request span (v1.8.1; every attribute it emits is in
+  [docs/audit-span.md](docs/audit-span.md)), and for a call not allowed the response span that completes the exchange as denied. It is **optional and
   asynchronous**: `decide()` only enqueues, one daemon thread posts OTLP/HTTP protobuf
   (encoded by hand, standard library only), and a full queue drops the record. A missing,
   slow or failing receiver costs a log line and never changes or delays a decision.
@@ -1296,8 +1296,10 @@ per session, the first time a test asks for it.
 
 ### The 46 policy-text scenarios
 
-`tests/fixtures/policy_text/scenarios.json` holds the 46 reviewed scenarios of dg's contract
-(`docs/policy-text-rules.md`, section 5), with 111 probes. They are run four ways:
+`sentry/data/policy_text/scenarios.json` holds the 46 reviewed scenarios of the written-rules
+contract ([docs/written-rules.md](docs/written-rules.md), section 5), with 111 probes. It ships
+in the wheel as package data; read it with `sentry.data_rules.policy_text.load_scenarios()` (or
+`load_fixture()`, which with a path reads another file). They are run four ways:
 
 | Test | Lane | Checks |
 |---|---|---|

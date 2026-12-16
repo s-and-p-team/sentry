@@ -8,14 +8,15 @@ from __future__ import annotations
 
 import copy
 import json
-from pathlib import Path
+from importlib import resources
 
 import pytest
 
 from sentry.data_rules import policy_text
 
-FIXTURE = Path(__file__).parents[1] / "fixtures" / "policy_text" / "scenarios.json"
-SCENARIOS = {s["id"]: s for s in policy_text.load_fixture(FIXTURE)["scenarios"]}
+# The packaged fixture's file, for the command line, which takes a path.
+FIXTURE = resources.files("sentry.data") / policy_text.SCENARIOS
+SCENARIOS = {s["id"]: s for s in policy_text.load_scenarios()["scenarios"]}
 
 
 def _expected_output(s):
@@ -456,3 +457,15 @@ def test_a_null_rules_or_unclear_fails_as_the_write_refuses_it():
     assert not unclear.ok
     assert 'the write refuses it: unclear is a list of {"text": …, "reason": …}' in unclear.problems, unclear
     assert _check(1, lambda o: o.pop("unclear")).ok, "an omitted unclear is the write's empty list"
+
+
+def test_the_scenarios_ship_with_sentry():
+    """The fixture is package data, read from the installed package; ``load_fixture`` keeps its
+    path signature and, with none, reads the same file. Each call is a fresh copy."""
+    shipped = policy_text.load_scenarios()
+    assert len(shipped["scenarios"]) == 46
+    assert sum(len(s["probes"]) for s in shipped["scenarios"]) == 111
+    assert policy_text.load_fixture() == shipped
+    assert policy_text.load_fixture(str(FIXTURE)) == shipped
+    shipped["scenarios"].clear()
+    assert len(policy_text.load_scenarios()["scenarios"]) == 46

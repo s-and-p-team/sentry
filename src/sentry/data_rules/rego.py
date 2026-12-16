@@ -185,7 +185,7 @@ _RULE_METADATA_FIELDS = (
 )
 
 # What dg's flow says of a payload's state when it knows nothing more
-# (docs/policy-text-rules.md): raw, so a rule for raw data fires on it.
+# (docs/written-rules.md section 1): raw, so a rule for raw data fires on it.
 _DEFAULT_TRANSFORMATIONS = ["RAW"]
 
 

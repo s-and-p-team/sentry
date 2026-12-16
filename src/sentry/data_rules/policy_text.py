@@ -1,11 +1,11 @@
 """Checking a policy split's output against the reviewed scenarios (dg issue #394), moved
 from dg's ``data_governance.risk.rules.policy_text``.
 
-The scenarios are ``tests/fixtures/policy_text/scenarios.json``;
-how a split's output is compared with them is dg's docs/policy-text-rules.md,
-section 5. This module is that comparison, and the caller's rule for dg's
-decision (section 4), so the split's own tests can run the same checks dg's
-do. A rule's shape is the write's own check (:func:`sentry.data_rules.written.rule_shape_errors`),
+The scenarios are sentry's package data, ``sentry/data/policy_text/scenarios.json``
+(:func:`load_scenarios`); how a split's output is compared with them is sentry's
+``docs/written-rules.md``, section 5. This module is that comparison, and the caller's
+rule for dg's decision (section 4), so the split's own tests and dg's run the same
+checks. A rule's shape is the write's own check (:func:`sentry.data_rules.written.rule_shape_errors`),
 reused, not restated.
 
 Interface::
@@ -38,6 +38,7 @@ import dataclasses
 import itertools
 import json
 import sys
+from importlib import resources
 from pathlib import Path
 from typing import Any
 
@@ -58,6 +59,8 @@ __all__ = [
     "check_output",
     "check_all",
     "load_fixture",
+    "load_scenarios",
+    "SCENARIOS",
     "caller_verdict",
     "SOFT_OUTCOMES",
     "REFUSED_OUTCOMES",
@@ -65,7 +68,7 @@ __all__ = [
 ]
 
 # What the caller refuses in the first version besides a block, and how it
-# names each (docs/policy-text-rules.md section 4).
+# names each (docs/written-rules.md section 4).
 SOFT_OUTCOMES = {
     "mask": "the policy asks to mask",
     "redact": "the policy asks to redact",
@@ -335,7 +338,23 @@ def check_all(fixture: dict[str, Any], outputs: dict[Any, dict[str, Any]]) -> di
     return results
 
 
-def load_fixture(path: str | Path) -> dict[str, Any]:
+#: The reviewed scenarios' file, under ``sentry/data/``: ``importlib.resources.files("sentry.data")
+#: / SCENARIOS`` opens it from a checkout or an installed wheel.
+SCENARIOS = "policy_text/scenarios.json"
+
+
+def load_scenarios() -> dict[str, Any]:
+    """The reviewed scenarios sentry ships (:data:`SCENARIOS`), parsed: the fixture whose format
+    ``docs/written-rules.md`` section 5 gives (``about``, ``contract``, ``environment``,
+    ``scenarios``). A fresh copy on every call, so a caller may change what it gets."""
+    return json.loads((resources.files("sentry.data") / SCENARIOS).read_text(encoding="utf-8"))
+
+
+def load_fixture(path: str | Path | None = None) -> dict[str, Any]:
+    """The scenario fixture at *path*, parsed; with no *path*, the one sentry ships
+    (:func:`load_scenarios`)."""
+    if path is None:
+        return load_scenarios()
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 

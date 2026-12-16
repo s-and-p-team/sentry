@@ -2,7 +2,7 @@
 
 A written rule is dg's own rule object (``$defs/rule`` of dg's ``policy.schema.json``) with two more
 fields, ``source_text`` (the sentence, verbatim) and ``unless`` (who it does not apply to), in the
-subset of dg's fields a rule from text may use (lab-data-governance ``docs/policy-text-rules.md``):
+subset of dg's fields a rule from text may use (sentry's ``docs/written-rules.md``, section 1):
 
 - ``data_items``: one entry, naming the data by regulatory tags, entity types, one entity category
   or one classification level;
