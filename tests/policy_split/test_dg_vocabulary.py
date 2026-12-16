@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from sentry.policy_split.dg_vocabulary import DgVocabularyUnavailable, fetch_dg_vocabulary
+from sentry.policy_split.dg_vocabulary import DgVocabularyUnavailable, fetch_dg_vocabulary, shipped_vocabulary
 from tests.policy_split.vocabulary import ENTITIES_CSV, SCHEMA, VOCABULARY
 
 
@@ -77,6 +77,15 @@ def test_each_fields_values_are_the_schemas_enum_without_its_blank():
     assert VOCABULARY.enum("regulatory_tags") == ["PII", "PHI", "PCI", "CREDENTIALS", "PI"]
     assert VOCABULARY.enum("data_destination_trust_level_category") == ["TRUSTED", "UNTRUSTED"]
     assert "" not in VOCABULARY.enum("list_of_entities")
+
+
+def test_a_destinations_categories_are_those_a_destination_has():
+    """``local`` and ``unknown`` are ``dataCategoryValues`` no destination has: the write refuses
+    them in a rule's conditions, so the split is never offered them."""
+    assert VOCABULARY.enum("data_destination_categories") == ["internal", "external", "public"]
+    assert VOCABULARY.for_prompt()["data_destination_categories"] == ["internal", "external", "public"]
+    shipped = shipped_vocabulary()
+    assert shipped.enum("data_destination_categories") == ["internal", "external", "public"]
 
 
 def test_the_prompt_is_given_the_schemas_values_and_the_entity_list():

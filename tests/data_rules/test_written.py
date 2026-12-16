@@ -995,3 +995,160 @@ def test_an_unknown_destination_member_never_hides_an_invalid_value_beside_it():
     errors = refused.value.errors
     assert any("data_destinations[0]: does not use colour" in e for e in errors), errors
     assert any(e.startswith("rules/0/data_destinations/0/data_destination_types/0") for e in errors), errors
+
+
+# --- unless.processing_agents: agent names, as a scope's -------------------------------
+
+
+@pytest.mark.parametrize("name", ["team1:bot", "bot"])
+def test_an_exempt_agent_named_as_a_flow_names_it_is_taken(name):
+    write = written.check_write(_write(_rule(unless={"processing_agents": [name]})), scope_kind="organisation")
+    assert write.rules[0]["unless"] == {"processing_agents": [name]}
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["team1/bot", "", " ", "Team1:bot", "team1:bot:x", "-bot", "team1:", ":bot", "a" * 186, 5],
+)
+def test_an_exempt_agent_that_is_not_an_agent_name_is_refused_with_the_rules_other_errors(name):
+    """``team1/bot`` (dg's displayed form) or any malformed name exempted no flow, since a
+    flow names its agents ``team1:bot``: it was taken, held only to non-empty strings. Each
+    is named once, with the rule and the value, beside the rule's other error."""
+    rule = _rule(unless={"processing_agents": ["team1:ok", name]})
+    del rule["source_text"]
+    with pytest.raises(written.WriteRefused) as refused:
+        written.check_write(_write(rule), scope_kind="organisation")
+    errors = refused.value.errors
+    assert "rules[0]: source_text, the sentence verbatim, is required" in errors
+    exempt = [e for e in errors if "unless" in e]
+    assert exempt == [
+        f"rules[0].unless.processing_agents[1]: {written._clip(name, 200)!r} is not an agent name "
+        f"({written.AGENT_NAME_FORM}), so it exempts no flow: a flow names its agents so (team1:bot)"
+    ]
+
+
+def test_an_exempt_agents_bad_name_is_named_beside_another_rules_errors():
+    bad = _rule("A", unless={"processing_agents": ["team1/bot"]})
+    other = _rule("B", rule_decision={"enforcement_type": "warn"})
+    with pytest.raises(written.WriteRefused) as refused:
+        written.check_write(_write(bad, other), scope_kind="organisation")
+    assert any(e.startswith("rules[0].unless.processing_agents[0]: 'team1/bot'") for e in refused.value.errors)
+    assert any(e.startswith("rules[1]: rule_decision.enforcement_type") for e in refused.value.errors)
+
+
+def test_a_stored_rule_with_a_bad_exempt_agent_keeps_being_enforced():
+    """A stored rule whose exemption names no agent exempts no one: it fires, so skipping it on
+    read would drop a restriction. Only a new write is held to the agent-name form."""
+    rule = _rule(unless={"processing_agents": ["team1/bot"]})
+    read = written.check_stored(*_STORED, [rule], [])
+    assert read.complete
+    assert read.write.rules[0]["unless"] == {"processing_agents": ["team1/bot"]}
+
+
+# --- placeholders: values of the schema's enums no flow carries ---------------------------
+
+
+_PLACEHOLDERS = [
+    ("data_items", [{"regulatory_tags": [""]}], "rules[0].data_items[0].regulatory_tags[0]"),
+    ("data_items", [{"regulatory_tags": ["PII", ""]}], "rules[0].data_items[0].regulatory_tags[1]"),
+    ("data_items", [{"list_of_entities": [""]}], "rules[0].data_items[0].list_of_entities[0]"),
+    ("data_items", [{"classification_level": ""}], "rules[0].data_items[0].classification_level"),
+    ("data_items", [{"entities": [{"category": ""}]}], "rules[0].data_items[0].entities[0].category"),
+    ("data_lineage", {"transformations": [""]}, "rules[0].data_lineage.transformations[0]"),
+    (
+        "data_destinations",
+        [{"data_destination_trust_level": ""}],
+        "rules[0].data_destinations[0].data_destination_trust_level",
+    ),
+    ("event_type", "", "rules[0].event_type"),
+]
+
+
+@pytest.mark.parametrize(("field", "value", "path"), _PLACEHOLDERS, ids=[p for _, _, p in _PLACEHOLDERS])
+def test_the_schemas_empty_value_in_a_condition_is_refused_with_the_rules_other_errors(field, value, path):
+    """The schema's enums hold ``""``, and the write took it: a rule of ``regulatory_tags: [""]``
+    matched no data and never fired, a restriction silently lost. Refused, beside the rule's
+    other error (an unknown field)."""
+    rule = _rule(**{field: value}, owner="x")
+    with pytest.raises(written.WriteRefused) as refused:
+        written.check_write(_write(rule), scope_kind="organisation")
+    errors = refused.value.errors
+    assert "rules[0]: a rule written from text does not use owner" in errors
+    assert [e for e in errors if "empty value" in e] == [
+        f"{path}: '' is the schema's empty value, which no flow carries: a rule written from text never matches it"
+    ]
+
+
+@pytest.mark.parametrize("category", ["local", "unknown"])
+def test_a_destination_category_no_destination_has_is_refused_with_the_rules_other_errors(category):
+    """``local`` and ``unknown`` are ``dataCategoryValues`` the catalogue's envelope maps types
+    to, but no destination has: a host is internal, external or public (an unknown host is
+    external, of type ``unknown``). A written rule naming one never fires on it."""
+    rule = _rule(data_destinations=[{"data_destination_categories": ["external", category]}])
+    with pytest.raises(written.WriteRefused) as refused:
+        written.check_write(_write(rule, _rule("R1")), scope_kind="organisation")
+    errors = refused.value.errors
+    assert "rule_id given twice: R1" in errors
+    (reason,) = [e for e in errors if "category" in e]
+    assert reason.startswith(f"rules[0].data_destinations[0].data_destination_categories[1]: {category!r} is no ")
+    assert 'data_destination_types ["unknown"]' in reason
+
+
+@pytest.mark.parametrize("category", ["internal", "external", "public"])
+def test_a_destinations_real_category_is_taken(category):
+    rule = _rule(data_destinations=[{"data_destination_categories": [category]}])
+    _check_and_compile(_write(rule), scope_kind="organisation")
+
+
+def test_an_unknown_destination_by_type_and_unknown_trust_are_taken():
+    """``unknown`` as a destination type, and ``UNKNOWN`` as a trust level, are what the
+    catalogue gives a host: real values, taken."""
+    rule = _rule(data_destinations=[{"data_destination_types": ["unknown"], "data_destination_trust_level": "UNKNOWN"}])
+    _check_and_compile(_write(rule), scope_kind="organisation")
+
+
+def test_a_placeholder_does_not_hide_a_schema_error_beside_it():
+    rule = _rule(data_items=[{"regulatory_tags": ["", "BOGUS"]}])
+    with pytest.raises(written.WriteRefused) as refused:
+        written.check_write(_write(rule), scope_kind="organisation")
+    errors = refused.value.errors
+    assert any(
+        e.startswith("rules[0].data_items[0].regulatory_tags[0]: '' is the schema's empty value") for e in errors
+    )
+    assert any(e.startswith("rules/0/data_items/0/regulatory_tags/1:") and "BOGUS" in e for e in errors)
+
+
+def test_a_risk_level_of_none_stays_the_default():
+    """``""`` is the schema's "none" in a decision: a risk level of ``""`` is the default, not a
+    placeholder condition."""
+    write = written.check_write(
+        _write(_rule(rule_decision={"enforcement_type": "block", "risk_level": ""})), scope_kind="organisation"
+    )
+    assert write.rules[0]["rule_decision"]["risk_level"] == written.DEFAULT_RISK_LEVEL
+
+
+def test_a_stored_rule_with_a_placeholder_keeps_being_enforced():
+    """A stored rule of ``["PII", ""]`` fires on PII: skipping it on read would drop that. Only a
+    new write is refused a placeholder."""
+    rule = _rule(data_items=[{"regulatory_tags": ["PII", ""]}])
+    read = written.check_stored(*_STORED, [rule], [])
+    assert read.complete
+
+
+def test_the_shipped_catalogue_still_names_the_envelopes_categories_and_compiles():
+    """The placeholders stay where they are needed: the catalogue's envelope maps types to
+    ``local`` and ``unknown``, and it loads and compiles as before (operator rules are not held
+    to the write check)."""
+    shipped = catalog.load_rules_source()
+    assert {"local", "unknown"} <= set(shipped["data_destination_category"]["enum"])
+    assert "local" in shipped["data_source_category"]["default_mapping"].values()
+    written.compile_composed(written.compose(None, []))
+
+
+def test_no_scenario_expects_a_value_the_write_refuses():
+    from sentry.data_rules import policy_text
+
+    for scenario in policy_text.load_scenarios()["scenarios"]:
+        for i, rule in enumerate(scenario.get("expected_rules") or []):
+            assert written.placeholder_errors(rule, f"rules[{i}]") == [], scenario["id"]
+            assert written.exempt_agent_errors(rule, f"rules[{i}]") == [], scenario["id"]

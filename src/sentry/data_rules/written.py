@@ -58,6 +58,7 @@ __all__ = [
     "DEFAULT_RISK_LEVEL",
     "WRITTEN_COMBINING_MODE",
     "MAX_AGENT_NAME",
+    "AGENT_NAME_FORM",
     "agent_name_ok",
     "MAX_RULE_ID",
     "MAX_SOURCE_TEXT",
@@ -68,6 +69,10 @@ __all__ = [
     "WriteRefused",
     "NAMES_THE_DATA",
     "NAMES_A_CONDITION",
+    "PLACEHOLDER",
+    "NO_DESTINATION_CATEGORY",
+    "placeholder_errors",
+    "exempt_agent_errors",
     "UNSTORABLE",
     "unstorable",
     "check_scope",
@@ -131,6 +136,13 @@ def agent_name_ok(name: object) -> bool:
     """Whether *name* is an agent name: bare or ``<namespace>:<name>``, within
     :data:`MAX_AGENT_NAME` characters."""
     return isinstance(name, str) and len(name) <= MAX_AGENT_NAME and _AGENT_NAME.fullmatch(name) is not None
+
+
+#: What :func:`agent_name_ok` takes, in words, for a write's reasons.
+AGENT_NAME_FORM = (
+    f"1 to {MAX_AGENT_NAME} letters, digits, '.', '_' or '-', optionally after a Kubernetes namespace and one ':'"
+    " (<namespace>:<name>)"
+)
 
 
 # The subset of dg's rule format a rule written from text may use.
@@ -329,6 +341,87 @@ def rule_shape_errors(rule: Any, where: str = "rule", *, empty_lists: bool = Tru
     return errors
 
 
+#: The empty value every enum of the rule schema but a few holds (``regulatoryTagsValues``,
+#: ``trustLevelValues``, ``eventTypeValues``, ...): the schema's "none", which a decision's
+#: ``risk_level`` uses (none is :data:`DEFAULT_RISK_LEVEL`). No flow's data, lineage or
+#: destination carries it, so a condition naming it never matches: refused in a new write's
+#: conditions (:func:`placeholder_errors`). The schema keeps it (it is dg's, shared byte for
+#: byte, and an operator's catalogue is held to it as it is).
+PLACEHOLDER = ""
+
+#: The destination categories of ``dataCategoryValues`` no destination has: sentry's
+#: destination catalogue gives every host ``internal``, ``external`` or ``public``
+#: (:mod:`sentry.data_rules.destinations`; an unknown host is ``external``, of type
+#: ``unknown``), and a flow's own workload is ``internal``. ``local`` and ``unknown`` are the
+#: catalogue envelope's, which maps data source and destination types to them
+#: (``default_mapping``); in a written rule's ``data_destination_categories`` they never
+#: match, so a new write naming them is refused (:func:`placeholder_errors`).
+NO_DESTINATION_CATEGORY = ("local", "unknown")
+
+# The fields of a rule that are its conditions, and hold only enum values in a rule from text.
+_CONDITION_FIELDS = ("data_items", "data_destinations", "data_lineage", "event_type")
+
+
+def placeholder_errors(rule: Any, where: str = "rule") -> list[str]:
+    """Why *rule*'s conditions name a value no flow carries, each reason below *where*: the
+    schema's empty value :data:`PLACEHOLDER` anywhere in ``data_items``, ``data_destinations``,
+    ``data_lineage`` or ``event_type``, and a destination category of
+    :data:`NO_DESTINATION_CATEGORY`. The schema takes each; a rule naming one alone never fires,
+    a restriction silently lost, and one beside other values is a value the writer did not
+    mean. Not about the rule's shape (:func:`rule_shape_errors`): a value of a field the shape
+    refuses is still read, so both are named."""
+    if not isinstance(rule, dict):
+        return []
+    errors = []
+
+    def walk(value: Any, path: str) -> None:
+        if value == PLACEHOLDER:
+            errors.append(
+                f"{path}: {PLACEHOLDER!r} is the schema's empty value, which no flow carries: "
+                "a rule written from text never matches it"
+            )
+        elif isinstance(value, dict):
+            for key, child in value.items():
+                walk(child, f"{path}.{_clip(key, 64)}")
+        elif isinstance(value, list):
+            for i, child in enumerate(value):
+                walk(child, f"{path}[{i}]")
+
+    for field in _CONDITION_FIELDS:
+        if field in rule:
+            walk(rule[field], f"{where}.{field}")
+    dests = rule.get("data_destinations")
+    for i, dest in enumerate(dests if isinstance(dests, list) else []):
+        categories = dest.get("data_destination_categories") if isinstance(dest, dict) else None
+        for j, category in enumerate(categories if isinstance(categories, list) else []):
+            if isinstance(category, str) and category in NO_DESTINATION_CATEGORY:
+                errors.append(
+                    f"{where}.data_destinations[{i}].data_destination_categories[{j}]: {category!r} is no "
+                    "destination's category (a destination is internal, external or public), so a rule "
+                    "written from text never matches it; a destination no entry names is "
+                    'data_destination_types ["unknown"]'
+                )
+    return errors
+
+
+def exempt_agent_errors(rule: Any, where: str = "rule") -> list[str]:
+    """Why *rule*'s ``unless.processing_agents`` names something that is not an agent name
+    (:func:`agent_name_ok`, as a scope's agent and a rule's ``processing_agents`` are), each
+    reason below *where*, naming the value: ``team1/bot`` (dg's displayed form) or any other
+    malformed name exempts no flow, since a flow names its agents ``team1:bot``. An
+    ``unless`` or a list of the wrong type is the schema's to refuse."""
+    unless = rule.get("unless") if isinstance(rule, dict) else None
+    agents = unless.get("processing_agents") if isinstance(unless, dict) else None
+    if not isinstance(agents, list):
+        return []
+    return [
+        f"{where}.unless.processing_agents[{j}]: {_clip(name, 200)!r} is not an agent name ({AGENT_NAME_FORM}), "
+        "so it exempts no flow: a flow names its agents so (team1:bot)"
+        for j, name in enumerate(agents)
+        if not agent_name_ok(name)
+    ]
+
+
 def _check_rule(rule: Any, i: int, write_scope: tuple[str, str], *, stored: bool = False) -> list[str]:
     where = f"rules[{i}]"
     if not isinstance(rule, dict):
@@ -346,6 +439,12 @@ def _check_rule(rule: Any, i: int, write_scope: tuple[str, str], *, stored: bool
     if not has_a_condition(rule):
         errors.append(f"{where}: {NAMES_A_CONDITION}")
     errors.extend(rule_shape_errors(rule, where))
+    if not stored:
+        # New writes only: a stored rule naming one fires as it did (a placeholder beside a
+        # real value is dead, a bad exemption exempts no one), so skipping it on read would
+        # drop a restriction it enforces.
+        errors.extend(placeholder_errors(rule, where))
+        errors.extend(exempt_agent_errors(rule, where))
     agents = rule.get("processing_agents")
     if agents is not None:
         kind, name = write_scope
@@ -423,15 +522,14 @@ def check_write(body: Any, *, scope_kind: str, agent_name: str = "", stored: boo
     policy's name and version, the writer, the rules, the unclear sentences) that holds NUL
     or a lone surrogate is refused (:data:`UNSTORABLE`): Postgres stores neither.
 
-    A rule's ``source_text`` is at most :data:`MAX_SOURCE_TEXT` characters in a new write.
-    *stored* is true when a store re-checks a row it already holds (:func:`check_stored`):
-    the cap is not applied, so a rule accepted before it keeps being read and enforced."""
+    A rule's ``source_text`` is at most :data:`MAX_SOURCE_TEXT` characters in a new write, its
+    conditions name no value no flow carries (:func:`placeholder_errors`), and each of its
+    ``unless.processing_agents`` is an agent name (:func:`exempt_agent_errors`). *stored* is
+    true when a store re-checks a row it already holds (:func:`check_stored`): those three are
+    not applied, so a rule accepted before them keeps being read and enforced."""
     errors = []
     if scope_kind == AGENT and not agent_name_ok(agent_name):
-        errors.append(
-            f"agent name {_clip(agent_name, 200)!r} is not a name: 1 to {MAX_AGENT_NAME} letters, digits, '.', '_'"
-            " or '-', optionally after a Kubernetes namespace and one ':' (<namespace>:<name>)"
-        )
+        errors.append(f"agent name {_clip(agent_name, 200)!r} is not a name: {AGENT_NAME_FORM}")
     try:
         check_scope(scope_kind, agent_name)
     except WriteRefused as refused:
@@ -473,7 +571,7 @@ def check_write(body: Any, *, scope_kind: str, agent_name: str = "", stored: boo
         # in the same one (a missing source_text and an unknown regulatory tag: dg#420
         # review 3, 10). A field the shape check already refused is left out of the schema's
         # check (_schema_checkable), so it is named once.
-        errors.extend(_rule_schema_reasons(rule, i, scope_kind, agent_name, checked=bool(shape)))
+        errors.extend(_rule_schema_reasons(rule, i, scope_kind, agent_name, checked=bool(shape), stored=stored))
     for field in ("policy", "writer", "rules", "unclear"):
         errors.extend(f"{path}: {UNSTORABLE}" for path in unstorable(body.get(field), field))
     ids = Counter(r["rule_id"] for r in rules if isinstance(r, dict) and isinstance(r.get("rule_id"), str))
@@ -494,13 +592,16 @@ def check_write(body: Any, *, scope_kind: str, agent_name: str = "", stored: boo
     )
 
 
-def _rule_schema_reasons(rule: Any, i: int, scope_kind: str, agent_name: str, *, checked: bool = False) -> list[str]:
+def _rule_schema_reasons(
+    rule: Any, i: int, scope_kind: str, agent_name: str, *, checked: bool = False, stored: bool = False
+) -> list[str]:
     """Every way one rule fails ``$defs/rule``, keyed as compose keys it
     (:meth:`Write.keyed_rules`), each as ``rules/<i>/<field>: <message>``. *checked*: the rule
     failed its shape check, so only what that check took is held to the schema
-    (:func:`_schema_checkable`); nothing for a rule that is not an object."""
+    (:func:`_schema_checkable`; *stored* as :func:`check_write`'s); nothing for a rule that is
+    not an object."""
     if checked:
-        rule = _schema_checkable(rule)
+        rule = _schema_checkable(rule, stored=stored)
         if rule is None:
             return []
     placeholder = Write(scope_kind, agent_name, {"name": "-", "version": "-"}, "-", _with_risk_level([rule]), [])
@@ -511,13 +612,14 @@ def _rule_schema_reasons(rule: Any, i: int, scope_kind: str, agent_name: str, *,
     return reasons
 
 
-def _schema_checkable(rule: Any) -> dict[str, Any] | None:
+def _schema_checkable(rule: Any, *, stored: bool = False) -> dict[str, Any] | None:
     """What of *rule*, which failed its shape check (:func:`_check_rule`), the rule schema can
     still check: its fields of :data:`RULE_FIELDS`, each one the shape check refused left out
     (a condition field its shape refuses, the agents a scope sets) or put in a form the schema
     takes (a rule id, a sentence, an enforcement type or a risk level the shape check refused),
     so each problem is named once, by the check that found it. ``None`` for a rule that is not
-    an object."""
+    an object. *stored* is :func:`check_write`'s: a stored rule's exempt agents are not held to
+    :func:`exempt_agent_errors`, so the schema checks them all."""
     if not isinstance(rule, dict):
         return None
     out = {k: copy.deepcopy(v) for k, v in rule.items() if k in RULE_FIELDS and k != "processing_agents"}
@@ -532,6 +634,19 @@ def _schema_checkable(rule: Any) -> dict[str, Any] | None:
     if decision.get("risk_level") not in (None, "", *RISK_LEVEL_ORDER):
         del decision["risk_level"]
     out["rule_decision"] = decision
+    unless = out.get("unless")
+    if not stored and isinstance(unless, dict) and isinstance(unless.get("processing_agents"), list):
+        # The exempt agents the write check refused (exempt_agent_errors) are left out, so an
+        # empty or non-string name is named once, by that check.
+        good = [a for a in unless["processing_agents"] if agent_name_ok(a)]
+        if len(good) != len(unless["processing_agents"]):
+            unless = {k: v for k, v in unless.items() if k != "processing_agents"}
+            if good:
+                unless["processing_agents"] = good
+            if unless:
+                out["unless"] = unless
+            else:
+                del out["unless"]
     for field in ("data_items", "data_destinations", "data_lineage"):
         if field in out and rule_shape_errors({field: out[field]}, empty_lists=False):
             # The fields of a condition the shape check recognizes are kept, so an unknown
