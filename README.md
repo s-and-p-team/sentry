@@ -581,7 +581,14 @@ rego = compile_bundle()                      # the same, memoized; compile_bundl
   OPA's answer always carries a level its client takes (under `first_fires` it had none,
   and a block was undecided).
 - `load_rules_source(path)` reads another catalogue file, memoized on the file's identity;
-  a missing file raises `CatalogUnavailable` rather than fall back to the shipped one.
+  a missing file raises `CatalogUnavailable` rather than fall back to the shipped one. Given
+  an envelope already loaded (a mapping, such as a composed policy's `.policy`), it returns
+  that envelope.
+- `sentry.data_rules.catalog.list_rules(source=, risk_level=, enforcement=, category=,
+  event_type=, sort_by=, descending=)` lists a catalogue's rules flattened to dg's serving
+  shape, filtered and sorted (`get_rule`, `category_counts` beside it). `source` is what
+  `load_rules_source` takes, so the rules a composed policy enforces are listed with
+  `list_rules(source=policy.policy)`.
 
 #### Written rules
 
@@ -645,7 +652,9 @@ policy.sentences(["agent/support-bot/R1", "0000"])
   policy that fails the schema is refused with every error, one per invalid field of every
   rule, each by its path (`rules/1/event_type: 'x' is not one of ...`;
   `sentry.data_rules.rego.schema_errors`), so a writer sees every invalid rule in one
-  refusal, not only the first.
+  refusal, not only the first. A shape error never hides a schema error beside it: a data
+  item with an unknown member and an invalid value (an entity's `category` that is not one
+  of the schema's, say) is refused with both, in the one refusal.
 - `ComposedPolicy.sentences(triggered_rule_ids)` maps fired rules to their sentences, in
   order, each once, from memory. Shipped rules have none. `decide()` reads them from OPA
   instead (below): a write renumbers the rule ids, so the copy one replica holds is stale
@@ -674,7 +683,11 @@ policy.sentences(["agent/support-bot/R1", "0000"])
 
 `sentry.data_rules.policy_text` compares a split's output with the reviewed scenarios
 (`check_output(scenario, output)`, `check_all`, `python -m sentry.data_rules.policy_text
-<fixture> <outputs>`), as dg's contract section 5 describes. An output is shaped as dg's
+<fixture> <outputs>`), as [docs/written-rules.md](docs/written-rules.md) section 5
+describes. The command prints a line per scenario and exits 0 when every scenario passed, 1
+when any failed or the fixture holds none, and 2 for a usage error or an input it cannot
+read, so a run that evaluated nothing never reads as a pass. `load_scenarios()` reads the
+scenarios sentry ships ([Tests](#the-46-policy-text-scenarios)). An output is shaped as a
 rules write, `{"scope", "rules", "unclear", ...}`. Its `scope` must be the scenario's
 (`check_scope`, through `scope_problems`, which the live lane's matcher
 `tests/policy_split/scenario_match.py` shares): an agent's scenario submitted as the
@@ -687,11 +700,11 @@ at most one data item and one destination, each an object with only the fields t
 takes, an item's `entities` absent or exactly one entry naming only a `category`, a
 `data_lineage` naming `transformations` only, and no empty list in a condition. Every entry
 is read, so a second data item fails as the write refuses it. Before its meaning is
-compared, the output is held to dg's whole write check (`write_problems`, which runs
+compared, the output is held to the write's whole check (`write_problems`, which runs
 `written.check_write` on the output's rules and unclear sentences as a write of the
 scenario's scope, each as received, never defaulted): a rule with no `rule_id`, an id given
 twice, a rule the rule schema refuses, `rules` missing or null, or `unclear` null (it may be
-omitted, as the write allows) fails the scenario, so success means a rule dg's write takes. Its sentence, scope and
+omitted, as the write allows) fails the scenario, so success means a rule the write takes. Its sentence, scope and
 decision are compared with the scenario. A malformed output (rules, routes or
 unclear entries that are not objects or lists) fails its scenario, never raises. It also
 holds the caller's rule for the first version:
@@ -713,7 +726,8 @@ are refused; a permissive one (`PERMISSIVE_ENFORCEMENT`: `notify`, `warn`, `log_
 
 #### Destination catalogue
 
-`sentry.data_rules.destinations` is the pure catalogue (dg's contract, section 3).
+`sentry.data_rules.destinations` is the pure catalogue
+([docs/written-rules.md](docs/written-rules.md), section 3).
 
 ```python
 from sentry.data_rules import destinations
@@ -788,6 +802,13 @@ flow["flows"]["request"]   # data_items, data_sources, data_destinations, event_
   a string such as `"admin"` is refused, never read letter by letter), which takes its place: one person is
   `accessing_user`, several are `accessing_users` with `accessing_user` their principal, and
   an empty list is nobody. dg's single-person flows are unchanged.
+- Which agents an exception reads: `processing_agent_names=` names the flow's
+  `processing_agents`, which select the rules an agent is in scope of. A caller that names an
+  agent it has not verified, to apply that agent's restrictive rules, passes the agents it
+  has verified as `exemption_agent_names=`: they are stated as the flow's
+  `verified_processing_agents` (`rego.EXEMPTION_AGENTS`), and `unless.processing_agents` is
+  read against them alone, so the unverified agent never meets an exception. With none
+  given (the default) no such field is stated, and exceptions read `processing_agents`.
 - `sentry.data_rules.labels`: labels carried between hops (`Inherited`, `InheritedEdge`,
   `tiers`), an optional input of `build_opa_input`. Each inherited entity carries every
   field a detected one takes from the entity table, its `domain`, `category` and
@@ -814,6 +835,7 @@ answer.policy_version                                   # "Security policy@v3+ag
 answer.policy_revision                                  # "9ce755f4...": the compiled module that answered
 answer.rule_origins                                     # {"org/R1": "written", "DG-001": "operator"}
 opa.put_policy(rego)                                    # PUT /v1/policies/data_governance, no retry
+opa.get_policy()                                        # the text OPA serves, None on a 404; no retry
 ```
 
 `evaluate` retries only a transient failure: a timeout (connect, read, write or pool), a
