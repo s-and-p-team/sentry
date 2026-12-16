@@ -87,7 +87,7 @@ explicit = true
 packages = ["src/sentry"]
 
 [tool.hatch.build.targets.sdist]
-include = ["src/sentry", "tests", "README.md"]
+include = ["src/sentry", "tests", "/README.md"]
 
 [tool.ruff]
 line-length = 120
