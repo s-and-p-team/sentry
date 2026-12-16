@@ -1,24 +1,20 @@
 """The reviewed policy-text scenarios of lab-data-governance #394, and the facts the split is given
-for them. The fixture (``tests/fixtures/policy_text/scenarios.json``, shared with the data rules'
-checker tests) moved here from lab-data-governance
-(``tests/risk/rules/fixtures/policy_text/scenarios.json``); dg's rule schema, entity list and
-shipped catalogue are sentry's own (``sentry.data``), read as the split reads them by default.
+for them. The fixture is sentry's package data (``sentry/data/policy_text/scenarios.json``,
+:func:`sentry.data_rules.policy_text.load_scenarios`, shared with the data rules' checker tests;
+its format is ``docs/written-rules.md`` section 5); dg's rule schema, entity list and shipped
+catalogue are sentry's own too (``sentry.data``), read as the split reads them by default.
 
-The fixture is dg's, byte for byte (dg's copy is ``tests/risk/rules/fixtures/policy_text/scenarios.json``;
-change both together). It names each agent as dg stores it, ``team1:<agent>``; dg's write-side tests
-put it in dg's HTTP form, ``team1/<agent>``, at the boundary, and submit every scenario's expected
-output to dg's write endpoint. Since the checker holds an output to the write's check
-(:func:`sentry.data_rules.policy_text.write_problems`), every expected output that passes here is one
-dg's write takes."""
+dg still holds a copy, byte for byte (``tests/risk/rules/fixtures/policy_text/scenarios.json``),
+until its tests read sentry's; change both together until then. It names each agent as dg stores it,
+``team1:<agent>``; dg's write-side tests put it in dg's HTTP form, ``team1/<agent>``, at the
+boundary, and submit every scenario's expected output to dg's write endpoint. Since the checker
+holds an output to the write's check (:func:`sentry.data_rules.policy_text.write_problems`), every
+expected output that passes here is one dg's write takes."""
 
 from __future__ import annotations
 
-import json
-from pathlib import Path
-
+from sentry.data_rules import policy_text
 from sentry.policy_split import shipped_catalogue
-
-FIXTURE = Path(__file__).parents[1] / "fixtures" / "policy_text" / "scenarios.json"
 
 # A GitHub MCP server's operations, as in test_split, so that an access-control sentence has its
 # operations.
@@ -43,7 +39,7 @@ AGENT_DESCRIPTIONS = {
 
 
 def fixture() -> dict:
-    return json.loads(FIXTURE.read_text())
+    return policy_text.load_scenarios()
 
 
 def catalogue() -> dict:

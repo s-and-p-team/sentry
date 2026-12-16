@@ -1262,8 +1262,10 @@ per session, the first time a test asks for it.
 
 ### The 46 policy-text scenarios
 
-`tests/fixtures/policy_text/scenarios.json` holds the 46 reviewed scenarios of dg's contract
-(`docs/policy-text-rules.md`, section 5), with 111 probes. They are run four ways:
+`sentry/data/policy_text/scenarios.json` holds the 46 reviewed scenarios of the written-rules
+contract ([docs/written-rules.md](docs/written-rules.md), section 5), with 111 probes. It ships
+in the wheel as package data; read it with `sentry.data_rules.policy_text.load_scenarios()` (or
+`load_fixture()`, which with a path reads another file). They are run four ways:
 
 | Test | Lane | Checks |
 |---|---|---|

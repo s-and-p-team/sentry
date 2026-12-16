@@ -27,14 +27,13 @@ payload seen on the wire, and states no lineage, which the compiled policy reads
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
 from sentry.classification import Verdict
 from sentry.data_rules import destinations, policy_text, written
 from sentry.data_rules.rego import FALLBACK_RULE_ID
 
-FIXTURE = policy_text.load_fixture(Path(__file__).parents[1] / "fixtures" / "policy_text" / "scenarios.json")
+FIXTURE = policy_text.load_scenarios()
 SCENARIOS = FIXTURE["scenarios"]
 
 #: The processing agent of a probe that names none: no rule names it.

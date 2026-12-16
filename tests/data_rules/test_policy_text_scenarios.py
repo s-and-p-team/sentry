@@ -13,7 +13,6 @@ scenario's.
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 import pytest
 
@@ -22,7 +21,7 @@ from sentry.data_rules.rego import FALLBACK_RULE_ID
 
 pytestmark = pytest.mark.opa
 
-FIXTURE = policy_text.load_fixture(Path(__file__).parents[1] / "fixtures" / "policy_text" / "scenarios.json")
+FIXTURE = policy_text.load_scenarios()
 SCENARIOS = FIXTURE["scenarios"]
 
 
