@@ -1352,8 +1352,9 @@ per session, the first time a test asks for it.
 
 `sentry/data/policy_text/scenarios.json` holds the 46 reviewed scenarios of the written-rules
 contract ([docs/written-rules.md](docs/written-rules.md), section 5), with 111 probes. It ships
-in the wheel as package data; read it with `sentry.data_rules.policy_text.load_scenarios()` (or
-`load_fixture()`, which with a path reads another file). They are run four ways:
+in the wheel as package data; read it with `sentry.data_rules.policy_text.load_scenarios()`, a
+fresh copy each call (or `load_fixture()`, which with a path reads another file), or open it
+as `importlib.resources.files("sentry.data") / policy_text.SCENARIOS`. They are run four ways:
 
 | Test | Lane | Checks |
 |---|---|---|
@@ -1446,8 +1447,10 @@ slice issues it names hold the detail.
   scope. A sentence that needs more is reported as unclear.
 - **No policy cache in `decide()`.** dg caches decisions on the evidence fingerprint;
   `decide()` asks OPA every time, and with OPA down every call is `undecided`.
-- **OPA keeps its policy in memory.** After OPA restarts, call `publish_stored` again; when
-  and how often is the caller's.
+- **OPA keeps its policy in memory.** After OPA restarts, what is stored must be published
+  again: `republish_if_stale` finds a restarted OPA (or one serving another policy) and
+  publishes, and `publish_stored` publishes unconditionally. When and how often is the
+  caller's.
 - **The rules builder's policy source is a whole file or text.** aiac's planned retrieval
   source (Phase 2) is not here.
 - **A written pattern's registrable domain is two labels.** sentry holds no public-suffix
@@ -1465,11 +1468,12 @@ slice issues it names hold the detail.
   the table, unenforced, until its scope is written again; the row's other rules are
   enforced. An organisation row with no rule left counts as absent: the shipped catalogue
   applies. Each rule is compiled alone when read, so a bad one never refuses another
-  scope's write. Every read of such a row logs the skip at error.
+  scope's write. The skip is logged at error once per distinct row and catalogue envelope; a
+  row refused whole is checked, and logged, on every read.
 - **A failed COMMIT's or publish's re-publish is best effort.** It takes the advisory lock again, reads
   what is stored then (a writer that committed in between included) and publishes that;
   if OPA cannot be reached, OPA may serve a policy that is not the stored one until
-  `publish_stored` runs.
+  `republish_if_stale` or `publish_stored` runs.
 - **The classifier's tokenizer** is fetched from the Hugging Face Hub unless it is baked
   into a cache and the offline switches are set.
 
