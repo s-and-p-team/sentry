@@ -1,0 +1,14 @@
+# The NER classifier's weights that sentry.classification.model loads: one model
+# generation, published as the two assets of a GitHub release of s-and-p-team/sentry.
+# `python -m sentry.classification.fetch <dir>` downloads both and refuses either whose
+# digest is not the one below; sentry.classification.pin() reads this file.
+#
+# A new generation moves every line together: train and evaluate it with
+# training/classification, create the release classifier-<version> with config.json
+# and model.safetensors, then update version, tag, both URLs and both digests here.
+version=20260304
+tag=classifier-20260304
+config-url=https://github.com/s-and-p-team/sentry/releases/download/classifier-20260304/config.json
+config-sha256=3f399d054b7317eb7f6d511430983871a6be23a2410c05db20f8910ee86f187e
+model-url=https://github.com/s-and-p-team/sentry/releases/download/classifier-20260304/model.safetensors
+model-sha256=cbe2bfe2e71012e65bc9178a2e92d456473c3dbe0c360e96f2a9e5a997f7f489

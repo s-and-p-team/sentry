@@ -13,6 +13,17 @@
   ``classifier`` extra (torch, CPU build, and transformers) and the weights, a separate
   artifact. This package never imports it; import it from
   ``sentry.classification.model``.
+- :mod:`.weights`: the weights' pin, :func:`pin`, read from ``sentry.data/classifier.pin``:
+  the model generation, its GitHub release (``classifier-<version>`` on
+  ``s-and-p-team/sentry``), each asset's URL and SHA-256.
+- :mod:`.fetch`: ``python -m sentry.classification.fetch <dir> [--from <local-dir>]`` puts
+  the pinned ``config.json`` and ``model.safetensors`` into ``<dir>``, checking both
+  digests; an image runs it at build time and points ``CLASSIFICATION_MODEL_DIR`` at
+  ``<dir>``. Standard library only; this package does not import it.
+
+A new model generation is published in three steps: train and evaluate it with the
+repository's ``training/classification``; create the release ``classifier-<version>`` with
+the two files as assets; update the pin.
 
 Importing this package loads neither torch nor transformers.
 """
@@ -23,17 +34,21 @@ from .detector import Annotation, Detector, NullDetector
 from .logic import Classification, classify_text
 from .projection import is_projectable, project
 from .verdict import STUB_MODEL_VERSION, Verdict, classify, detector_model_version
+from .weights import ClassifierPin, PinnedFile, pin
 
 __all__ = [
     "STUB_MODEL_VERSION",
     "Annotation",
     "Classification",
+    "ClassifierPin",
     "Detector",
     "NullDetector",
+    "PinnedFile",
     "Verdict",
     "classify",
     "detector_model_version",
     "classify_text",
     "is_projectable",
+    "pin",
     "project",
 ]

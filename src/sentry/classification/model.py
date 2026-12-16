@@ -22,8 +22,10 @@ The logic is ported verbatim from dg's reference eval harness
 
 **The weights are a separate artifact**, not part of the package: :class:`ModelDetector`
 takes the model directory (``config.json`` + ``model.safetensors``), by default from
-``$CLASSIFICATION_MODEL_DIR``, else ``/app/model``. The README says how an image gets
-them.
+``$CLASSIFICATION_MODEL_DIR``, else ``/app/model``. They are the assets of sentry's
+GitHub release ``classifier-<version>``, named with their digests by the pin sentry ships
+(:func:`sentry.classification.pin`); ``python -m sentry.classification.fetch <dir>`` puts
+them into ``<dir>``. The README says how an image gets them.
 """
 
 from __future__ import annotations
