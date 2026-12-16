@@ -18,6 +18,13 @@ and dg keep their platform code and depend on sentry. Integrations depend on sen
 The plan, with its decisions and slices, is
 [s-and-p-team/sentry#1](https://github.com/s-and-p-team/sentry/issues/1).
 
+Two contracts are sentry's own, under `docs/`:
+
+- [docs/written-rules.md](docs/written-rules.md): data rules written from a policy's text,
+  a rules write, destination entries, the caller's verdict and the scenario fixture;
+- [docs/audit-span.md](docs/audit-span.md): every attribute of the audit span `decide()`
+  sends dg's receiver.
+
 ## Contents
 
 1. [What sentry is, and is not](#what-sentry-is-and-is-not)
@@ -35,8 +42,10 @@ The plan, with its decisions and slices, is
 ## What sentry is, and is not
 
 sentry is a Python library (`import sentry`, Python 3.11 or later). It has no service and no
-UI, and one command: `python -m sentry.classification.fetch`, which puts the classifier's
-pinned weights into a directory ([The weights](#the-weights)).
+UI, and two commands: `python -m sentry.classification.fetch`, which puts the classifier's
+pinned weights into a directory ([The weights](#the-weights)), and
+`python -m sentry.data_rules.policy_text`, which checks a split's outputs against the
+reviewed scenarios ([Policy-text checker](#policy-text-checker-and-the-callers-rule)).
 
 - **No platform code.** No Kubernetes controller, no event bus (NATS), no OTLP span
   pipeline, no console, no IdP configuration service, no alembic migrations. Those stay in
@@ -65,7 +74,18 @@ dg ───────────────┼──> sentry
 an integration ───┘    (for example the DAM extension)
 ```
 
-aiac, dg and the integrations depend on sentry. sentry never depends on any of them.
+aiac, dg and the integrations depend on sentry. sentry never depends on any of them, at
+run time or for what it ships:
+
+- **the classifier's model** is a release of this repository (`classifier-<version>`), named
+  by sentry's own pin, with its evaluation pipeline in `training/classification`
+  ([The weights](#the-weights));
+- **the written-rule contract** is [docs/written-rules.md](docs/written-rules.md), and the
+  modules that implement it cite it (dg's copy keeps only what is dg's: its endpoints, writer
+  tokens, tiers and console);
+- **the audit span** is described in [docs/audit-span.md](docs/audit-span.md), against the
+  lineage wire contract v1.8.1;
+- **the scenario fixture** is package data, `sentry/data/policy_text/scenarios.json`.
 
 ## Concepts
 
