@@ -17,10 +17,12 @@ from sentry.data_rules.destinations import Entry, read_written
 from sentry.data_rules.written import (
     ComposedPolicy,
     Write,
+    WriteRefused,
     check_write,
     compose_policy,
     replace_scope,
     stored_write,
+    write_refusals,
 )
 from sentry.store.interfaces import BeforeCommit, MayReplace, check_entries, check_writer, clear_refusal, put_back
 
@@ -59,6 +61,15 @@ class MemoryRuleStore:
         # A copy: the write kept is the store's, and the caller may change what it is given.
         return copy.deepcopy(stored_write(*self._load(), scope_kind, agent_name))
 
+    def refusals(self, body: Any, *, scope_kind: str, agent_name: str = "") -> list[str]:
+        """Every reason :meth:`replace` refuses *body* as its scope's write, nothing kept
+        (:func:`~sentry.data_rules.written.write_refusals`): the write check's, and the compile
+        stage's for the rules that pass it, composed with what is stored. Empty when it would be
+        taken (OPA's answer and *may_replace* aside)."""
+        return write_refusals(
+            body, scope_kind=scope_kind, agent_name=agent_name, stored=self._load, source=self._rules_source
+        )
+
     def replace(
         self,
         body: Any,
@@ -70,7 +81,11 @@ class MemoryRuleStore:
     ) -> ComposedPolicy:
         # The write check's Write owns what it holds (its rules, policy and unclear
         # sentences are its own, never the caller's body), so nothing is copied to keep it.
-        new = check_write(body, scope_kind=scope_kind, agent_name=agent_name)
+        try:
+            new = check_write(body, scope_kind=scope_kind, agent_name=agent_name)
+        except WriteRefused:
+            # Every reason in one refusal, the compile stage's too (dg overnight r3, 2).
+            raise WriteRefused(self.refusals(body, scope_kind=scope_kind, agent_name=agent_name)) from None
         with self._lock:
             if may_replace is not None:
                 previous = stored_write(*self._load(), new.scope_kind, new.agent_name)
