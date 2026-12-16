@@ -18,6 +18,13 @@ and dg keep their platform code and depend on sentry. Integrations depend on sen
 The plan, with its decisions and slices, is
 [s-and-p-team/sentry#1](https://github.com/s-and-p-team/sentry/issues/1).
 
+Two contracts are sentry's own, under `docs/`:
+
+- [docs/written-rules.md](docs/written-rules.md): data rules written from a policy's text,
+  a rules write, destination entries, the caller's verdict and the scenario fixture;
+- [docs/audit-span.md](docs/audit-span.md): every attribute of the audit span `decide()`
+  sends dg's receiver.
+
 ## Contents
 
 1. [What sentry is, and is not](#what-sentry-is-and-is-not)
@@ -35,8 +42,10 @@ The plan, with its decisions and slices, is
 ## What sentry is, and is not
 
 sentry is a Python library (`import sentry`, Python 3.11 or later). It has no service and no
-UI, and one command: `python -m sentry.classification.fetch`, which puts the classifier's
-pinned weights into a directory ([The weights](#the-weights)).
+UI, and two commands: `python -m sentry.classification.fetch`, which puts the classifier's
+pinned weights into a directory ([The weights](#the-weights)), and
+`python -m sentry.data_rules.policy_text`, which checks a split's outputs against the
+reviewed scenarios ([Policy-text checker](#policy-text-checker-and-the-callers-rule)).
 
 - **No platform code.** No Kubernetes controller, no event bus (NATS), no OTLP span
   pipeline, no console, no IdP configuration service, no alembic migrations. Those stay in
@@ -65,7 +74,18 @@ dg ───────────────┼──> sentry
 an integration ───┘    (for example the DAM extension)
 ```
 
-aiac, dg and the integrations depend on sentry. sentry never depends on any of them.
+aiac, dg and the integrations depend on sentry. sentry never depends on any of them, at
+run time or for what it ships:
+
+- **the classifier's model** is a release of this repository (`classifier-<version>`), named
+  by sentry's own pin, with its evaluation pipeline in `training/classification`
+  ([The weights](#the-weights));
+- **the written-rule contract** is [docs/written-rules.md](docs/written-rules.md), and the
+  modules that implement it cite it (dg's copy keeps only what is dg's: its endpoints, writer
+  tokens, tiers and console);
+- **the audit span** is described in [docs/audit-span.md](docs/audit-span.md), against the
+  lineage wire contract v1.8.1;
+- **the scenario fixture** is package data, `sentry/data/policy_text/scenarios.json`.
 
 ## Concepts
 
@@ -561,7 +581,14 @@ rego = compile_bundle()                      # the same, memoized; compile_bundl
   OPA's answer always carries a level its client takes (under `first_fires` it had none,
   and a block was undecided).
 - `load_rules_source(path)` reads another catalogue file, memoized on the file's identity;
-  a missing file raises `CatalogUnavailable` rather than fall back to the shipped one.
+  a missing file raises `CatalogUnavailable` rather than fall back to the shipped one. Given
+  an envelope already loaded (a mapping, such as a composed policy's `.policy`), it returns
+  that envelope.
+- `sentry.data_rules.catalog.list_rules(source=, risk_level=, enforcement=, category=,
+  event_type=, sort_by=, descending=)` lists a catalogue's rules flattened to dg's serving
+  shape, filtered and sorted (`get_rule`, `category_counts` beside it). `source` is what
+  `load_rules_source` takes, so the rules a composed policy enforces are listed with
+  `list_rules(source=policy.policy)`.
 
 #### Written rules
 
@@ -625,7 +652,9 @@ policy.sentences(["agent/support-bot/R1", "0000"])
   policy that fails the schema is refused with every error, one per invalid field of every
   rule, each by its path (`rules/1/event_type: 'x' is not one of ...`;
   `sentry.data_rules.rego.schema_errors`), so a writer sees every invalid rule in one
-  refusal, not only the first.
+  refusal, not only the first. A shape error never hides a schema error beside it: a data
+  item with an unknown member and an invalid value (an entity's `category` that is not one
+  of the schema's, say) is refused with both, in the one refusal.
 - `ComposedPolicy.sentences(triggered_rule_ids)` maps fired rules to their sentences, in
   order, each once, from memory. Shipped rules have none. `decide()` reads them from OPA
   instead (below): a write renumbers the rule ids, so the copy one replica holds is stale
@@ -654,24 +683,28 @@ policy.sentences(["agent/support-bot/R1", "0000"])
 
 `sentry.data_rules.policy_text` compares a split's output with the reviewed scenarios
 (`check_output(scenario, output)`, `check_all`, `python -m sentry.data_rules.policy_text
-<fixture> <outputs>`), as dg's contract section 5 describes. An output is shaped as dg's
+<fixture> <outputs>`), as [docs/written-rules.md](docs/written-rules.md) section 5
+describes. The command prints a line per scenario and exits 0 when every scenario passed, 1
+when any failed or the fixture holds none, and 2 for a usage error or an input it cannot
+read, so a run that evaluated nothing never reads as a pass. `load_scenarios()` reads the
+scenarios sentry ships ([Tests](#the-46-policy-text-scenarios)). An output is shaped as a
 rules write, `{"scope", "rules", "unclear", ...}`. Its `scope` must be the scenario's
 (`check_scope`, through `scope_problems`, which the live lane's matcher
 `tests/policy_split/scenario_match.py` shares): an agent's scenario submitted as the
 organisation's, or for another agent, fails. **Contract change:** an output with no
 `scope` now fails too; before, the checker took the scope from the fixture, so a caller of
 `check_output` or `check_all` must now include it. Every rule is held to the write's own
-check of a rule's shape (`shape_problems` is `written.rule_shape_errors`, which
+check of a rule's shape (`shape_problems` runs `written.rule_shape_errors`, which
 `check_write` runs too, so the two cannot drift): only the fields a rule from text may use,
 at most one data item and one destination, each an object with only the fields the write
 takes, an item's `entities` absent or exactly one entry naming only a `category`, a
 `data_lineage` naming `transformations` only, and no empty list in a condition. Every entry
 is read, so a second data item fails as the write refuses it. Before its meaning is
-compared, the output is held to dg's whole write check (`write_problems`, which runs
+compared, the output is held to the write's whole check (`write_problems`, which runs
 `written.check_write` on the output's rules and unclear sentences as a write of the
 scenario's scope, each as received, never defaulted): a rule with no `rule_id`, an id given
 twice, a rule the rule schema refuses, `rules` missing or null, or `unclear` null (it may be
-omitted, as the write allows) fails the scenario, so success means a rule dg's write takes. Its sentence, scope and
+omitted, as the write allows) fails the scenario, so success means a rule the write takes. Its sentence, scope and
 decision are compared with the scenario. A malformed output (rules, routes or
 unclear entries that are not objects or lists) fails its scenario, never raises. It also
 holds the caller's rule for the first version:
@@ -693,7 +726,8 @@ are refused; a permissive one (`PERMISSIVE_ENFORCEMENT`: `notify`, `warn`, `log_
 
 #### Destination catalogue
 
-`sentry.data_rules.destinations` is the pure catalogue (dg's contract, section 3).
+`sentry.data_rules.destinations` is the pure catalogue
+([docs/written-rules.md](docs/written-rules.md), section 3).
 
 ```python
 from sentry.data_rules import destinations
@@ -768,6 +802,13 @@ flow["flows"]["request"]   # data_items, data_sources, data_destinations, event_
   a string such as `"admin"` is refused, never read letter by letter), which takes its place: one person is
   `accessing_user`, several are `accessing_users` with `accessing_user` their principal, and
   an empty list is nobody. dg's single-person flows are unchanged.
+- Which agents an exception reads: `processing_agent_names=` names the flow's
+  `processing_agents`, which select the rules an agent is in scope of. A caller that names an
+  agent it has not verified, to apply that agent's restrictive rules, passes the agents it
+  has verified as `exemption_agent_names=`: they are stated as the flow's
+  `verified_processing_agents` (`rego.EXEMPTION_AGENTS`), and `unless.processing_agents` is
+  read against them alone, so the unverified agent never meets an exception. With none
+  given (the default) no such field is stated, and exceptions read `processing_agents`.
 - `sentry.data_rules.labels`: labels carried between hops (`Inherited`, `InheritedEdge`,
   `tiers`), an optional input of `build_opa_input`. Each inherited entity carries every
   field a detected one takes from the entity table, its `domain`, `category` and
@@ -794,6 +835,7 @@ answer.policy_version                                   # "Security policy@v3+ag
 answer.policy_revision                                  # "9ce755f4...": the compiled module that answered
 answer.rule_origins                                     # {"org/R1": "written", "DG-001": "operator"}
 opa.put_policy(rego)                                    # PUT /v1/policies/data_governance, no retry
+opa.get_policy()                                        # the text OPA serves, None on a 404; no retry
 ```
 
 `evaluate` retries only a transient failure: a timeout (connect, read, write or pool), a
@@ -889,7 +931,9 @@ catalogue = CachedCatalogue(dests, ttl=5, internal_patterns=["*.svc.cluster.loca
   what it raises (`sentry.store.interfaces.clear_refusal`). If OPA took the policy but the
   COMMIT then fails, what is stored is published again the same way, and the commit's
   error is raised. It returns the
-  `ComposedPolicy` now served (`decide()` does not need it: it reads OPA's answer). `publish_stored` publishes
+  `ComposedPolicy` now served (`decide()` does not need it: it reads OPA's answer). Its
+  `may_replace=` is passed to the store's `replace()` only when given, so a `RuleStore` of a
+  caller's own written before it takes the write as before. `publish_stored` publishes
   what is stored (at start, or after OPA restarts: OPA keeps policies in memory only), under
   the store's write lock (`RuleStore.publish_composed`: the advisory lock on Postgres), so a
   write kept while it runs is never overwritten in OPA by the policy stored before it. A caller
@@ -900,7 +944,8 @@ catalogue = CachedCatalogue(dests, ttl=5, internal_patterns=["*.svc.cluster.loca
   caller's. `republish_if_stale(store, opa)` asks OPA for the policy it serves
   (`OpaClient.get_policy`, `served_policy`) and publishes what is stored unless OPA serves
   exactly its text: a 404 (OPA restarted) or any other policy (a write reported as failed whose
-  put back failed too) is published over; a caller runs it periodically (dg every 30 s). A
+  put back failed too) is published over, and it returns whether it published; any other
+  answer raises `PublishFailed`. A caller runs it periodically (dg every 30 s). A
   rule's decision is compiled in one key order, so a rule read back from JSONB compiles to the
   text it was published as.
 - **A destination store** (`DestinationStore`): `replace_written(source, entries)` takes a
@@ -908,7 +953,10 @@ catalogue = CachedCatalogue(dests, ttl=5, internal_patterns=["*.svc.cluster.loca
   the operator); `remove_written(source)` removes them.
 - **The live catalogue.** `live_catalogue(store, path=, internal_patterns=)` reads the
   operator's entries and the store's now. `CachedCatalogue` reads and checks the operator's
-  entries once (on its first `get()`; a changed operator file takes a new one), and
+  entries once (on its first `get()`; a changed operator file takes a new one, unless
+  `reread_operator=True` with a `path`: then each refresh reads that file again when its identity,
+  size or modification time changed, as a ConfigMap update swaps it, and a file that can no
+  longer be read or checked fails the refresh), and
   re-reads the store's written entries at most every `ttl` seconds (default 5, dg's
   `RISK_DESTINATIONS_TTL_SECONDS`), so another process's write reaches it within that
   time. A refresh is single-flight: one expired caller reads, the others wait for it. A
@@ -1043,7 +1091,8 @@ passes them down. `People` is the one alias for the people as a caller gives the
   person-condition is read whichever way is stricter for what the rule asks for (the
   table below). For a restrictive rule, `unless: {accessing_user_roles: [tester, admin]}`
   is met when **every** person holds at least one of the roles: a tester with an admin
-  meets it, a developer beside them does not (dg's contract, and how DAM's access-control
+  meets it, a developer beside them does not ([docs/written-rules.md](docs/written-rules.md)
+  section 1, and how DAM's access-control
   grants treat several people). For a permissive rule it is met when **any** person holds
   one, so one contractor cancels "allow unless contractor". A rule's own
   `accessing_user` condition depends on what the rule asks for too. A **restrictive** rule
@@ -1173,8 +1222,11 @@ The weights are a separate artifact; the wheel never carries them. `ModelDetecto
   Default: `ibm-granite/granite-embedding-125m-english`.
 
 **Where the model lives.** Each generation is a GitHub release of this repository,
-`classifier-<version>`, with two assets, `config.json` and `model.safetensors` (about
-475 MB). The current one is
+`classifier-<version>`. Its weights are two assets, `config.json` and `model.safetensors`
+(about 475 MB); beside them are the evaluation set, `polar_data_v4.jsonl`, and that
+generation's predictions over it, `polar_data_v4_with_entities.jsonl`, which
+`training/classification` reads (they carry fake keys and tokens, so they are not in the
+tree). The current one is
 [`classifier-20260304`](https://github.com/s-and-p-team/sentry/releases/tag/classifier-20260304).
 sentry ships its pin as package data, `sentry/data/classifier.pin`: the version, the tag,
 each asset's URL and SHA-256. `sentry.classification.pin()` reads it:
@@ -1215,7 +1267,8 @@ fails on a connection or read that stalls longer than `--timeout` (60 seconds).
    (the evaluation pipeline, the entity taxonomy and the reference predictions, moved from
    dg; not part of the package).
 2. Create the release `classifier-<version>` with `config.json` and `model.safetensors` as
-   its two assets.
+   its weights, and the evaluation set and the new version's predictions beside them
+   ([training/classification/README.md](training/classification/README.md)).
 3. Update the pin, `src/sentry/data/classifier.pin` (version, tag, both URLs, both
    digests), with the entity table, config and `MODEL_VERSION` if they change. A
    consumer takes the new model when it moves its sentry pin.
@@ -1271,6 +1324,7 @@ environment. Their settings are:
 | Internal-host patterns | `internal_patterns=` on the same | none |
 | The live catalogue's TTL | `CachedCatalogue(ttl=)` | 5 s |
 | How long a failed read is remembered | `CachedCatalogue(failure_ttl=)` | 1 s |
+| Whether the operator's file is read again when it changes | `CachedCatalogue(reread_operator=)` | `False`: read once |
 | Postgres | `migrate(dsn)`, `create_pool(dsn, min_size=, max_size=, timeout=)` | pool 1 to 4, 30 s |
 | dg's receiver | `AuditSender(url, namespace=, timeout=, max_pending=, max_payload_bytes=)` | 3 s, 1000, 4096 bytes |
 | The classifier's generation | `classify(model_version=)`; `decide()` reads the detector's `model_version` | 1 (`ModelDetector`: 2) |
@@ -1298,8 +1352,9 @@ per session, the first time a test asks for it.
 
 `sentry/data/policy_text/scenarios.json` holds the 46 reviewed scenarios of the written-rules
 contract ([docs/written-rules.md](docs/written-rules.md), section 5), with 111 probes. It ships
-in the wheel as package data; read it with `sentry.data_rules.policy_text.load_scenarios()` (or
-`load_fixture()`, which with a path reads another file). They are run four ways:
+in the wheel as package data; read it with `sentry.data_rules.policy_text.load_scenarios()`, a
+fresh copy each call (or `load_fixture()`, which with a path reads another file), or open it
+as `importlib.resources.files("sentry.data") / policy_text.SCENARIOS`. They are run four ways:
 
 | Test | Lane | Checks |
 |---|---|---|
@@ -1360,15 +1415,15 @@ slice issues it names hold the detail.
 | **LLM settings passed in, the environment as the default** (#4) | An integration configures each consumer without global state; aiac keeps working on its `LLM_*` environment unchanged. |
 | **The rules builder's baseline stays in core** (#6) | Every integration onboards agents the same way: `generic_policy.md` is prepended to every decision, as in aiac. |
 | **A realm-roles protocol, Keycloak beside it** (#7) | The core does not depend on Keycloak; an integration plugs in its own IdP. |
-| **The classifier is an optional extra, with CPU-only torch** (#8) | Only the processes that classify install the model. The CPU build makes the image a quarter of dg's 6.67 GB. The weights stay a separate artifact, versioned with the image. |
+| **The classifier is an optional extra, with CPU-only torch** (#8) | Only the processes that classify install the model. The CPU build makes the image a quarter of dg's 6.67 GB. The weights stay a separate artifact, a release of this repository named by sentry's pin, versioned with the image. |
 | **OPA decides, with dg's compiler** (#9) | The rossoctl path and every integration decide identically; the shipped rules decide as they did (their Rego differs from dg's only in how `most_restrictive` joins explanations, which skips an empty one, and ranks an unknown enforcement type, as restrictive). Rules as data in one fixed Rego is a possible follow-up, not part of this. |
 | **No environment read at import in the data rules** (#9, #10) | dg's single config module is split into parameters, so a caller with its own settings needs no environment and tests need no patching. |
 | **Stores in memory and on Postgres, with sentry's own migrations** (#11) | Every integration keeps rules the same durable way. Two tables need no alembic; `IF NOT EXISTS` lets the same schema sit on dg's database until dg's switch-over. |
 | **Store, then publish, all or none** (#11) | A write OPA does not take is not kept, so what is stored and what is enforced never differ. |
 | **`decide()` is a direct call with no span pipeline, and fails closed** (#12) | It replaces a span through about seven dg processes and Postgres, and a wait of up to three seconds for a verdict. Fewer parts can fail, and any failure is `undecided`, never `allow`. |
-| **Every person is in the flow; an exception for roles is read the stricter way** | dg's contract says "every person the flow names holds one of" the roles, as DAM's access-control grants treat several people: that is the stricter reading for a restrictive rule. For a permissive rule the stricter reading is "any person", so one contractor cancels "allow unless contractor", and nobody cancels it too. An exception for agents is read the same way: every agent listed for a restrictive rule, any one for a permissive rule (so "allow unless the support agent" does not allow when the support agent is among them), and no agent meets a permissive rule's. Merging the people into one principal holding only the shared roles was stricter still: a tester with an admin did not meet `unless: [tester, admin]`. The audit span still names one principal, with the roles all hold. |
+| **Every person is in the flow; an exception for roles is read the stricter way** | The written-rules contract ([docs/written-rules.md](docs/written-rules.md), section 1) says "every person the flow names" holds one of the roles, as DAM's access-control grants treat several people: that is the stricter reading for a restrictive rule. For a permissive rule the stricter reading is "any person", so one contractor cancels "allow unless contractor", and nobody cancels it too. An exception for agents is read the same way: every agent listed for a restrictive rule, any one for a permissive rule (so "allow unless the support agent" does not allow when the support agent is among them), and no agent meets a permissive rule's. Merging the people into one principal holding only the shared roles was stricter still: a tester with an admin did not meet `unless: [tester, admin]`. The audit span still names one principal, with the roles all hold. |
 | **The audit span is optional and asynchronous** (#12) | dg's console still sees calls decided outside dg's pipeline, and dg's receiver can never slow or change a decision. |
-| **Soft outcomes are refused in the first version** (#12, dg's contract section 4) | dg decides `mask`, `redact`, `require_approval` and `escalate` as the policy asks, but nothing carries them out yet; the caller refuses them and names what the policy asked for. |
+| **Soft outcomes are refused in the first version** (#12, [docs/written-rules.md](docs/written-rules.md) section 4) | dg decides `mask`, `redact`, `require_approval` and `escalate` as the policy asks, but nothing carries them out yet; the caller refuses them and names what the policy asked for. |
 | **Access control versus data rules** (#5) | A sentence decidable without the call's content is a role rule; one whose decision needs the content is a data rule, even when it also names who (its who becomes `unless`). Each rule then goes to the component that can decide it. |
 | **No UI, no integration details** (#1) | sentry is a library; consoles and deployments belong to their platforms. |
 
@@ -1392,8 +1447,10 @@ slice issues it names hold the detail.
   scope. A sentence that needs more is reported as unclear.
 - **No policy cache in `decide()`.** dg caches decisions on the evidence fingerprint;
   `decide()` asks OPA every time, and with OPA down every call is `undecided`.
-- **OPA keeps its policy in memory.** After OPA restarts, call `publish_stored` again; when
-  and how often is the caller's.
+- **OPA keeps its policy in memory.** After OPA restarts, what is stored must be published
+  again: `republish_if_stale` finds a restarted OPA (or one serving another policy) and
+  publishes, and `publish_stored` publishes unconditionally. When and how often is the
+  caller's.
 - **The rules builder's policy source is a whole file or text.** aiac's planned retrieval
   source (Phase 2) is not here.
 - **A written pattern's registrable domain is two labels.** sentry holds no public-suffix
@@ -1411,11 +1468,12 @@ slice issues it names hold the detail.
   the table, unenforced, until its scope is written again; the row's other rules are
   enforced. An organisation row with no rule left counts as absent: the shipped catalogue
   applies. Each rule is compiled alone when read, so a bad one never refuses another
-  scope's write. Every read of such a row logs the skip at error.
+  scope's write. The skip is logged at error once per distinct row and catalogue envelope; a
+  row refused whole is checked, and logged, on every read.
 - **A failed COMMIT's or publish's re-publish is best effort.** It takes the advisory lock again, reads
   what is stored then (a writer that committed in between included) and publishes that;
   if OPA cannot be reached, OPA may serve a policy that is not the stored one until
-  `publish_stored` runs.
+  `republish_if_stale` or `publish_stored` runs.
 - **The classifier's tokenizer** is fetched from the Hugging Face Hub unless it is baked
   into a cache and the offline switches are set.
 
@@ -1425,7 +1483,7 @@ slice issues it names hold the detail.
 |---|---|---|
 | **aiac** (rossoctl/aiac), on the rossoctl platform | the split, the rules builder and its diagnostics, the digester, the LLM client, the models, the realm roles. Its Kagenti controller, NATS consumer, IdP configuration service and policy writers stay in aiac. | [#14](https://github.com/s-and-p-team/sentry/issues/14) |
 | **dg** (rossoctl/lab-data-governance), on the rossoctl platform | classification, the schema and entity table, the compiler and checker, the destination catalogue, OPA's input and client, the stores (on dg's own pool). Its OTLP pipeline, processors, Postgres migrations, verdict service and console stay in dg, and its `RISK_*` settings are passed to sentry as parameters. | [#13](https://github.com/s-and-p-team/sentry/issues/13) |
-| **The DAM extension** (an optional extension inside DAM) | the split, the rules builder, `decide()`, the stores on Postgres, the classifier. Its configuration and deployment live in DAM. | [#15](https://github.com/s-and-p-team/sentry/issues/15) |
+| **The DAM extension** (an optional extension inside DAM) | the split, the rules builder, `decide()`, the stores on Postgres, the classifier. Its data check's image gets the weights at build time with `python -m sentry.classification.fetch`, from the release sentry's pin names (or `--from` a local directory), so the model moves with its sentry pin. Its configuration and deployment live in DAM. | [#15](https://github.com/s-and-p-team/sentry/issues/15) |
 
 aiac and dg keep re-export modules at their old import paths while they move.
 
