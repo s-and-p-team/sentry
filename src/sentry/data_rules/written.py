@@ -1024,8 +1024,14 @@ def compose(org: Write | None, agents: list[Write], *, source: catalog.Source = 
     once the organisation or any agent has written, it is :data:`WRITTEN_COMBINING_MODE`
     (``most_restrictive``), whatever the catalogue says. Under ``first_fires`` an earlier
     rule's mask would win over a later agent's block; the written-policy contract has the
-    most restrictive outcome win."""
+    most restrictive outcome win.
+
+    The catalogue is an operator's: one that states a rule's origin other than ``operator``
+    is refused (:func:`catalog.check_operator_catalogue`, ``jsonschema.ValidationError``),
+    whatever *source* is, so a written rule's origin is only ever the one
+    :meth:`Write.keyed_rules` sets."""
     catalogue = catalog.load_rules_source(source)
+    catalog.check_operator_catalogue(catalogue)
     # The envelope is copied; the catalogue's rules only when they are the organisation's,
     # never when a written organisation replaces them.
     # (The rules' place is kept, so the policy's keys are in the catalogue's order.)

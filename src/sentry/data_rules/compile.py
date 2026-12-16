@@ -11,12 +11,14 @@ from __future__ import annotations
 import functools
 import json
 import os
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 from sentry.data_rules import catalog
 from sentry.data_rules.rego import compile_policy
 
-__all__ = ["compile_bundle", "reload"]
+__all__ = ["compile_bundle", "compile_catalogue", "reload"]
 
 
 @functools.lru_cache(maxsize=1)
@@ -36,14 +38,25 @@ def compile_bundle(path: str | os.PathLike[str] | None = None) -> str:
     share a result. This is the one sanctioned way to put a catalogue other than the
     shipped one in front of OPA: the same compiler and the same schema check. Raises
     ``FileNotFoundError`` for a missing file, ``jsonschema.ValidationError`` for a
-    document that does not conform, and ``NotImplementedError`` for a rule predicate
-    the runtime cannot supply, before any bundle is returned.
+    document that does not conform (one stating a rule's origin other than ``operator``
+    included: :func:`catalog.check_operator_catalogue`), and ``NotImplementedError`` for a
+    rule predicate the runtime cannot supply, before any bundle is returned.
     """
     if path is None:
         return _shipped_bundle()
     with Path(path).open(encoding="utf-8") as f:
         policy = json.load(f)
-    return compile_policy(policy, validate=True)
+    return compile_catalogue(policy)
+
+
+def compile_catalogue(policy: Mapping[str, Any]) -> str:
+    """:func:`compile_bundle` of an operator's catalogue already read (*policy*, the parsed
+    document): a caller that publishes the very bytes it compiled reads them once and
+    compiles them here. Validated against the rule schema, refused when it states a rule's
+    origin other than ``operator`` (:func:`catalog.check_operator_catalogue`), both
+    ``jsonschema.ValidationError``, and compiled."""
+    catalog.check_operator_catalogue(policy)
+    return compile_policy(dict(policy), validate=True)
 
 
 def reload() -> None:

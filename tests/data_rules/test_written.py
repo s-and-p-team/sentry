@@ -1218,3 +1218,23 @@ def test_no_scenario_expects_a_value_the_write_refuses():
         for i, rule in enumerate(scenario.get("expected_rules") or []):
             assert written.placeholder_errors(rule, f"rules[{i}]") == [], scenario["id"]
             assert written.exempt_agent_errors(rule, f"rules[{i}]") == [], scenario["id"]
+
+
+def test_compose_refuses_a_catalogue_stating_a_written_origin():
+    """dg#433 overnight r1, 1: a rule's origin is where it comes from; a catalogue (here an
+    envelope passed in, which the loader hands back unchanged) cannot state ``written``, and a
+    write cannot state it either (RULE_FIELDS), so ``written`` is only ever keyed_rules'."""
+    import copy
+
+    import jsonschema
+
+    from sentry.data_rules import catalog
+
+    stating = copy.deepcopy(catalog.load_rules_source())
+    stating["rules"][0]["rule_origin"] = "written"
+    agent = written.check_write(_write(_rule(), scope=_agent_scope("bot")), scope_kind="agent", agent_name="bot")
+    for org, agents in ((None, []), (None, [agent])):
+        with pytest.raises(jsonschema.ValidationError, match=r"rules/0/rule_origin"):
+            written.compose(org, agents, source=stating)
+    with pytest.raises(written.WriteRefused, match="rule_origin"):
+        written.check_write(_write(_rule(rule_origin="written")), scope_kind="organisation")

@@ -247,7 +247,9 @@ it did, and skipping it would drop a restriction it enforces), and fail closed p
   none, and `rule_decision.confidence` `1.0` and `allowed_actions` `[]` likewise.
 - **Origins.** Each composed rule carries its origin, `rule_origin`: `written` for a written rule (set when it is
   composed; a write cannot state it), `operator` for a rule of an operator's catalogue (the default for a rule that
-  states none; `rego.ORIGIN_OPERATOR`, `ORIGIN_WRITTEN`). Every decision states each fired rule's origin
+  states none; `rego.ORIGIN_OPERATOR`, `ORIGIN_WRITTEN`). An operator's catalogue cannot state a rule's origin: one
+  whose rule states `rule_origin` other than `operator` is refused when it is loaded, compiled or composed
+  (`catalog.check_operator_catalogue`, `jsonschema.ValidationError`). Every decision states each fired rule's origin
   (`rule_origins`). A consumer tells a written rule from an operator's by its origin, never by its key.
 - **One id, two rules.** A written rule whose key is also an operator rule's id is refused, naming the id
   (`written.compile_composed`): one id cannot name two rules of two origins.
