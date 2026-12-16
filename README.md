@@ -931,7 +931,9 @@ catalogue = CachedCatalogue(dests, ttl=5, internal_patterns=["*.svc.cluster.loca
   what it raises (`sentry.store.interfaces.clear_refusal`). If OPA took the policy but the
   COMMIT then fails, what is stored is published again the same way, and the commit's
   error is raised. It returns the
-  `ComposedPolicy` now served (`decide()` does not need it: it reads OPA's answer). `publish_stored` publishes
+  `ComposedPolicy` now served (`decide()` does not need it: it reads OPA's answer). Its
+  `may_replace=` is passed to the store's `replace()` only when given, so a `RuleStore` of a
+  caller's own written before it takes the write as before. `publish_stored` publishes
   what is stored (at start, or after OPA restarts: OPA keeps policies in memory only), under
   the store's write lock (`RuleStore.publish_composed`: the advisory lock on Postgres), so a
   write kept while it runs is never overwritten in OPA by the policy stored before it. A caller
@@ -942,7 +944,8 @@ catalogue = CachedCatalogue(dests, ttl=5, internal_patterns=["*.svc.cluster.loca
   caller's. `republish_if_stale(store, opa)` asks OPA for the policy it serves
   (`OpaClient.get_policy`, `served_policy`) and publishes what is stored unless OPA serves
   exactly its text: a 404 (OPA restarted) or any other policy (a write reported as failed whose
-  put back failed too) is published over; a caller runs it periodically (dg every 30 s). A
+  put back failed too) is published over, and it returns whether it published; any other
+  answer raises `PublishFailed`. A caller runs it periodically (dg every 30 s). A
   rule's decision is compiled in one key order, so a rule read back from JSONB compiles to the
   text it was published as.
 - **A destination store** (`DestinationStore`): `replace_written(source, entries)` takes a
@@ -950,7 +953,10 @@ catalogue = CachedCatalogue(dests, ttl=5, internal_patterns=["*.svc.cluster.loca
   the operator); `remove_written(source)` removes them.
 - **The live catalogue.** `live_catalogue(store, path=, internal_patterns=)` reads the
   operator's entries and the store's now. `CachedCatalogue` reads and checks the operator's
-  entries once (on its first `get()`; a changed operator file takes a new one), and
+  entries once (on its first `get()`; a changed operator file takes a new one, unless
+  `reread_operator=True` with a `path`: then each refresh reads that file again when its identity,
+  size or modification time changed, as a ConfigMap update swaps it, and a file that can no
+  longer be read or checked fails the refresh), and
   re-reads the store's written entries at most every `ttl` seconds (default 5, dg's
   `RISK_DESTINATIONS_TTL_SECONDS`), so another process's write reaches it within that
   time. A refresh is single-flight: one expired caller reads, the others wait for it. A
@@ -1313,6 +1319,7 @@ environment. Their settings are:
 | Internal-host patterns | `internal_patterns=` on the same | none |
 | The live catalogue's TTL | `CachedCatalogue(ttl=)` | 5 s |
 | How long a failed read is remembered | `CachedCatalogue(failure_ttl=)` | 1 s |
+| Whether the operator's file is read again when it changes | `CachedCatalogue(reread_operator=)` | `False`: read once |
 | Postgres | `migrate(dsn)`, `create_pool(dsn, min_size=, max_size=, timeout=)` | pool 1 to 4, 30 s |
 | dg's receiver | `AuditSender(url, namespace=, timeout=, max_pending=, max_payload_bytes=)` | 3 s, 1000, 4096 bytes |
 | The classifier's generation | `classify(model_version=)`; `decide()` reads the detector's `model_version` | 1 (`ModelDetector`: 2) |
