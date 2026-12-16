@@ -962,6 +962,32 @@ def test_an_unknown_member_never_hides_an_invalid_tag_beside_it():
     assert len(errors) == 2, errors
 
 
+@pytest.mark.parametrize(
+    "item",
+    [
+        {"entities": [{"category": "NOT-A-CAT", "colour": "red"}]},
+        {"entities": [{"category": "NOT-A-CAT", "colour": "red"}], "shade": "blue"},
+    ],
+)
+def test_an_unknown_entity_member_never_hides_an_invalid_category_beside_it(item):
+    """dg#420 review 5, 14: an unknown member of an entity and an invalid category in it are
+    both named: the entity's category is still held to the rule schema."""
+    rule = _rule("R1", data_items=[item])
+    with pytest.raises(written.WriteRefused) as refused:
+        written.check_write(_write(rule), scope_kind="organisation")
+    errors = refused.value.errors
+    assert any("data_items[0].entities: one entry naming only a category" in e for e in errors), errors
+    assert any(e.startswith("rules/0/data_items/0/entities/0/category: 'NOT-A-CAT'") for e in errors), errors
+    assert len(errors) == 2 + ("shade" in item), errors
+
+
+def test_an_unknown_entity_member_beside_a_valid_category_is_one_error():
+    rule = _rule("R1", data_items=[{"entities": [{"category": "finance.pci", "colour": "red"}]}])
+    with pytest.raises(written.WriteRefused) as refused:
+        written.check_write(_write(rule), scope_kind="organisation")
+    assert refused.value.errors == ["rules[0].data_items[0].entities: one entry naming only a category"]
+
+
 def test_an_unknown_destination_member_never_hides_an_invalid_value_beside_it():
     rule = _rule("R1", data_destinations=[{"data_destination_types": ["NOT-A-TYPE"], "colour": "red"}])
     with pytest.raises(written.WriteRefused) as refused:
