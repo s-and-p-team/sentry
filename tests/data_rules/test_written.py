@@ -211,6 +211,24 @@ def test_an_agent_write_names_its_agent():
     assert w.keyed_rules()[0]["processing_agents"] == [{"agent_name": "bot"}]
 
 
+@pytest.mark.parametrize("scope_kind", ["agent", "organisation"])
+def test_a_new_rule_never_states_null_agents(scope_kind):
+    """dg#433 review, 12: a rule states processing_agents only as its scope's agent, or leaves it out: an explicit
+    null is refused in a new write, in either scope, once. An agent's stored rule with it is still read (its agents
+    are the scope's)."""
+    rule = _rule(processing_agents=None)
+    agent = {"agent_name": "bot"} if scope_kind == "agent" else {}
+    body = _write(rule, scope=_agent_scope("bot")) if agent else _write(rule)
+    with pytest.raises(written.WriteRefused) as refused:
+        written.check_write(body, scope_kind=scope_kind, **agent)
+    assert refused.value.errors == [
+        "rules[0]: processing_agents is set by an agent's scope, and names that agent only, not null"
+    ], refused.value.errors
+    if agent:
+        stored = written.check_stored("agent", "bot", {"name": "Old policy", "version": "v0"}, "old-writer", [rule], [])
+        assert stored.complete
+
+
 @pytest.mark.parametrize("name", ["team1:qa-bot", "a:b", "team-a:bot.v2", "team1:qa_bot"])
 def test_an_agent_may_be_named_by_its_namespace_and_name(name):
     """``<namespace>:<name>``: a lowercase DNS label, one ':', a name. It keys and scopes

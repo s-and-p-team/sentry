@@ -446,7 +446,12 @@ def _check_rule(rule: Any, i: int, write_scope: tuple[str, str], *, stored: bool
         errors.extend(placeholder_errors(rule, where))
         errors.extend(exempt_agent_errors(rule, where))
     agents = rule.get("processing_agents")
-    if agents is not None:
+    if agents is None and "processing_agents" in rule and not stored:
+        # An explicit null is no statement of the scope's agent (docs/written-rules.md, "An
+        # agent's rules"): a new write leaves the field out instead (dg#433 review, 12). A stored
+        # rule keeps being read as before: the composed rule's agents are the scope's either way.
+        errors.append(f"{where}: processing_agents is set by an agent's scope, and names that agent only, not null")
+    elif agents is not None:
         kind, name = write_scope
         if kind != AGENT or agents != [{"agent_name": name}]:
             errors.append(f"{where}: processing_agents is set by an agent's scope, and names that agent only")
