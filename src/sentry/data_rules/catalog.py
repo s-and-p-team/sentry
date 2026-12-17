@@ -76,6 +76,19 @@ class CatalogUnavailable(FileNotFoundError):
     remove (on dg's cluster, the window before the ``opa-policy`` ConfigMap exists)."""
 
 
+def _json_type(value: Any) -> str:
+    """*value*'s JSON type name, as a refusal names it."""
+    if isinstance(value, (list, tuple)):
+        return "array"
+    if isinstance(value, str):
+        return "string"
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, (int, float)):
+        return "number"
+    return "null" if value is None else type(value).__name__
+
+
 def check_operator_catalogue(catalogue: Any) -> None:
     """``jsonschema.ValidationError`` when *catalogue*, an operator's catalogue, states a rule's
     origin (``rule_origin``) other than ``operator`` (dg#433 overnight r1, 1).
@@ -85,9 +98,17 @@ def check_operator_catalogue(catalogue: Any) -> None:
     written rule, and a write cannot state it). A catalogue cannot declare a rule written: such
     a rule would be gated as a written block and carry a written rule's origin for an id no
     written rule has. It is refused as content the schema refuses is, naming the rule's path
-    (``rules/<i>/rule_origin``); ``operator``, or no ``rule_origin``, passes. Anything else not
-    a catalogue's shape (no ``rules`` list) is left to the schema check."""
-    rules = catalogue.get("rules") if isinstance(catalogue, Mapping) else None
+    (``rules/<i>/rule_origin``); ``operator``, or no ``rule_origin``, passes. A document whose root
+    is not a JSON object is refused too, before any caller coerces it (an array of key/value pairs
+    would convert to the object it lists, while the file published beside the module stayed an
+    array; dg#433 review 3). Anything else not a catalogue's shape (no ``rules`` list) is left to
+    the schema check."""
+    if not isinstance(catalogue, Mapping):
+        raise jsonschema.ValidationError(
+            f"the catalogue's root is a JSON {_json_type(catalogue)}, not an object (its envelope: policy_id, "
+            "version, rules, ...)"
+        )
+    rules = catalogue.get("rules")
     if not isinstance(rules, list):
         return
     for index, rule in enumerate(rules):

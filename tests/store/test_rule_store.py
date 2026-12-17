@@ -1008,3 +1008,37 @@ def test_a_refused_write_names_its_compile_stage_reasons_too_and_keeps_nothing(r
     assert store.stored(AGENT, "bot") is None
     assert store.refusals(body, scope_kind=AGENT, agent_name="bot") == errors
     assert store.refusals(write(rule("R3"), scope=agent_scope("bot")), scope_kind=AGENT, agent_name="bot") == []
+
+
+def test_a_non_string_rule_id_is_the_documented_refusal_in_the_compile_stage_too(rule_store):
+    """dg#433 review 3: an array-valued rule_id is refused by the write check (WriteRefused, the API's 422); the
+    compile stage's enrichment uses only the rules whose id is a string, so it never raises TypeError (unhashable)."""
+    body = write(rule("R1"), rule("R2"), scope=agent_scope("bot"))
+    body["rules"][1]["rule_id"] = ["R2", "R3"]
+    with pytest.raises(WriteRefused) as refused:
+        rule_store.replace(body, scope_kind=AGENT, agent_name="bot")
+    assert any(e.startswith("rules[1]") for e in refused.value.errors), refused.value.errors
+    assert rule_store.refusals(body, scope_kind=AGENT, agent_name="bot") == refused.value.errors
+    assert rule_store.stored(AGENT, "bot") is None
+
+
+def test_with_the_scope_unknown_only_scope_independent_compile_checks_run(rule_store, tmp_path):
+    """dg#433 review 3: a write checked under a stand-in agent (its own not known) gets no collision of a key made
+    from the stand-in with an operator's rule, and the stored writes are not read; a compile reason that does not
+    depend on the scope is still named. With the scope known the collision is named, as before."""
+    source = catalog.load_rules_source()
+    clash = {**source["rules"][0], "rule_id": "agent/no-agent:checked/R1"}
+    path = tmp_path / "rules_source.json"
+    path.write_text(json.dumps({**source, "rules": [*source["rules"], clash]}))
+    if isinstance(rule_store, MemoryRuleStore):
+        store = MemoryRuleStore(rules_source=path)
+    else:
+        from sentry.store.postgres import PostgresRuleStore
+
+        store = PostgresRuleStore(rule_store._pool, rules_source=path)
+    body = write(rule("R1"), rule("R2", unknown_field=1), scope=agent_scope("no-agent:checked"))
+    known = store.refusals(body, scope_kind=AGENT, agent_name="no-agent:checked")
+    assert any("names a written rule and an operator's rule" in e for e in known), known
+    unknown = store.refusals(body, scope_kind=AGENT, agent_name="no-agent:checked", scope_known=False)
+    assert unknown == [e for e in known if "names a written rule" not in e]
+    assert any(e.startswith("rules[1]") for e in unknown), unknown
