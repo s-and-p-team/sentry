@@ -1048,7 +1048,7 @@ def compose(org: Write | None, agents: list[Write], *, source: catalog.Source = 
     return policy
 
 
-def compile_composed(policy: dict[str, Any]) -> str:
+def compile_composed(policy: dict[str, Any], *, collisions: bool = True) -> str:
     """Compile with dg's compiler, after the schema check; a failure is the write's
     refusal. A policy that fails the schema is refused with every error, each by its path
     (``rules/<i>/<field>: <message>``; :func:`~sentry.data_rules.rego.schema_errors`), not
@@ -1059,8 +1059,9 @@ def compile_composed(policy: dict[str, Any]) -> str:
     (:func:`_collisions`): one id would name two rules of two origins, and a decision could not
     say which fired. Fail closed and explicit: the write is refused, naming the id; a stored
     policy that collides with a catalogue changed since is not composed (its store's read
-    raises the refusal), so OPA keeps the policy it serves."""
-    errors = schema_errors(policy) + _collisions(policy)
+    raises the refusal), so OPA keeps the policy it serves. With *collisions* false that check is
+    skipped: :func:`write_refusals` of a write whose agent is not known, whose keys are not its own."""
+    errors = schema_errors(policy) + (_collisions(policy) if collisions else [])
     if errors:
         raise WriteRefused([e if isinstance(e, str) else _schema_reason(e) for e in errors])
     try:
@@ -1196,6 +1197,7 @@ def write_refusals(
     agent_name: str = "",
     stored: Callable[[], tuple[Write | None, list[Write]]],
     source: catalog.Source = None,
+    scope_known: bool = True,
 ) -> list[str]:
     """Every reason a store refuses *body* as its scope's write, nothing composed into what is
     stored and nothing kept: :func:`check_write`'s, and then the compile stage's
@@ -1205,6 +1207,12 @@ def write_refusals(
     *stored* returns (the organisation's, every agent's) and the catalogue at *source*. So one
     refusal names a rule's shape error and another rule's clash with the catalogue (dg overnight
     r3, 2), not the second only once the first is fixed.
+
+    *scope_known* false: the caller checks *body* under a stand-in agent, its own one not being
+    known (dg's refused path, dg#433 review 3). The compile stage then runs only the checks that do
+    not depend on the scope: the rules alone, with the catalogue, and no clash of their keys with
+    another rule's id (a key made from a stand-in names no rule the request named); the stored
+    writes are not read.
 
     The compile stage is best effort: when the stored writes or the catalogue cannot be read
     (or composing fails other than by a :class:`WriteRefused`), only the write check's reasons
@@ -1218,7 +1226,10 @@ def write_refusals(
     if new is None:
         return errors
     try:
-        compose_policy(*replace_scope(*stored(), new), source=source)
+        if scope_known:
+            compose_policy(*replace_scope(*stored(), new), source=source)
+        else:
+            compile_composed(compose(None, [new], source=source), collisions=False)
     except WriteRefused as refused:
         errors += [e for e in refused.errors if e not in errors]
     except Exception as exc:

@@ -61,13 +61,18 @@ class MemoryRuleStore:
         # A copy: the write kept is the store's, and the caller may change what it is given.
         return copy.deepcopy(stored_write(*self._load(), scope_kind, agent_name))
 
-    def refusals(self, body: Any, *, scope_kind: str, agent_name: str = "") -> list[str]:
+    def refusals(self, body: Any, *, scope_kind: str, agent_name: str = "", scope_known: bool = True) -> list[str]:
         """Every reason :meth:`replace` refuses *body* as its scope's write, nothing kept
         (:func:`~sentry.data_rules.written.write_refusals`): the write check's, and the compile
         stage's for the rules that pass it, composed with what is stored. Empty when it would be
-        taken (OPA's answer and *may_replace* aside)."""
+        taken (OPA's answer and *may_replace* aside). *scope_known*: :func:`write_refusals`'s."""
         return write_refusals(
-            body, scope_kind=scope_kind, agent_name=agent_name, stored=self._load, source=self._rules_source
+            body,
+            scope_kind=scope_kind,
+            agent_name=agent_name,
+            stored=self._load,
+            source=self._rules_source,
+            scope_known=scope_known,
         )
 
     def replace(
