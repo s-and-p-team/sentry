@@ -984,3 +984,27 @@ def test_the_postgres_store_keeps_a_mixed_rows_long_valid_rule(postgres_pool):
     _insert_row(postgres_pool, AGENT, "old-bot", [allow, rule("OLD", _LONG)])
     composed = PostgresRuleStore(postgres_pool).composed()
     assert [r["rule_id"] for r in composed.policy["rules"]] == ["org/OLD", "agent/old-bot/OLD"]
+
+
+def test_a_refused_write_names_its_compile_stage_reasons_too_and_keeps_nothing(rule_store, tmp_path):
+    """dg overnight r3, 2: a rule whose key clashes with an operator's rule beside another rule's shape error is
+    refused with both reasons in one refusal; nothing is kept, and ``refusals`` names the same without writing."""
+    source = catalog.load_rules_source()
+    clash = {**source["rules"][0], "rule_id": "agent/bot/R1"}
+    path = tmp_path / "rules_source.json"
+    path.write_text(json.dumps({**source, "rules": [*source["rules"], clash]}))
+    if isinstance(rule_store, MemoryRuleStore):
+        store = MemoryRuleStore(rules_source=path)
+    else:
+        from sentry.store.postgres import PostgresRuleStore
+
+        store = PostgresRuleStore(rule_store._pool, rules_source=path)
+    body = write(rule("R1"), rule("R2", unknown_field=1), scope=agent_scope("bot"))
+    with pytest.raises(WriteRefused) as refused:
+        store.replace(body, scope_kind=AGENT, agent_name="bot")
+    errors = refused.value.errors
+    assert any(e.startswith("rules[1]") for e in errors), errors
+    assert any("'agent/bot/R1' names a written rule and an operator's rule" in e for e in errors), errors
+    assert store.stored(AGENT, "bot") is None
+    assert store.refusals(body, scope_kind=AGENT, agent_name="bot") == errors
+    assert store.refusals(write(rule("R3"), scope=agent_scope("bot")), scope_kind=AGENT, agent_name="bot") == []

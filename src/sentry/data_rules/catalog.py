@@ -37,12 +37,16 @@ from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
+import jsonschema
+
 from sentry import vocabulary
+from sentry.data_rules.rego import ORIGIN_OPERATOR
 from sentry.severity import ENFORCEMENT_ORDER, RISK_LEVEL_ORDER, rank_map
 
 __all__ = [
     "CatalogUnavailable",
     "Source",
+    "check_operator_catalogue",
     "load_rules_source",
     "bundle_version",
     "list_rules",
@@ -72,6 +76,30 @@ class CatalogUnavailable(FileNotFoundError):
     remove (on dg's cluster, the window before the ``opa-policy`` ConfigMap exists)."""
 
 
+def check_operator_catalogue(catalogue: Any) -> None:
+    """``jsonschema.ValidationError`` when *catalogue*, an operator's catalogue, states a rule's
+    origin (``rule_origin``) other than ``operator`` (dg#433 overnight r1, 1).
+
+    A rule's origin is where it comes from: the operator's catalogue, or the written store
+    (:meth:`sentry.data_rules.written.Write.keyed_rules` sets ``written`` when it composes a
+    written rule, and a write cannot state it). A catalogue cannot declare a rule written: such
+    a rule would be gated as a written block and carry a written rule's origin for an id no
+    written rule has. It is refused as content the schema refuses is, naming the rule's path
+    (``rules/<i>/rule_origin``); ``operator``, or no ``rule_origin``, passes. Anything else not
+    a catalogue's shape (no ``rules`` list) is left to the schema check."""
+    rules = catalogue.get("rules") if isinstance(catalogue, Mapping) else None
+    if not isinstance(rules, list):
+        return
+    for index, rule in enumerate(rules):
+        if isinstance(rule, Mapping) and "rule_origin" in rule and rule["rule_origin"] != ORIGIN_OPERATOR:
+            raise jsonschema.ValidationError(
+                f"rules/{index}/rule_origin: an operator's catalogue does not state a rule's origin "
+                f"({rule['rule_origin']!r}): its rules are the operator's, and 'written' is set only when a "
+                "written rule is composed; remove rule_origin",
+                path=["rules", index, "rule_origin"],
+            )
+
+
 # The shipped catalogue, parsed once; and per path, (path, inode, mtime_ns, size)
 # of the file a memo was parsed from, with the parsed envelope.
 _shipped: dict[str, Any] | None = None
@@ -87,13 +115,19 @@ def load_rules_source(source: Source = None) -> dict[str, Any]:
     the path was replaced. The same object is returned while the file is unchanged;
     a caller that changes it deep-copies it first. With an envelope already loaded
     (a mapping, such as a composed policy), that envelope itself, unchanged.
+
+    The shipped catalogue and a file are an operator's catalogue: one that states a rule's
+    origin other than ``operator`` is refused (:func:`check_operator_catalogue`,
+    ``jsonschema.ValidationError``), on every read, and never memoized.
     """
     global _shipped
     if isinstance(source, Mapping):
         return dict(source)
     if source is None:
         if _shipped is None:
-            _shipped = vocabulary.shipped_rules()
+            shipped = vocabulary.shipped_rules()
+            check_operator_catalogue(shipped)
+            _shipped = shipped
         return _shipped
     path = Path(source)
     try:
@@ -105,6 +139,7 @@ def load_rules_source(source: Source = None) -> dict[str, Any]:
     if cached is None or cached[0] != key:
         with path.open(encoding="utf-8") as f:
             cached = (key, json.load(f))
+        check_operator_catalogue(cached[1])
         _memo[key[0]] = cached
     return cached[1]
 

@@ -50,12 +50,14 @@ from sentry.data_rules.written import (
     ComposedPolicy,
     StoredRead,
     Write,
+    WriteRefused,
     check_scope,
     check_stored,
     check_write,
     compose_policy,
     replace_scope,
     stored_write,
+    write_refusals,
 )
 from sentry.store.interfaces import BeforeCommit, MayReplace, clear_refusal, put_back
 
@@ -225,6 +227,15 @@ class PostgresRuleStore:
         # A copy: the write kept is the store's, and the caller may change what it is given.
         return copy.deepcopy(stored_write(*_writes(rows, self._checker()), scope_kind, agent_name))
 
+    def refusals(self, body: Any, *, scope_kind: str, agent_name: str = "") -> list[str]:
+        """Every reason :meth:`replace` refuses *body* as its scope's write, nothing kept
+        (:func:`~sentry.data_rules.written.write_refusals`): the write check's, and the compile
+        stage's for the rules that pass it, composed with what is stored. Empty when it would be
+        taken (OPA's answer and *may_replace* aside)."""
+        return write_refusals(
+            body, scope_kind=scope_kind, agent_name=agent_name, stored=self._stored_writes, source=self._rules_source
+        )
+
     def replace(
         self,
         body: Any,
@@ -234,7 +245,12 @@ class PostgresRuleStore:
         before_commit: BeforeCommit | None = None,
         may_replace: MayReplace | None = None,
     ) -> ComposedPolicy:
-        new = check_write(body, scope_kind=scope_kind, agent_name=agent_name)
+        try:
+            new = check_write(body, scope_kind=scope_kind, agent_name=agent_name)
+        except WriteRefused:
+            # Every reason in one refusal (dg overnight r3, 2): the compile stage's too, for the
+            # rules that pass the check (read with no lock: nothing is kept).
+            raise WriteRefused(self.refusals(body, scope_kind=scope_kind, agent_name=agent_name)) from None
         # Whether OPA may hold the new policy, and why: before_commit returned (and the
         # COMMIT then failed), or it failed other than by a clear refusal. Either way the
         # stored policy is published again.

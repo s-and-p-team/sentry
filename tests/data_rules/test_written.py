@@ -1218,3 +1218,77 @@ def test_no_scenario_expects_a_value_the_write_refuses():
         for i, rule in enumerate(scenario.get("expected_rules") or []):
             assert written.placeholder_errors(rule, f"rules[{i}]") == [], scenario["id"]
             assert written.exempt_agent_errors(rule, f"rules[{i}]") == [], scenario["id"]
+
+
+def test_compose_refuses_a_catalogue_stating_a_written_origin():
+    """dg#433 overnight r1, 1: a rule's origin is where it comes from; a catalogue (here an
+    envelope passed in, which the loader hands back unchanged) cannot state ``written``, and a
+    write cannot state it either (RULE_FIELDS), so ``written`` is only ever keyed_rules'."""
+    import copy
+
+    import jsonschema
+
+    from sentry.data_rules import catalog
+
+    stating = copy.deepcopy(catalog.load_rules_source())
+    stating["rules"][0]["rule_origin"] = "written"
+    agent = written.check_write(_write(_rule(), scope=_agent_scope("bot")), scope_kind="agent", agent_name="bot")
+    for org, agents in ((None, []), (None, [agent])):
+        with pytest.raises(jsonschema.ValidationError, match=r"rules/0/rule_origin"):
+            written.compose(org, agents, source=stating)
+    with pytest.raises(written.WriteRefused, match="rule_origin"):
+        written.check_write(_write(_rule(rule_origin="written")), scope_kind="organisation")
+
+
+def test_write_refusals_name_a_collision_beside_another_rules_shape_error(tmp_path):
+    """dg overnight r3, 2: a write with a rule whose key clashes with an operator's rule and another rule with a
+    shape error is refused with both reasons at once: the write check's, and the compile stage's for the rule that
+    passed it, composed with what is stored."""
+    path = _catalogue_with(tmp_path, "agent/bot/R1")
+    bad = _rule("R2", unknown_field=1)
+    body = _write(_rule(), bad, scope=_agent_scope("bot"))
+    with pytest.raises(written.WriteRefused) as refused:
+        written.check_write(body, scope_kind="agent", agent_name="bot")
+    assert not any("names a written rule" in e for e in refused.value.errors)  # the check alone: shape only
+    errors = written.write_refusals(body, scope_kind="agent", agent_name="bot", stored=lambda: (None, []), source=path)
+    assert errors[: len(refused.value.errors)] == refused.value.errors
+    assert any(e.startswith("rules[1]") for e in errors), errors
+    assert sum("'agent/bot/R1' names a written rule and an operator's rule" in e for e in errors) == 1, errors
+    # A stored organisation's write replaces the catalogue's rules: nothing to collide with.
+    org = written.check_write(_write(_rule()), scope_kind="organisation")
+    assert (
+        written.write_refusals(body, scope_kind="agent", agent_name="bot", stored=lambda: (org, []), source=path)
+        == refused.value.errors
+    )
+    # The clash alone, and a write that would be taken.
+    alone = _write(_rule(), scope=_agent_scope("bot"))
+    assert written.write_refusals(alone, scope_kind="agent", agent_name="bot", stored=lambda: (None, []), source=path)
+    assert (
+        written.write_refusals(alone, scope_kind="agent", agent_name="bot", stored=lambda: (org, []), source=path) == []
+    )
+
+
+def test_write_refusals_compile_stage_is_best_effort(tmp_path, caplog):
+    """The stored writes cannot be read: the write check's reasons alone, the failure logged by type."""
+    path = _catalogue_with(tmp_path, "agent/bot/R1")
+    body = _write(_rule(), _rule("R2", unknown_field=1), scope=_agent_scope("bot"))
+
+    def unreadable():
+        raise OSError("gone")
+
+    with pytest.raises(written.WriteRefused) as refused:
+        written.check_write(body, scope_kind="agent", agent_name="bot")
+    assert (
+        written.write_refusals(body, scope_kind="agent", agent_name="bot", stored=unreadable, source=path)
+        == refused.value.errors
+    )
+    assert "OSError" in caplog.text
+
+
+def test_write_refusals_skip_a_rule_id_given_twice_and_a_bad_scope():
+    body = _write(_rule(), _rule())
+    with pytest.raises(written.WriteRefused) as refused:
+        written.check_write(body, scope_kind="organisation")
+    stored = lambda: (None, [])  # noqa: E731
+    assert written.write_refusals(body, scope_kind="organisation", stored=stored) == refused.value.errors
+    assert written.write_refusals(_write(_rule()), scope_kind="nope", stored=stored)

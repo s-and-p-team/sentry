@@ -631,8 +631,9 @@ policy.sentences(["agent/support-bot/R1", "0000"])
   with every reason.
 - `compose` puts together the organisation's rules (the shipped catalogue's while none is
   written) and every agent's, keyed `org/<rule_id>` and `agent/<agent>/<rule_id>`. Each
-  written rule carries `rule_origin: "written"` (a write cannot state it; a catalogue rule
-  that states none is an operator's), and every decision states each fired rule's origin
+  written rule carries `rule_origin: "written"` (a write cannot state it, nor can a catalogue:
+  `catalog.check_operator_catalogue` refuses a catalogue rule stating any origin but `operator`;
+  a catalogue rule that states none is an operator's), and every decision states each fired rule's origin
   (`rule_origins`), so a consumer tells a written rule from an operator's by its origin, never
   by its id: an operator's catalogue may name a rule `org/legacy`. A written rule whose key is
   also an operator rule's id is refused (`compile_composed`: one id cannot name two rules of

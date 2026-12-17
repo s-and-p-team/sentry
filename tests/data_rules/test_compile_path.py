@@ -51,3 +51,31 @@ def test_schema_invalid_catalog_is_rejected(tmp_path: Path) -> None:
 def test_missing_catalog_raises() -> None:
     with pytest.raises(FileNotFoundError):
         compile.compile_bundle("/nonexistent/catalog.json")
+
+
+# --- an operator's catalogue cannot state a rule's origin (dg#433 overnight r1, 1) -----------
+
+
+def _stating(tmp_path: Path, origin: str) -> Path:
+    """The shipped catalogue with its first rule stating *origin*, as a file."""
+    policy = json.loads(_SHIPPED.read_text(encoding="utf-8"))
+    policy["rules"][0]["rule_id"] = "agent/team1:" + "q" * 180 + "/R1"
+    policy["rules"][0]["rule_origin"] = origin
+    path = tmp_path / f"{origin}.json"
+    path.write_text(json.dumps(policy), encoding="utf-8")
+    return path
+
+
+def test_a_catalogue_stating_a_written_origin_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(jsonschema.ValidationError, match=r"rules/0/rule_origin: an operator's catalogue") as refused:
+        compile.compile_bundle(_stating(tmp_path, "written"))
+    assert list(refused.value.path) == ["rules", 0, "rule_origin"]
+    policy = json.loads(_stating(tmp_path, "written").read_text(encoding="utf-8"))
+    with pytest.raises(jsonschema.ValidationError, match="rule_origin"):
+        compile.compile_catalogue(policy)
+
+
+def test_a_catalogue_stating_the_operator_origin_compiles(tmp_path: Path) -> None:
+    rego = compile.compile_bundle(_stating(tmp_path, "operator"))
+    assert "_rule_origins := {}" in rego
+    assert compile.compile_catalogue(json.loads(_SHIPPED.read_text(encoding="utf-8"))) == compile.compile_bundle()

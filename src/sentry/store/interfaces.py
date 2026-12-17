@@ -5,7 +5,9 @@ one per scope. Replacing a scope's write is all or none: the write is checked
 (:func:`sentry.data_rules.written.check_write`), the whole policy is composed with it
 and compiled (:func:`sentry.data_rules.written.compose_policy`), and only then stored.
 Any error refuses it whole (:class:`~sentry.data_rules.written.WriteRefused`) and
-nothing changes. A *before_commit* callback runs with the compiled policy before the
+nothing changes; a write the check refuses is refused with the compile stage's reasons too,
+for the rules that pass the check (:func:`sentry.data_rules.written.write_refusals`, which
+both stores' ``refusals`` return without writing). A *before_commit* callback runs with the compiled policy before the
 write is kept, inside the store's transaction: if it raises (OPA did not take the
 policy), the write is not kept either; unless it raised a clear refusal
 (:func:`clear_refusal`: OPA answered 4xx, it serves what it had), it may have reached OPA

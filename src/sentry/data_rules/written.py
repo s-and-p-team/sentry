@@ -28,7 +28,7 @@ import json
 import logging
 import re
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import Any
 
 import jsonschema
@@ -91,6 +91,7 @@ __all__ = [
     "compose_policy",
     "replace_scope",
     "stored_write",
+    "write_refusals",
 ]
 
 ORGANISATION = "organisation"
@@ -1024,8 +1025,14 @@ def compose(org: Write | None, agents: list[Write], *, source: catalog.Source = 
     once the organisation or any agent has written, it is :data:`WRITTEN_COMBINING_MODE`
     (``most_restrictive``), whatever the catalogue says. Under ``first_fires`` an earlier
     rule's mask would win over a later agent's block; the written-policy contract has the
-    most restrictive outcome win."""
+    most restrictive outcome win.
+
+    The catalogue is an operator's: one that states a rule's origin other than ``operator``
+    is refused (:func:`catalog.check_operator_catalogue`, ``jsonschema.ValidationError``),
+    whatever *source* is, so a written rule's origin is only ever the one
+    :meth:`Write.keyed_rules` sets."""
     catalogue = catalog.load_rules_source(source)
+    catalog.check_operator_catalogue(catalogue)
     # The envelope is copied; the catalogue's rules only when they are the organisation's,
     # never when a written organisation replaces them.
     # (The rules' place is kept, so the policy's keys are in the catalogue's order.)
@@ -1142,3 +1149,80 @@ def compose_policy(org: Write | None, agents: list[Write], *, source: catalog.So
     policy = compose(org, agents, source=source)
     rego = compile_composed(policy)
     return ComposedPolicy(org, tuple(sorted(agents, key=lambda w: w.agent_name)), policy, rego)
+
+
+def _well_formed_write(body: Any, scope_kind: str, agent_name: str) -> Write | None:
+    """The :class:`Write` of *body*'s rules that pass the write check on their own (shape, schema,
+    storable, an id given once), in a scope :func:`check_write` takes; ``None`` when there is no
+    such rule or scope. The policy is *body*'s when it is one, else a placeholder: only the rules
+    are composed (:func:`write_refusals`)."""
+    try:
+        check_scope(scope_kind, agent_name)
+    except WriteRefused:
+        return None
+    if scope_kind == AGENT and not agent_name_ok(agent_name):
+        return None
+    rules = body.get("rules") if isinstance(body, dict) else None
+    if not isinstance(rules, list):
+        return None
+    ids = Counter(r["rule_id"] for r in rules if isinstance(r, dict) and isinstance(r.get("rule_id"), str))
+    good = [
+        rule
+        for i, rule in enumerate(rules)
+        if isinstance(rule, dict)
+        and ids.get(rule.get("rule_id")) == 1
+        and not _check_rule(rule, i, (scope_kind, agent_name))
+        and not _rule_schema_reasons(rule, i, scope_kind, agent_name)
+        and not unstorable(rule, "rule")
+    ]
+    if not good:
+        return None
+    policy = body.get("policy")
+    if not (
+        isinstance(policy, dict)
+        and set(policy) == {"name", "version"}
+        and all(_nonempty_str(v) and is_text(v) for v in policy.values())
+    ):
+        policy = {"name": "-", "version": "-"}
+    return Write(scope_kind, agent_name, dict(policy), "-", _with_risk_level(good), [])
+
+
+def write_refusals(
+    body: Any,
+    *,
+    scope_kind: str,
+    agent_name: str = "",
+    stored: Callable[[], tuple[Write | None, list[Write]]],
+    source: catalog.Source = None,
+) -> list[str]:
+    """Every reason a store refuses *body* as its scope's write, nothing composed into what is
+    stored and nothing kept: :func:`check_write`'s, and then the compile stage's
+    (:func:`compose_policy`: a rule id that names a written rule and an operator's,
+    :func:`_collisions`, or another reason the composed policy does not compile) for the rules
+    that pass the write check, composed in place of the scope's write with the writes
+    *stored* returns (the organisation's, every agent's) and the catalogue at *source*. So one
+    refusal names a rule's shape error and another rule's clash with the catalogue (dg overnight
+    r3, 2), not the second only once the first is fixed.
+
+    The compile stage is best effort: when the stored writes or the catalogue cannot be read
+    (or composing fails other than by a :class:`WriteRefused`), only the write check's reasons
+    are returned, logged by type. Empty when the write would be taken."""
+    try:
+        check_write(body, scope_kind=scope_kind, agent_name=agent_name)
+        errors: list[str] = []
+    except WriteRefused as refused:
+        errors = list(refused.errors)
+    new = _well_formed_write(body, scope_kind, agent_name)
+    if new is None:
+        return errors
+    try:
+        compose_policy(*replace_scope(*stored(), new), source=source)
+    except WriteRefused as refused:
+        errors += [e for e in refused.errors if e not in errors]
+    except Exception as exc:
+        log.warning(
+            "written rules: a refused write's rules could not be composed (%s): its compile-stage "
+            "reasons are not named",
+            type(exc).__name__,
+        )
+    return errors

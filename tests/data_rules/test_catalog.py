@@ -751,3 +751,29 @@ def test_an_envelope_already_loaded_is_listed_like_a_file(tmp_path):
     assert catalog.get_rule("org/R1", source=envelope) == from_memory[0]
     assert catalog.get_rule("org/R1") is None
     assert catalog.bundle_version(source=envelope) == envelope.get("version", "")
+
+
+# --- an operator's catalogue cannot state a rule's origin (dg#433 overnight r1, 1) -----------
+
+
+def test_the_shipped_catalogue_states_no_origin_but_the_operators():
+    catalog.reload()
+    rules = catalog.load_rules_source()["rules"]
+    assert rules and all(r.get("rule_origin", "operator") == "operator" for r in rules)
+    catalog.check_operator_catalogue(catalog.load_rules_source())
+
+
+def test_a_catalogue_file_stating_a_written_origin_is_refused_on_every_read(tmp_path):
+    import jsonschema
+
+    doc = json.loads(json.dumps(catalog.load_rules_source()))
+    doc["rules"][1]["rule_origin"] = "written"
+    path = tmp_path / "rules.json"
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    for _ in range(2):  # never memoized
+        with pytest.raises(jsonschema.ValidationError, match=r"rules/1/rule_origin"):
+            catalog.load_rules_source(path)
+    doc["rules"][1]["rule_origin"] = "operator"
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    catalog.reload()
+    assert catalog.load_rules_source(path)["rules"][1]["rule_origin"] == "operator"
