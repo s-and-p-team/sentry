@@ -79,3 +79,22 @@ def test_a_catalogue_stating_the_operator_origin_compiles(tmp_path: Path) -> Non
     rego = compile.compile_bundle(_stating(tmp_path, "operator"))
     assert "_rule_origins := {}" in rego
     assert compile.compile_catalogue(json.loads(_SHIPPED.read_text(encoding="utf-8"))) == compile.compile_bundle()
+
+
+def test_a_catalogue_whose_root_is_not_an_object_is_refused_before_any_coercion(tmp_path: Path) -> None:
+    """dg#433 review 3: a top-level array of the envelope's key/value pairs would convert to the object it lists and
+    compile as it, while the file published beside the module stayed an array. Refused by compile_catalogue,
+    compile_bundle and load_rules_source alike."""
+    from sentry.data_rules import catalog
+
+    pairs = list(json.loads(_SHIPPED.read_text(encoding="utf-8")).items())
+    with pytest.raises(jsonschema.ValidationError, match="the catalogue's root is a JSON array, not an object"):
+        compile.compile_catalogue(pairs)
+    path = tmp_path / "pairs.json"
+    path.write_text(json.dumps(pairs), encoding="utf-8")
+    with pytest.raises(jsonschema.ValidationError, match="root is a JSON array"):
+        compile.compile_bundle(path)
+    with pytest.raises(jsonschema.ValidationError, match="root is a JSON array"):
+        catalog.load_rules_source(path)
+    with pytest.raises(jsonschema.ValidationError, match="root is a JSON string"):
+        compile.compile_catalogue("rules")
