@@ -1170,7 +1170,9 @@ def _well_formed_write(body: Any, scope_kind: str, agent_name: str) -> Write | N
         rule
         for i, rule in enumerate(rules)
         if isinstance(rule, dict)
-        and ids.get(rule.get("rule_id")) == 1
+        # Only a string id (dg#433 review 3): an array-valued one is unhashable, and the write check names it.
+        and isinstance(rule.get("rule_id"), str)
+        and ids.get(rule["rule_id"]) == 1
         and not _check_rule(rule, i, (scope_kind, agent_name))
         and not _rule_schema_reasons(rule, i, scope_kind, agent_name)
         and not unstorable(rule, "rule")

@@ -1008,3 +1008,16 @@ def test_a_refused_write_names_its_compile_stage_reasons_too_and_keeps_nothing(r
     assert store.stored(AGENT, "bot") is None
     assert store.refusals(body, scope_kind=AGENT, agent_name="bot") == errors
     assert store.refusals(write(rule("R3"), scope=agent_scope("bot")), scope_kind=AGENT, agent_name="bot") == []
+
+
+def test_a_non_string_rule_id_is_the_documented_refusal_in_the_compile_stage_too(rule_store):
+    """dg#433 review 3: an array-valued rule_id is refused by the write check (WriteRefused, the API's 422); the
+    compile stage's enrichment uses only the rules whose id is a string, so it never raises TypeError (unhashable)."""
+    body = write(rule("R1"), rule("R2"), scope=agent_scope("bot"))
+    body["rules"][1]["rule_id"] = ["R2", "R3"]
+    with pytest.raises(WriteRefused) as refused:
+        rule_store.replace(body, scope_kind=AGENT, agent_name="bot")
+    assert any(e.startswith("rules[1]") for e in refused.value.errors), refused.value.errors
+    assert rule_store.refusals(body, scope_kind=AGENT, agent_name="bot") == refused.value.errors
+    assert rule_store.stored(AGENT, "bot") is None
+
